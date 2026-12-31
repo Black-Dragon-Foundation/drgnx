@@ -282,6 +282,7 @@ fn refuse_stops_further_cards() {
         steps(&mut again, 1).await;
         assert_eq!(cards(&f, "browser.web").await.len(), 1);
         // another session still asks
+        crate::session_has_lock(&f, "s2");
         let mut other = web(&f, dir.path(), "s2", None).await;
 
         connect_to(other.socket(), "93.184.215.3:443").await;

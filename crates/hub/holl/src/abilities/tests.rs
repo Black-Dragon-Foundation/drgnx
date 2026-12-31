@@ -322,6 +322,7 @@ fn never_cell_hides_it_and_refuses_a_call() {
             let why = got.unwrap_err();
             assert!(why.contains("plugin.abilities is never allowed"), "{why}");
             // another column is unaffected
+            crate::session_has_lock(&r.f, "s2");
             let chat = Who {
                 role: Some(Role::Chat),
                 ..who.clone()

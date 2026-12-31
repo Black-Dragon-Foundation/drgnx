@@ -974,6 +974,14 @@ impl App {
             let docs = self.docs.documents();
             docs.set_language(doc, skjal::LanguageId(name));
         }
+        // the status bar says the language of the file
+        self.sync_chrome();
+    }
+
+    /// [`App::take_languages`], for a test.
+    #[doc(hidden)]
+    pub fn take_languages_for_test(&mut self, languages: Arc<Languages>) {
+        self.take_languages(languages);
     }
 
     /// [`App::load_grammars`] from the lock LOCK and the libraries under GRAMMARS; a test names its own.

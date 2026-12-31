@@ -9,6 +9,7 @@ pub mod agent_rows;
 pub mod agent_talk;
 pub mod agents;
 pub mod bus;
+pub mod colours;
 pub mod comments;
 pub mod complete;
 pub mod config;
@@ -615,6 +616,9 @@ params! {
     ExtensionsBack(shelf::ShelfId),
     ExtensionsRemove(shelf::ShelfRemove),
     ExtensionsStop(Empty),
+    ColoursOpen(colours::ColoursOpen),
+    ColoursRows(colours::ColoursRows),
+    ColoursClose(colours::ColoursClose),
     LspDefinition(lsp::PlaceParams),
     LspReferences(lsp::ReferencesParams),
     LspHover(lsp::PlaceParams),
@@ -765,6 +769,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(extensions::methods());
     v.extend(packs::methods());
     v.extend(shelf::methods());
+    v.extend(colours::methods());
     v.extend(lsp::methods());
     v.extend(complete::methods());
     v.extend(plugins::methods());

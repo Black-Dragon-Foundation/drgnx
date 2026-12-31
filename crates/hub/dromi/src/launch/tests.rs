@@ -715,17 +715,18 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
         };
         let plan = fx.plan(".claude");
         let scratch = scratch_dir(b, &env, &shape.sid).unwrap();
-        let build = |ctx: &gleipnir::Context| {
+        let build_of = |ctx: &gleipnir::Context, plan: &LaunchPlan| {
             let on = crate::On {
                 b,
                 tier: Tier::Reduced,
                 target: Target::LinuxReduced,
             };
-            let spec = session_spec(b, on, &env, ctx, &plan, &shape, &scratch)
+            let spec = session_spec(b, on, &env, ctx, plan, &shape, &scratch)
                 .unwrap()
                 .spec;
             gleipnir::validate(b, spec, ctx, Target::LinuxReduced)
         };
+        let build = |ctx: &gleipnir::Context| build_of(ctx, &plan);
         let ctx = context_for(b, &env, None);
         // the run root, the data dir's downloaded browsers and the three hub-owned CLI homes: nothing else of the state
         // folder
@@ -734,6 +735,8 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
                 .unwrap()
                 .join("runs"),
             crate::true_name(b, &paths::data_dir(&env).join("browsers")).unwrap(),
+            // the homes of the extensions' agent programs
+            crate::true_name(b, &paths::data_dir(&env).join(las::AGENT_HOMES)).unwrap(),
             // Kimi Code's, DeepSeek Harness's and a gateway Codex's hub-owned homes
             crate::true_name(b, &state.join("agents").join("kimi-code")).unwrap(),
             crate::true_name(b, &state.join("agents").join("dsh")).unwrap(),
@@ -747,6 +750,31 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
         let refused =
             build(&shut).expect_err("the closed folder refuses the tree when nothing is opened");
         assert_eq!(refused.rule, gleipnir::Rule::Closed, "{refused}");
+        // of the opened folder with those homes, a session of an extension has its own one, a session of ours none
+        let homes = paths::data_dir(&env).join(las::AGENT_HOMES);
+        eitri::fs::create_dir_all(b, homes.join("a")).unwrap();
+        eitri::fs::create_dir_all(b, homes.join("b")).unwrap();
+        let homes = crate::true_name(b, &homes).unwrap();
+        let below = |plan: &LaunchPlan| {
+            let valid = build_of(&ctx, plan).expect("the session's spec validates");
+            let spec = valid.spec();
+            spec.read
+                .iter()
+                .chain(&spec.write)
+                .chain(spec.binds.iter().map(|bind| &bind.source))
+                .filter(|path| path.starts_with(&homes))
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        for login in [".claude", ".codex"] {
+            assert_eq!(below(&fx.plan(login)), Default::default(), "{login}");
+        }
+        let of_extension = LaunchPlan {
+            login_dir: None,
+            own_home: Some(homes.join("a")),
+            ..fx.plan(".claude")
+        };
+        assert_eq!(below(&of_extension), [homes.join("a")].into());
         // a folder elsewhere in the state folder is not opened by it
         let mut other = shape.clone();
         other.write = vec![state.join("hub")];

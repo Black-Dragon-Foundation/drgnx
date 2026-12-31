@@ -42,6 +42,8 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         // `extensions/stop` stays on the line: it must pass what runs
         "extensions/refresh" | "extensions/install" | "extensions/update" | "extensions/remove"
         | "extensions/add" | "extensions/back" => turn("extensions", &[]),
+        // a parse may take seconds; the editor sends the next part or question after the answer
+        "colours/open" | "colours/rows" | "colours/close" => Some(Lane::Free),
         "extensions/shelf" | "extensions/missing" | "extensions/page" | "extensions/inspect" => {
             Some(Lane::Free)
         }

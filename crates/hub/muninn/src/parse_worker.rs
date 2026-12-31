@@ -1054,7 +1054,7 @@ fn leaf_below(b: &saman::Blocking, root: i32) -> Result<i32, String> {
 
 /// The launcher of the hub's fetched packs' workers: under this binary's sandbox (the full tier) or, where there is
 /// none, one that says why (each pack then reads as text, with the reason in the doctor).
-fn launcher(b: &saman::Blocking, env: &runstav::paths::Env) -> Arc<dyn Launch> {
+pub fn launcher(b: &saman::Blocking, env: &runstav::paths::Env) -> Arc<dyn Launch> {
     match sandboxed(b, env) {
         Ok(s) => Arc::new(s),
         Err(why) => Arc::new(Unavailable(why)),

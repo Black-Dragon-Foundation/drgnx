@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::common::{self, Told};
 use crate::cursor::{at, end_of, in_file, keys, start_of};
 use crate::explorer::{app_at, opened, pool, tree};
-use crate::pane::{notices, read_done, rows_are, started, until_app};
+use crate::pane::{notices, read_done, rows_are, started, started_holding, until_app};
 use crate::thumb::{file_of, views};
 
 macro_rules! run {
@@ -589,8 +589,13 @@ fn the_problems_stay_while_the_server_has_none_of_the_new_text() {
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
-        let (mut stub, mut app, file) = started(b, &rt, dir.path(), ("main.rs", b"one", false));
-        stub.hold("lsp/diagnostics");
+        let (mut stub, mut app, file) = started_holding(
+            b,
+            &rt,
+            dir.path(),
+            ("main.rs", b"one", false),
+            &["lsp/diagnostics"],
+        );
         read_done(b, &rt, &mut app, &file);
         // the question goes at a turn of the app, so the app turns until it is out
         until_app(b, &rt, &mut app, |app| app.problems_asked_for_test() > 0);

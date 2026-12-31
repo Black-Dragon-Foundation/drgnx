@@ -2,6 +2,7 @@
 //! The folder is the state of a built parser; what is at work or failed is in the shelf's memory.
 
 use super::*;
+use hrafn::chunk::worker::WorkerSpec;
 use runstav::paths::Env;
 use skald::foreign::HIGHLIGHTS;
 use skald::job::{JobError, Query, Staged, Unit};
@@ -107,6 +108,44 @@ impl Shelf {
             built,
             colours: eitri::fs::is_file(b, tree.join(HIGHLIGHTS)),
         })
+    }
+
+    /// What a closed process needs to colour a file of the installed extension ID at the version HASH: its parser and
+    /// its highlight query. Else why there are no colours, in words.
+    pub(crate) fn colour_source(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+        hash: &str,
+    ) -> Result<(WorkerSpec, String), String> {
+        let changed = || "The extension has changed.".to_owned();
+        let dirs = self.dirs().map_err(|e| e.message)?;
+        let record = self.record(b).map_err(|e| e.message)?;
+        let installed = record.get(id).ok_or_else(changed)?;
+        let entry = [Some(installed), installed.previous.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|e| e.hash == hash)
+            .ok_or_else(changed)?;
+        let manifest = self.manifest_of(b, entry).map_err(|e| e.message)?;
+        let (parser, lib) = manifest
+            .grammars
+            .first()
+            .and_then(|g| {
+                skald::foreign::built(b, &dirs.data, id, hash)
+                    .into_iter()
+                    .find(|(p, _)| p.grammar == g.name)
+            })
+            .ok_or_else(|| NOT_BUILT.to_owned())?;
+        let query = store::folder(&dirs.data, id, hash).join(HIGHLIGHTS);
+        let query = eitri::read_string(b, &query, 1 << 20).map_err(|_| NO_COLOURS.to_owned())?;
+        let spec = WorkerSpec {
+            pack: id.to_owned(),
+            lib,
+            grammar: parser.grammar,
+            sha256: parser.lib_sha256,
+        };
+        Ok((spec, query))
     }
 
     /// Marks the build of the parsers of ID as at work; [`Shelf::build_pending`] starts it. A build of an older version
