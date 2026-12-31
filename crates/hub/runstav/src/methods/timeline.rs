@@ -466,7 +466,6 @@ pub enum SupervisorRule {
     NoProgress,
     DeadWait,
     Lease,
-    Refusals,
     Unrecorded,
     ManagerContext,
     /// A workflow task's agent past its rule pack's context share: rotated like a manager.

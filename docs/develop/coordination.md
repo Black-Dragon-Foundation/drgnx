@@ -959,7 +959,8 @@ session (`ToolHub::exec` in `coord.rs` calls `agent_core::serve` with an agent c
 own `Front` is bound once it is in its `Arc`). `job_result` and `job_log` of a running job of the caller are refused and
 counted (`Hub::wait_refused` → `Session::refuse_wait`); the permission gate refuses `execute` tool calls that wait
 (`session::is_wait_loop`) while the session has a job running, and at `agents-wait-refusals` the turn is cancelled
-(`stop_turn`).
+by the hub's own Stop. The hub is the one owner of that limit: the Agents panel says that the session waits for
+its job, the job's end lifts the Stop and prompts the session, and the supervisor has no rule for refused waits.
 
 The runner keeps the running jobs by starter (`exec::Live`) and sends `JobEvent`s (`Queued`, `Admitted`, `Done`) on a
 broadcast channel. A session whose turn ends while `Live` has a job of its own goes to `waiting` and a `job-wait` step
