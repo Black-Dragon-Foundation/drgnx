@@ -108,6 +108,7 @@ pub(super) fn parts(text: &str) -> Vec<Part> {
     }
     parts
 }
+#[cfg(test)]
 mod tests {
     use super::*;
 
