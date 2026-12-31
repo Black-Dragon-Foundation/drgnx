@@ -798,16 +798,24 @@ impl App {
         Ok(self.opened(project))
     }
 
-    /// PROJECT is the open one: its root is the newest recent project, and every window shows it, as it was there last.
+    /// PROJECT is open in every window, as it was there last, and its root is the newest recent project: the editor's
+    /// start and a test. A window that asks for a project uses [`App::opened_as`].
     pub(crate) fn opened(&mut self, project: Project) -> Changed {
-        self.opened_as(project, Comes::Asked)
+        self.opened_as(None, project, Comes::Asked);
+        self.all_dirty()
     }
 
-    /// [`App::opened`] for a project that COMES so. One whose folder is not there is no newest recent project.
-    pub(crate) fn opened_as(&mut self, project: Project, comes: Comes) -> Changed {
+    /// Window ASKING (none: every window) has PROJECT open, which COMES so. The answer is the windows that show it from
+    /// now on. One whose folder is not there is no newest recent project.
+    pub(crate) fn opened_as(
+        &mut self,
+        asking: Option<u64>,
+        project: Project,
+        comes: Comes,
+    ) -> Vec<u64> {
         let there = comes != Comes::Gone;
-        // what the windows show for the project before goes away with it
-        let inside = self.change_places(project.root(), comes);
+        // what those windows show for the project before goes away with it
+        let (inside, shows) = self.change_places(asking, project.root(), comes);
         if there {
             // the list's file is read and written on the work pool: a failure is one notice
             // the page follows the file: each write tells what the file holds, in the writes' order
@@ -831,7 +839,7 @@ impl App {
             _ => Index::none(),
         };
         self.check_recent();
-        self.open_projects.show(project);
+        self.open_projects.show_in(&shows, project);
         for (os, inside) in &inside {
             self.fill_window(*os, inside);
         }
@@ -840,7 +848,8 @@ impl App {
         self.open_agents();
         self.open_work();
         self.sync_chrome();
-        self.all_dirty()
+        self.all_dirty();
+        shows
     }
 
     /// Take ROOT out of the recent list, off this thread; the page follows when the file is written ([`Msg::Forgot`]). Its

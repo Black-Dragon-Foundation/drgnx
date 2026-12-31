@@ -458,6 +458,7 @@ impl App {
         .map_err(|r| villa::Error::internal(format!("A window could not start: {r}")))?;
         self.workbench.write(&mut self.engine, &snap, &changes);
         self.wins.insert(id, win);
+        self.open_projects.join(id);
         self.install_scm();
         self.install_debugger();
         // the window has its Explorer before its documents name it
@@ -498,6 +499,7 @@ impl App {
         // the layout forgets the window and its tabs; the places of the run have them already. The last one stays: the
         // editor ends
         let place = self.wins.remove(&id);
+        self.open_projects.leave(id);
         if !self.wins.is_empty() {
             self.sync_explorers();
         }

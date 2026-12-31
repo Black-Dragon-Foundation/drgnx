@@ -728,9 +728,12 @@ and for a jump of the scroll bar.
 
 ## The project of a part
 
-The editor holds the open projects by their root (`OpenProjects`, `app/src/project.rs`). `OpenProjects::show` is the
-one writer of the root that a window shows. Today every window shows the same one (task:bl-89p7a gives each window its
-own). A part takes its root in one of two ways, and never from a root of the whole app:
+The editor holds the open projects by their root (`OpenProjects`, `app/src/project.rs`). `OpenProjects::show_in` is
+the one writer of the root that a window shows. To open a project changes the window that asks, and no other window
+(with a folder that was looked for, every window that looked for it). A new window shows the project that was asked for
+last. A project stays held while a window shows it. A part that still holds one state for one project shows the one that
+was asked for last (`OpenProjects::shown`; task:bl-89p7a). A part takes its root in one of two ways, and never from a
+root of the whole app:
 
 - **From the window**, when the part acts for a window: a command, a menu, a chooser, a panel. It calls
   `App::project_at(os)`; a window whose folder is still looked for has none.

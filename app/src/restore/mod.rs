@@ -392,17 +392,16 @@ impl App {
     }
 
     /// The open project of window OS; none: the window shows the start page, or looks for its folder. New code reads the
-    /// project of a window with this call, not the one project of the app. Today the editor opens one project, so each
-    /// window that has one has that one.
+    /// project of a window with this call.
     pub fn project_at(&self, os: u64) -> Option<&Project> {
         let waits = self.restore.projects.contains_key(&os);
-        self.open_projects.shown().filter(|_| !waits)
+        self.open_projects.at(os).filter(|_| !waits)
     }
 
     /// The project of window OS: the open one, or the one whose folder is looked for.
     pub(crate) fn root_at(&self, os: u64) -> Option<&Path> {
         let looked = self.restore.projects.get(&os).map(|p| p.root.as_path());
-        looked.or_else(|| self.open_projects.shown().map(Project::root))
+        looked.or_else(|| self.open_projects.at(os).map(Project::root))
     }
 
     /// The project that some window shows.
@@ -935,7 +934,7 @@ impl App {
         match (named, root) {
             (Some(p), Some(root)) if p.root() != root => self.look_for_root(os, root),
             (Some(p), _) => {
-                self.opened(p);
+                self.opened_as(Some(os), p, Comes::Asked);
             }
             (None, Some(root)) => self.look_for_root(os, root),
             (None, None) => {}
@@ -1034,12 +1033,17 @@ impl App {
             villa::Kind::NotFound => Gone::NotThere,
             _ => Gone::Refused(e.message().to_owned()),
         };
+        // every window of that project says it
+        let windows = self.wins.keys().copied();
+        let mine: Vec<u64> = windows
+            .filter(|os| self.root_at(*os) == Some(root.as_path()))
+            .collect();
         if looks {
-            self.opened_as(Project::unread(root.clone()), Comes::Gone);
+            self.opened_as(Some(os), Project::unread(root.clone()), Comes::Gone);
         }
-        for os in self.wins.keys() {
+        for os in mine {
             let (root, why) = (root.clone(), Some(why.clone()));
-            self.restore.projects.insert(*os, Away { root, why });
+            self.restore.projects.insert(os, Away { root, why });
         }
         self.watch_root(os, root);
         self.sync_chrome();
@@ -1095,18 +1099,42 @@ impl App {
         self.fill_window(os, &inside);
     }
 
-    /// The project ROOT is to be the open one, and COMES so: what each window shows for it then. The project before, and
-    /// what the windows had, is remembered in the same group.
-    pub(crate) fn change_places(&mut self, root: &Path, comes: Comes) -> Vec<(u64, Inside)> {
+    /// Window ASKING (none: every window) opens the project ROOT, which COMES so. The first answer is what each window
+    /// that changes shows then; the second is the windows that show ROOT from now on. Only the asking window changes,
+    /// with those that waited for the same folder. The project before, and what those windows had, is remembered in the
+    /// same group.
+    pub(crate) fn change_places(
+        &mut self,
+        asking: Option<u64>,
+        root: &Path,
+        comes: Comes,
+    ) -> (Vec<(u64, Inside)>, Vec<u64>) {
         let mut out = Vec::new();
+        let mut shows = Vec::new();
+        // a folder that was looked for, found elsewhere or not at all: every window that looked for it goes along
+        let from = asking.and_then(|os| self.root_at(os).map(Path::to_path_buf));
         let ms = now_ms();
         let mut changes = Vec::new();
         let mut now = self.restore.writer.read(Whole::clone);
         self.keep_waiting();
         for os in self.wins.keys().copied().collect::<Vec<_>>() {
+            let asks = match (asking, comes) {
+                (None, _) => true,
+                (Some(a), Comes::Asked) => a == os,
+                (Some(a), Comes::Moved | Comes::Gone) => {
+                    a == os || (from.is_some() && self.root_at(os) == from.as_deref())
+                }
+            };
             if self.root_at(os) == Some(root) {
-                self.restore.projects.remove(&os);
-                self.restore.watches.remove(&os);
+                // one that waited for this folder has its project now
+                if asks || self.restore.projects.contains_key(&os) {
+                    self.restore.projects.remove(&os);
+                    self.restore.watches.remove(&os);
+                    shows.push(os);
+                }
+                continue;
+            }
+            if !asks {
                 continue;
             }
             let Some(window) = self.window_now(os) else {
@@ -1134,11 +1162,12 @@ impl App {
             self.restore.projects.remove(&os);
             self.restore.watches.remove(&os);
             out.push((os, inside));
+            shows.push(os);
         }
         if !changes.is_empty() {
             self.restore.writer.give(changes, true);
         }
-        out
+        (out, shows)
     }
 
     /// Window OS shows INSIDE in place of all that it has.

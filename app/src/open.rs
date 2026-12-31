@@ -278,7 +278,7 @@ impl App {
                     self.look_on(window);
                 } else {
                     let comes = self.comes_as(window, &f.command, &f.wanted, project.root());
-                    self.opened_as(project.clone(), comes);
+                    self.opened_as(Some(window), project.clone(), comes);
                 }
                 if let Some(file) = file
                     && let Err(e) = self.open_tab(window, &file, smidja::How::Pin)
