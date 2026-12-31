@@ -69,7 +69,7 @@ impl Hub {
 /// The browser host starts under its layer: its own check passes there (it refuses to run otherwise), Chromium
 /// starts with its pipe, a CDP message gets its reply, its stderr comes out as an event, and a stop ends it.
 #[test]
-#[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
+#[ignore = "the sandbox lane: bwrap, user namespaces and Landlock ABI 9"]
 fn the_host_starts_under_its_layer() {
     saman::entry(|b2| {
         let abi = gleipnir::landlock::kernel_abi();
@@ -363,7 +363,7 @@ fn until(what: &str, within: Duration, f: impl Fn() -> bool) {
 /// Review Focus 1: the hub ends while the session's browser runs. Its end of the socketpair goes with it; the browser
 /// host sees EOF, stops Chromium and exits, so no Chromium is left; the agent itself runs on.
 #[test]
-#[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
+#[ignore = "the sandbox lane: bwrap, user namespaces and Landlock ABI 9"]
 fn a_hub_restart_leaves_no_chromium() {
     saman::entry(|b| {
         let mut l = launch_with_browser(b, "sleep 60");
@@ -429,7 +429,7 @@ fn a_hub_restart_leaves_no_chromium() {
 /// No CDP port listens inside the session but the relay's 9222: with the browser started, the netns's TCP listeners
 /// are the three relays' (3128 provider, 9222 CDP, 3130 web) and nothing else.
 #[test]
-#[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
+#[ignore = "the sandbox lane: bwrap, user namespaces and Landlock ABI 9"]
 fn there_is_no_listening_cdp_port_inside() {
     saman::entry(|b| {
     let mut l = launch_with_browser(b,
@@ -498,7 +498,7 @@ fn there_is_no_listening_cdp_port_inside() {
 /// fixed PNG as the browser. The throwaway session starts under the real sandbox, the hub connects to its own broker,
 /// opens the page and takes the screenshot; the result is kept in `<state>/hub/browser-check.json`.
 #[test]
-#[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
+#[ignore = "the sandbox lane: bwrap, user namespaces and Landlock ABI 9"]
 fn the_check_takes_a_screenshot() {
     saman::entry(|b2| {
         use holl::client::Client;
@@ -623,7 +623,7 @@ async fn spawn_and_start(l: &mut Launched) -> (draugr::Child, Hub) {
 /// the agent's browser reaches: `Page.navigate` to `http://127.0.0.1:3000/` goes straight to it on the session's own
 /// loopback, through the browser layer's local ports, and the page's body comes back over CDP.
 #[test]
-#[ignore = "needs bwrap, user namespaces, Landlock ABI 9 and gleipnir-probe next to ratatoskr (the VM)"]
+#[ignore = "the sandbox lane: bwrap, user namespaces, Landlock ABI 9 and gleipnir-probe next to drgnx"]
 fn a_browser_session_starts_and_reaches_its_dev_server() {
     saman::entry(|b2| {
     let mut l = launch_with(b2,
@@ -669,7 +669,7 @@ fn a_browser_session_starts_and_reaches_its_dev_server() {
 /// socketpair reads EOF. (The session dir and the scratch dir are the hub's: a session can be resumed, so they stay
 /// until it is closed.)
 #[test]
-#[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
+#[ignore = "the sandbox lane: bwrap, user namespaces and Landlock ABI 9"]
 fn everything_is_gone_after_the_session() {
     saman::entry(|b2| {
         let mut l = launch_with_browser(b2, "while [ ! -e go ]; do sleep 0.05; done; exit 0");

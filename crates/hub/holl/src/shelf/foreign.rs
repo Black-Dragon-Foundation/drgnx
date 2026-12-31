@@ -181,6 +181,30 @@ impl Shelf {
         }
     }
 
+    /// What waits, built on this thread.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) fn run_waiting(&self, b: &saman::Blocking) {
+        let pending = std::mem::take(&mut saman::lock(&self.held).pending);
+        for (id, op) in pending {
+            let done = self.build_foreign(b, &id, op);
+            self.foreign_done(&id, op, done);
+        }
+    }
+
+    /// For the sandbox lane: builds what waits, here, with OPTIONS (its sandbox and its sources) in place of the
+    /// hub's.
+    #[cfg(feature = "test-hooks")]
+    pub fn build_waiting(&self, b: &saman::Blocking, options: skald::job::Options) {
+        let made: Compile = Arc::new(move |b, _, staging, stop, units, queries| {
+            let mut options = options.clone();
+            options.staging = staging.join("job");
+            options.stop = stop;
+            skald::job::run(b, units, queries, &options)
+        });
+        assert!(self.compile.set(made).is_ok(), "one build of the lane");
+        self.run_waiting(b);
+    }
+
     /// Builds the parsers of the installed ID in the staging folder of OP and puts them in place. The answer is what
     /// the row says of this computer, when it is more than the words of a built one.
     pub(super) fn build_foreign(
