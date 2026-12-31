@@ -10,7 +10,7 @@ use std::sync::Arc;
 use hattr::host::Boxed;
 use hefill::ledger::Sent;
 use hrafn::chunk::ParserSet;
-use hrafn::resolve::{AmbiguousWhy, Site};
+use hrafn::resolve::{AmbiguousWhy, Site, defs_in};
 
 use super::Seat;
 use super::check::{Changed, Problem, Verdict, changed_lines};
@@ -59,6 +59,8 @@ struct Def {
     name: String,
     line: u32,
     col: u32,
+    /// The names that the file defines.
+    names: BTreeSet<String>,
 }
 
 /// What a call works over: the files of the def's language that the agent may read, with their texts as its session
@@ -176,9 +178,21 @@ async fn definition<P: Prover + ?Sized>(
         File::new(&def.path, &text, &checkout).definition(&def.lines, &seen)?;
         let (line, name, _) = def_line(b, &set, &text, &def, held.as_deref(), &checkout)?;
         let at = text.lines().nth(line.saturating_sub(1) as usize);
+        let names = if def.path.ends_with(".rs") {
+            def_names(&text)
+        } else {
+            let last = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
+            let all = defs_in(b, &set, &def.path, &text, 1, last)?;
+            all.into_iter().map(|d| d.name).collect()
+        };
         let found = name.and_then(|name| {
             let col = words_at(at?, &name).first().copied()?;
-            Some(Def { name, line, col })
+            Some(Def {
+                name,
+                line,
+                col,
+                names,
+            })
         });
         found.ok_or_else(|| {
             bad(format!(
@@ -479,11 +493,7 @@ pub(super) async fn rename<P: Prover + ?Sized>(
     if def.name == rename.to {
         return Err(bad("the definition has this name"));
     }
-    if view
-        .texts
-        .get(path)
-        .is_some_and(|t| def_names(t).contains(&rename.to))
-    {
+    if def.names.contains(&rename.to) {
         return Err(bad(format!("{path} has a definition of `{}`", rename.to)));
     }
     let said = match server {

@@ -474,8 +474,51 @@ pub struct Defined {
     pub end: u32,
 }
 
-/// The definitions whose name is on one of the lines START to END of TEXT, the file PATH; a file that is not Rust, or
-/// with no grammar, is refused for the reason that [`def_at`] gives.
+/// The definitions of a file of another language than Rust, as the definitions query of its language pack lists them:
+/// their lines are those of `symbols` and `outline`, so a handle names the same range. A file with no such list is
+/// refused: nothing says what its lines define.
+fn listed_defs(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    (path, lang): (&str, Lang),
+    text: &str,
+    (start, end): (u32, u32),
+) -> villa::Result<Vec<Defined>> {
+    let budget = crate::chunk::BUDGET;
+    let (_, symbols, _) = crate::chunk::chunk_file_refs(b, set, path, lang, false, text, budget);
+    if symbols.is_empty() {
+        return Err(villa::Error::invalid(format!(
+            "{path}:{start}: no definition is known in this file: its language has no installed pack with a \
+             definitions query, or the file has no definition"
+        )));
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let lines: Vec<&str> = text.lines().collect();
+    let names = |line: u32, name: &str| {
+        let line = lines.get((line as usize).saturating_sub(1));
+        line.is_some_and(|l| l.split(|c| !word(c)).any(|w| w == name))
+    };
+    let mut found: Vec<Defined> = Vec::new();
+    for s in &symbols {
+        let Some(line) = (s.line_start..=s.line_end).find(|&n| names(n, &s.name)) else {
+            continue;
+        };
+        let seen = found.iter().any(|d| d.line == line && d.name == s.name);
+        if (start..=end).contains(&line) && !seen {
+            found.push(Defined {
+                name: s.name.clone(),
+                line,
+                start: s.line_start,
+                end: s.line_end,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// The definitions whose name is on one of the lines START to END of TEXT, the file PATH. Rust is read by the resolver's
+/// own rules (with no grammar it is refused for the reason that [`def_at`] gives), another language by the definitions
+/// query of its pack.
 pub fn defs_in(
     b: &saman::Blocking,
     set: &ParserSet,
@@ -484,6 +527,10 @@ pub fn defs_in(
     start: u32,
     end: u32,
 ) -> villa::Result<Vec<Defined>> {
+    let lang = crate::files::classify(path, text.as_bytes()).0;
+    if lang != Lang::RUST {
+        return listed_defs(b, set, (path, lang), text, (start, end));
+    }
     let p = rust(b, set, path, text)?.map_err(|why| {
         let to = if end == start {
             String::new()
