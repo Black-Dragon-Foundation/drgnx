@@ -8,15 +8,21 @@ was used. By the Black Dragon Foundation.
 <p align="center"><a href="https://github.com/sponsors/Black-Dragon-Foundation"><b>♥ Sponsor drgnx on GitHub</b></a></p>
 <p align="center"><a href="https://buymeacoffee.com/upmanyu"><img src="docs/assets/buy-me-a-beer.gif" width="220" alt="Buy me a beer"></a></p>
 
-> **Status: early. drgnx is not an editor you can use yet.** The hub that runs agents, jobs and code search works
-> today, and we use it every day to build drgnx itself. The editor (the text core, the view and the window) is in
-> development now. Watch the repository to follow along.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/editor-agents-dark.png">
+  <img src="docs/assets/editor-agents-light.png" alt="The window of drgnx. A file is at the left. At the right is the list of agents: one asks a question, two work, one is done. Under the list are the last steps of the selected agent and a field to write to it.">
+</picture>
+
+> **Status: early, and you can use it.** drgnx is an editor for Linux on x64 now, and we use it every day to build drgnx
+> itself. It has no package yet: you [build it from source](#getting-started). The editor for macOS comes before
+> version 1. [What does not work yet](#what-does-not-work-yet) is a list on this page, not a surprise after the install.
 
 ## Contents
 
 - [Your editor should not be a web browser](#your-editor-should-not-be-a-web-browser)
 - [Goals](#goals)
 - [What works today](#what-works-today)
+- [What does not work yet](#what-does-not-work-yet)
 - [Architecture](#architecture)
 - [Crates](#crates)
 - [Getting started](#getting-started)
@@ -52,7 +58,7 @@ drgnx takes the unfashionable way: we write the editor.
 |---|---|---|
 | Foundation | A web browser in a trench coat | Native Rust, from the text core to the pixels |
 | Browser engines included | One for each app. Collect them all | Zero. You have a browser already |
-| JavaScript runtime | Naturally | No. Extensions are WebAssembly components and Luau |
+| JavaScript runtime | Naturally | No. A language is a few files of text, and the parts of the window are Luau |
 | The agent | A chat panel with ambitions | A user of the editor, with its own commands, history and sandbox |
 | Search for the agent | `grep`, and hope | One engine for exact text, symbols and meaning, on your GPU |
 | Builds and tests | Your laptop, and its fan | Your own machines, with a queue, limits and a memory |
@@ -62,8 +68,20 @@ To be fair: VS Code is a very successful program, and other people write native 
 from Zed, and we say thank you in [THIRD_PARTY.md](THIRD_PARTY.md). Our quarrel is with the idea that a text
 editor needs a browser, and that a fork with a chat panel is a new editor.
 
-To be fair to you: our editor is not ready, and we say so in the box at the top of this page. The parts below are the
-ones that work today.
+### It looks after your text
+
+An editor has one job before all others: the text that you typed is still there tomorrow.
+
+- **Undo has no bedtime.** It goes on after a save, a close and a restart. Your changes stay on your computer for 90 days,
+  and the History shows each one, with those of your agents.
+- **Undo knows who wrote what.** It takes back your own changes. What an agent did in the same file stays.
+- **It opens as you left it.** The tiles, the tabs, the cursors, the folds, the text that you did not save, and the
+  message that you did not send.
+- **It never saves over a surprise.** When another program changed the file, the save is refused and says so. Your text
+  stays in the window.
+- **Nothing that you delete is gone at once.** The Clipboard has what you copied and cut, and what you deleted.
+- **Except when you want it gone.** "Delete a text" finds a text at every place where drgnx keeps it. A private file
+  has no history at all.
 
 ### Your machines are the build farm
 
@@ -84,8 +102,8 @@ table, a server, a Mac. drgnx sends your builds and tests there and leaves your 
 - **It works for any project.** The pack in `.drgnx/jobs.toml` names no language and no tool. Every command in it is
   yours.
 
-We run this on ourselves: more than 12,000 tests, on one desktop, in under five minutes after the build. No cloud bill,
-no minutes to buy, no spinner with a motivational quote.
+We run this on ourselves: more than 16,000 tests, on one desktop under a table. No cloud bill, no minutes to buy, no
+spinner with a motivational quote.
 
 ### Search that does not lie
 
@@ -105,26 +123,35 @@ exact text, regular expressions, symbols and meaning.
 
 ### Agents with a job, not a chat window
 
+- **They ask, you answer.** A question of an agent shows the whole command, or the changed lines. You allow it once, in
+  this chat, or in this project, and the card says what a rule covers before you say yes.
+- **Every change has a way back.** The review shows what an agent changed, file by file. You keep a change or take the old
+  text back: one change, a file, a step, or all of its work. Your own changes in the same file stay.
 - **A real sandbox.** The operating system enforces it: bwrap, Landlock and seccomp on Linux, Seatbelt on macOS. "Please
   do not delete my home folder" is not a security model.
 - **A memory that you control.** An agent can propose what it learned. It counts only after you confirm it.
-- **Your choice of agent.** Claude Code, opencode, Zed's agent, Codex and others use the same tools.
+- **Your choice of agent.** Claude Code, Codex, Kimi Code, opencode and others run in the panel. An agent in a terminal
+  can use the same tools.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/editor-review-dark.png">
+  <img src="docs/assets/editor-review-light.png" alt="The review of an agent's changes. The files stand at the left, and those to look at first are at the top. At the right are the changed lines of one file, with the buttons Keep and Undo at each change.">
+</picture>
 
 ### What we do not brag about yet
 
+- **Speed.** Numbers come on named hardware, beside the other editors, and measured in the same way. Until then, a claim
+  would be marketing, and there is enough of that in this business.
 - **Code edits for agents:** one call that changes many places in many files, checked before it is written. It is built,
   and we test it on ourselves first.
-- **Files of gigabytes:** the text core maps a huge file and does not read it into memory. You cannot see it in a window
-  yet.
-- **Speed of the editor:** numbers come when the editor comes, on named hardware, beside the others. Until then, a claim
-  would be marketing, and there is enough of that in this business.
 
 ### How we build it
 
 - **Records** for tasks, plans, notes and memory, which people and agents read and change through the same tools.
 - **Standards from the first day.** Each cross-cutting concern (errors, time, files, processes, settings, commands)
   has one owning crate, and a lint rejects every other way.
-- **The hub first,** because the editor must stand on it. We use the hub every day to build drgnx itself.
+- **drgnx builds drgnx.** Its agents write here, its runners test here, and its search answers here. When it annoys
+  somebody, that somebody is us.
 
 ## Goals
 
@@ -141,12 +168,82 @@ exact text, regular expressions, symbols and meaning.
 
 ## What works today
 
-The hub, the program `drgnx`, is one background service for each user. Agents, jobs, search, records and stores all live in
-it. These parts of it work now. Each section names the command to start with and the guide page that has the details.
+drgnx has two halves. The **editor** is the window. The **hub** is one background service for each user: agents, jobs,
+search, records and stores live in it, so they go on when you close the window. Each section below names where to start
+and the guide page that has the details. The keys are those of VS Code; [the Emacs keys](docs/guide/typing.md#turn-on-the-emacs-keys)
+are one command away.
+
+### The editor
+
+```sh
+drgnx ~/src/myproject      # open a folder
+drgnx notes.md             # open a file
+```
+
+- **Text:** several cursors, find and replace, folds, comment lines, words and lines to move and copy. See [type in a
+  file](docs/guide/typing.md).
+- **Tiles and windows:** split, stack, swap and resize tiles, save an arrangement, and open one project in several
+  windows. They share the text that you did not save. See [tiles](docs/guide/tiles.md) and [zoom](docs/guide/zoom.md).
+- **Find your way:** the [Explorer](docs/guide/explorer.md), and one [search field](docs/guide/palette.md) for files and all
+  commands (`Ctrl P`). Every command is in it, with its key.
+- **Large files:** a file above 64 MB shows its first lines at once. The editor maps it, and does not read it into
+  memory. See [large files](docs/guide/large-files.md).
+- **Markdown as a page:** the page stands beside the text and moves with it. It gets nothing from the network. See
+  [Markdown](docs/guide/markdown.md).
+- **History and Clipboard:** see [the history of your files](docs/guide/history.md) and [the
+  Clipboard](docs/guide/clipboard.md).
+
+### Languages and debuggers
+
+The editor itself knows no language. Rust, Python, TypeScript, Markdown and 46 others are extensions. When a project has
+files of a language that you do not have, drgnx asks once for all of them. Nothing is downloaded before your yes.
+
+- **Extensions** in the command palette shows what is there, what each one can reach, and whether we signed it. The signed
+  list and a guide for authors are in
+  [drgnx-extensions](https://github.com/Black-Dragon-Foundation/drgnx-extensions). See
+  [extensions](docs/guide/extensions.md).
+- An extension of somebody else comes by its address. drgnx shows a card before anything is installed, and keeps the
+  parser of a stranger out of the editor.
+- **Language servers** give completion, definitions, uses, types, errors, fixes and formatting. You install the program of a
+  server yourself, and no server starts before you allow it: `drgnx servers allow`. See [language
+  servers](docs/guide/servers.md) and [questions about the code](docs/guide/code.md).
+- **Run and Debug** (`Ctrl Shift D`) works with the debug adapters of 11 languages and with your `launch.json`:
+  breakpoints, conditions, steps, variables, watches, and the values beside the lines. See
+  [debugging](docs/guide/debugging.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/editor-debug-dark.png">
+  <img src="docs/assets/editor-debug-light.png" alt="A program that stopped at a breakpoint. The line has a band, and the values of its variables stand at the ends of the lines. At the left are the variables, the call stack and the breakpoints.">
+</picture>
+
+### Agents in the editor
+
+Press `Ctrl L` for the Agents panel and `Ctrl Shift A` for a new agent. The list says what each agent does, and those that
+need you stand first. Open a conversation in a tab, write to an agent while it works, take over its folder, give it back.
+The conversations of other days are there too, with those of Claude Code and Codex.
+
+drgnx installs no agent and signs in to none: you use the program and the sign-in that you have. See [the Agents
+panel](docs/guide/agents-panel.md), [review and undo](docs/guide/review.md) and [Claude Code](docs/guide/claude-code.md).
+
+### Source Control, terminal and Work
+
+- **Source Control** (`Ctrl Shift G`): stage, commit, change the branch, publish and sync. See [Source
+  Control](docs/guide/source-control.md).
+- **Terminal** (`` Ctrl+` ``): a real terminal in a tile. Its program goes on when you close the window. See
+  [terminal](docs/guide/terminal.md).
+- **Work** (`Ctrl Shift J`): the tasks of the project as a tree or a board. They are the same tasks that your agents
+  use. See [Work](docs/guide/work.md).
+
+### Text from a model on your own computer
+
+drgnx can offer the text that follows your cursor. It is off until you turn it on, and the page of the settings shows the
+model, its licence, its size and its host before anything is downloaded. The model runs on your graphics card. The text of
+your files stays on your computer. See [completion](docs/guide/completion.md#ai-text).
 
 ### Agents and MCP
 
-An agent CLI such as Claude Code, opencode or Zed's agent finds code faster with drgnx's search than with `grep`.
+An agent CLI outside the editor, such as Claude Code, opencode or Zed's agent, finds code with drgnx's search in place of
+`grep`.
 One `symbols` call answers a question that took several greps, and `outline` lists the sections of a file in one turn.
 The hub serves its tools to an agent CLI through MCP: search, jobs, work tracking and memory.
 
@@ -225,15 +322,14 @@ unless you say so.
 Every answer is exact, or it says that it lags. Before an answer, Hrafn reads the git state of the project and of
 your worktree and brings the index up to it. An agent that works in a git worktree passes `worktree` to a search tool
 and gets the answer for that worktree, with its uncommitted changes. The tools are `search`, `files`, `symbols`,
-`outline`, `code op=map`, `code op=usages` and more. Symbols and the editor's colours need the language grammars. Build them once:
+`outline`, `map`, `usages` and more. Symbols come from the extension of the language; a markdown file's headings are
+definitions without one. See [search](docs/guide/search.md) and [your agent's tools](docs/guide/agents.md).
 
-```sh
-drgnx packs install
-```
+### Private files
 
-The command needs git, the network and a C compiler. It builds the grammars of the languages that the hub reads code in,
-and of TOML, YAML, JSON, Markdown and Dockerfile. A markdown file's headings are definitions without a grammar. See
-[search](docs/guide/search.md), [colours](docs/guide/reading-files.md#colours) and [your agent's tools](docs/guide/agents.md).
+A file with the name of a secret, such as `.env`, and each file on your deny list is private. No search answer has its
+text, its history is not kept, and a chat that reads it gets nothing. On Linux the programs that a chat starts cannot open
+it. The guide also says [what stays open](docs/guide/agents.md#private-files), such as the history of git.
 
 ### Work tracking and memory
 
@@ -276,7 +372,7 @@ answering](docs/guide/hub-stops-answering.md).
 
 ### Settings
 
-drgnx reads its settings from TOML files. Each setting has a key such as `search.battery-gpu`, a shipped default, and
+`Ctrl ,` opens the settings as a page with a search. Below it are TOML files. Each setting has a key such as `search.battery-gpu`, a shipped default, and
 a value that comes from the first level that sets it. The levels, from highest to lowest, are: override, project-local,
 project, machine, user and default. An edit applies at once, with no restart.
 
@@ -288,12 +384,20 @@ A repository is not you. The `.drgnx/settings.toml` file that comes with a repos
 job runs, the sandbox, the providers and their keys, or a runner. The hub skips such a key and tells you. Set it in
 your own project-local file instead. See [settings](docs/guide/settings.md) and [drgnx's folders](docs/guide/folders.md).
 
-### In development now
+## What does not work yet
 
-The text core (edit history, documents and multi-writer edit streams), the native window with its text stack, and the
-Living Document UI on top of them. The guide already has pages for the parts of the window that are taking shape:
-[projects](docs/guide/projects.md), [the Explorer](docs/guide/explorer.md), [the palette](docs/guide/palette.md), [zoom](docs/guide/zoom.md),
-[folding](docs/guide/folding.md) and [customising the window](docs/guide/customising.md). These describe the design. They do not mean that you can use the editor today.
+- **macOS.** The editor does not run on a Mac yet. A Mac can be a runner for your builds and tests. The editor for macOS
+  comes before version 1.
+- **Windows.** There is no Windows version in version 1.
+- **Packages.** There is no download, no Flatpak and no package of a distribution. You build drgnx from source.
+- **Ready parsers.** The signed list has them for Linux on x64. On another computer, `drgnx packs install NAME`
+  builds the parser of a language there; it needs git, the network and a C compiler.
+- **Antigravity and DeepSeek only chat.** drgnx has no proof yet that their programs ask before each change. So they cannot
+  change your files.
+- **Merges.** Source Control shows a file in conflict and marks it as resolved. It has no view with the two sides.
+- **Language servers and agents** are programs that you install yourself.
+- **Extensions of the editor itself.** Today an extension is a language with its tools, and the parts of the window can be
+  replaced by [your own Luau](docs/guide/customising.md). The programming interface for more is in development.
 
 ## Architecture
 
@@ -322,11 +426,12 @@ go inside it, from the whole system down to the crates. A dashed border means th
   processes, concurrency, secrets, settings, commands, keys, prompts, notices, scale and zoom, UI tokens, resource
   budgets and the test harness. A scanner (`cargo xtask standards`) and the lints reject any other way. See [the
   standards](docs/develop/standards/README.md).
-- **The editor parts** are in development: the text (`vefr`), the event record and journal (`skra`), the document
+- **The editor** draws everything itself: the text (`vefr`), the event record and journal (`skra`), the document
   (`skjal`), the workbench model (`smidja`), the reactive engine (`tafl`), the text stack (`stafr`) and the compositor
-  (`glitnir`). The editor holds its own view of the hub's data and talks to the hub through a client (`erindi`).
-- **The extension API** is defined once, in WIT. Both hosts, Luau and WebAssembly components, are generated from that
-  definition, so there are no hand-written bindings.
+  (`glitnir`). It talks to the hub through a client (`erindi`), and it does not wait for the hub to open a
+  file.
+- **The extension API** is in development. It is defined once, in WIT. Both hosts, Luau and WebAssembly components, are
+  generated from that definition, so there are no hand-written bindings.
 
 For the hub's design, see the [hub developer notes](docs/develop/hub.md). Some developer pages still describe an
 earlier version of drgnx. The code is the final source of truth.
@@ -391,7 +496,7 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `kvedja` | The command-line client of the hub |
 | `vaka` | The hub's watch: the control thread, the watchdog, the forced end and the dump of the hub's state |
 | `draugr`, `eitri`, `eykt`, `stund` | The hub's process control, file access, clock and time source |
-| `skald` | The language pack format |
+| `skald` | Extensions: their files, the signed list, and what is installed |
 | `spegill` | The hub's mirror: recording a run and replaying it |
 | `skyggna` | The hub's debugger, over the Debug Adapter Protocol |
 | `tulkr` | The hub's client of language servers |
@@ -428,11 +533,50 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 
 ## Getting started
 
-drgnx supports Linux (x64 and arm64) and macOS. There is no Windows version in v1.
+drgnx runs on Linux on x64 with Wayland. There is no package yet, so the first step is a build.
 
-### Build from source
+### What the build needs
 
-drgnx is one Cargo workspace. It needs Rust 1.95 or newer.
+- Rust 1.95 or newer, with the target for the static programs that go to your runners:
+  `rustup target add x86_64-unknown-linux-musl`.
+- [Zig](https://ziglang.org), for the engine of the terminal and the C code of those static programs.
+- The development packages of the system's Wayland client library and libxkbcommon: `wayland-devel` and
+  `libxkbcommon-devel` on Fedora, or `libwayland-dev` and `libxkbcommon-dev` on Debian and Ubuntu.
+
+### Build it and install it
+
+In a clean checkout of this repository:
+
+```sh
+crates/hub/ghostty-vt-sys/fetch.sh                   # once: the pinned source of the terminal engine
+bash xtask/runner-bundle.sh --install target/install # the editor, the hub and the programs for runners
+target/install/bin/drgnx update --from target/install --force --runners later
+```
+
+`--force` is there because your computer has no record that this commit passed its tests. The update puts the build in your
+data folder and links `drgnx` into `~/.local/bin`. If that folder is not in your `PATH`, it prints the line to add. Then
+open a project:
+
+```sh
+drgnx ~/src/myproject
+```
+
+### Update it
+
+Take the new commit, build it with the same three commands, and look first if you like:
+
+```sh
+drgnx store plan      # writes nothing: what would change in your data
+drgnx update --back   # go back to the build that ran before
+```
+
+The update keeps the previous build and a backup of every store it changed. If the new hub does not start, the update
+puts the old build back. With runners, `drgnx update` alone builds the commit of your checkout on them and installs it.
+See [installing and updating](docs/guide/update.md).
+
+### Work on drgnx
+
+drgnx is one Cargo workspace:
 
 ```sh
 cargo check --workspace
@@ -442,27 +586,6 @@ cargo test --workspace
 A debug build carries no debug information for dependencies (`[profile.dev.package."*"] debug = false` in `Cargo.toml`), so a
 debugger cannot step into their code. To step into one, set `debug = true` for it in a local `[profile.dev.package.NAME]`.
 
-On Linux, the native shell (`crates/ui/skel`) and the test compositor (`crates/ui/ritari`) link the system's Wayland
-client library and libxkbcommon. Install their development packages first: `wayland-devel` and `libxkbcommon-devel` on
-Fedora, or `libwayland-dev` and `libxkbcommon-dev` on Debian and Ubuntu. The terminal engine
-(`crates/hub/ghostty-vt-sys`) builds libghostty-vt with Zig from pinned tarballs. Run
-`crates/hub/ghostty-vt-sys/fetch.sh` once.
-
-### Install and update the hub
-
-Run `drgnx update` to install a build of the hub from your checkout. The command takes a lock, builds the commit
-your tree is on, and puts it in your data folder. It moves your stores forward, and it starts the hub from the new
-build. A commit with no green record is refused unless you pass `--force`.
-
-```sh
-drgnx store plan      # writes nothing: what would change
-drgnx update          # install this build and move the stores
-drgnx update --back   # go back to the build that ran before
-```
-
-The update keeps the previous build and a backup of every store it changed. If the new hub does not start, the update
-puts the old build back. See [installing and updating](docs/guide/update.md).
-
 ### Connect an agent CLI over MCP
 
 Run the setup command in the folder of your project, or with `--user` for every folder:
@@ -471,7 +594,8 @@ Run the setup command in the folder of your project, or with `--user` for every 
 drgnx agents setup --kind claude
 ```
 
-This writes the one MCP server `drgnx` (its tools are `code`, `work`, `memory` and `tools`), the rules and the hook for the agent CLI.
+This writes the one MCP server `drgnx` (with the tools `code`, `work`, `memory` and others), the rules and the hook for
+the agent CLI.
 Use `--kind opencode` or `--kind zed` for those CLIs. Check the result with `drgnx doctor` or with
 `drgnx agents setup --check`. To take drgnx's entries out again, use `--remove`. For an agent that you start
 yourself, put `drgnx coord mcp --kind KIND` in its MCP configuration. See [your agent's
@@ -479,11 +603,11 @@ tools](docs/guide/agents.md) and [agents outside drgnx](docs/guide/outside-agent
 
 ## Roadmap
 
-1. **The editor.** The text core, the native window and the Living Document UI become an editor you can use every
-   day, on Linux (x64 and arm64) and then macOS.
-2. **Extensions.** One extension API for everything: WebAssembly components for packages, and Luau for configuration
-   and quick extensions. You can find, inspect and redefine every command while the editor runs. Every extension runs
-   in a sandbox, and its bindings are generated, never written by hand.
+1. **The editor on macOS, and packages.** The same editor on a Mac, and a download in place of a build.
+2. **More from extensions.** Languages and debuggers are extensions today. Next is one programming interface for the rest:
+   WebAssembly components for packages, and Luau for configuration and quick extensions. You can find, inspect and
+   redefine every command while the editor runs. Every extension runs in a sandbox, and its bindings are generated, never
+   written by hand.
 3. **Setups: sharing agent harnesses and editor setups.** One setup format in TOML, of two kinds: an editor setup
    (keys, settings, extensions, the look) and an agent harness setup (agents, models, tools, skills, hooks), plus
    bundles of both. A setup is a git repository pinned by commit, so you get exactly what its author tested. A signed
@@ -506,6 +630,7 @@ One Cargo workspace:
 | `crates/ext` | the extension API and its hosts |
 | `crates/std` | the standards every crate uses: errors, output, time, files, processes, concurrency, secrets, settings, keys, commands and more |
 | `app/` | the editor binary |
+| `packs/` | the extensions of drgnx, one folder for each language |
 | `xtask/` | repository tasks, such as the standards scanner |
 | `docs/` | documentation ([start here](docs/index.md)) |
 

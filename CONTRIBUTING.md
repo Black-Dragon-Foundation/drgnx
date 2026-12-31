@@ -1,7 +1,7 @@
 # Contributing to drgnx
 
-drgnx is at an early stage: the foundations (the standards every crate is built on) come first, and much of the
-design is still being settled. Contributions are welcome, but please open an issue before a large change, so we can
+drgnx is at an early stage: the editor works on Linux, and much of the design still moves before version 1.
+Contributions are welcome, but please open an issue before a large change, so we can
 agree on the approach before you spend time on it.
 
 ## Building

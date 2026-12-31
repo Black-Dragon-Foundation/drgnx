@@ -110,6 +110,4 @@ closed; open it and the mark goes to the file.
 When a file that shows is deleted, its name in the tab is crossed out, a warning says so, and the last text stays. The
 line goes away when the file is there again.
 
-## Not built yet
-
-A later version can find text in a file.
+To find text in a file, see [type in a file](typing.md#find-in-a-file).
