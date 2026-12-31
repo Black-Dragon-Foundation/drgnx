@@ -865,7 +865,7 @@ impl App {
             };
             return Some((want, Some(rope)));
         }
-        let project = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let project = self.open_projects.shown().map(|p| p.root().to_path_buf());
         let root = match (&v.file, project) {
             (_, Some(root)) if v.file.as_ref().is_none_or(|p| p.starts_with(&root)) => root,
             (Some(path), _) => self.project_of(path),
@@ -1056,7 +1056,7 @@ impl App {
 
     /// The folder of the project that the file PATH is in.
     fn root_of(&self, path: &Path) -> PathBuf {
-        let project = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let project = self.open_projects.shown().map(|p| p.root().to_path_buf());
         project.unwrap_or_else(|| self.project_of(path))
     }
 

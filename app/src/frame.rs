@@ -13,7 +13,7 @@ use crate::keys::{Composing, Input};
 use crate::link::{Link, Msg};
 use crate::menus::{Ask, Why};
 use crate::models;
-use crate::project::{Open, Project, Recent, Wanted};
+use crate::project::{Open, OpenProjects, Project, Recent, Wanted};
 use crate::restore::Comes;
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
@@ -164,8 +164,8 @@ pub struct App {
     pub(crate) notices: Arc<Notices>,
     /// What the hub link's tasks post, read by [`App::poll_hub`].
     inbox: Inbox<Msg>,
-    /// The open project (none until one is opened); `opened` is its one writer.
-    pub(crate) project: Option<Project>,
+    /// The open projects (none until one is opened); `opened` is their one writer.
+    pub(crate) open_projects: OpenProjects,
     /// The recent projects: it is their one writer. Its writes run on the work pool.
     pub(crate) recent: Arc<Recent>,
     /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
@@ -639,7 +639,7 @@ impl App {
             fonts,
             notices,
             inbox,
-            project: None,
+            open_projects: OpenProjects::default(),
             recent: Arc::new(recent),
             io,
             post,
@@ -711,7 +711,7 @@ impl App {
     /// The open project's index as the hub last said it, or why there is nothing to show: no project, a hub link that is
     /// not ready (its typed state), or a first read that has not come back.
     pub fn index_state(&self) -> Result<index::View, Missing> {
-        if self.project.is_none() {
+        if self.open_projects.shown().is_none() {
             return Err(Missing::NoProject);
         }
         if let Some(v) = self.held.get(&self.engine) {
@@ -732,8 +732,8 @@ impl App {
             .run(id, serde_json::Value::Null, &mut bod::Cx::user())?;
         let verb = index::Verb::parse(&v)?;
         let root = self
-            .project
-            .as_ref()
+            .open_projects
+            .shown()
             .ok_or_else(|| {
                 villa::Error::invalid("No project is open: there is no index to change.")
             })?
@@ -749,7 +749,7 @@ impl App {
 
     /// The open project, when one is open.
     pub fn project(&self) -> Option<&Project> {
-        self.project.as_ref()
+        self.open_projects.shown()
     }
 
     /// The recent projects, read from their file now (a test or a tool).
@@ -812,7 +812,7 @@ impl App {
             _ => Index::none(),
         };
         self.check_recent();
-        self.project = Some(project);
+        self.open_projects.show(project);
         for (os, inside) in &inside {
             self.fill_window(*os, inside);
         }
@@ -1106,7 +1106,8 @@ impl App {
                 Msg::Model(m) => self.model = Some(**m),
                 Msg::Index(read) => {
                     // a read of a project that is closed now is dropped
-                    let open = self.project.as_ref().map(|p| p.root().to_string_lossy());
+                    let held = self.open_projects.shown();
+                    let open = held.map(|p| p.root().to_string_lossy());
                     if open.as_deref() == Some(read.root.as_str()) {
                         shown |= self.held.accept(&mut self.engine, (**read).clone());
                     }

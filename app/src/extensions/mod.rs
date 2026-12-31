@@ -376,7 +376,7 @@ impl App {
     ) -> Option<crate::models::chrome::Strip> {
         let x = &self.extensions;
         let missing = x.lacking.as_ref().filter(|_| !x.later)?;
-        let root = self.project.as_ref()?.root();
+        let root = self.open_projects.shown()?.root();
         let n = missing
             .languages
             .iter()

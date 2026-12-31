@@ -155,7 +155,7 @@ impl App {
         let closed = &mut self.clip.closed;
         closed.last += 1;
         let (number, tx, post) = (closed.last, closed.came.0.clone(), self.post.clone());
-        let root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
         let limits = self.pieces.limits();
         let started = saman::spawn_thread("app:deletions", move |b| {
             // what the text wrote before it closed

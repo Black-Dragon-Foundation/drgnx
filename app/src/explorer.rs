@@ -1592,7 +1592,7 @@ impl App {
         // what quick open was told is of the project that was, and so is the branch
         self.quick.forget();
         self.branch = Default::default();
-        let root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
         let again = self.explorer.as_ref().map(Explorer::root) == root.as_deref();
         let back = self.explorers_back(again);
         if let Some(mut old) = self.explorer.take() {

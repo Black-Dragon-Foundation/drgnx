@@ -678,7 +678,7 @@ fn typing_folders(scene: &str) -> Vec<(PathBuf, Vec<Item>)> {
 /// gave up and the changed files only in a dock of the smallest width.
 pub(super) fn explorer(app: &mut App, name: &str) {
     let root = root_of(name);
-    app.project = Some(Project::unread(root.clone()));
+    app.open_projects.show(Project::unread(root.clone()));
     let gave_up = erindi::State::GaveUp {
         why: erindi::DialFailure::NoSocket,
     };

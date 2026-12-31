@@ -1233,7 +1233,7 @@ impl App {
     /// with no remembered places.
     #[doc(hidden)]
     pub fn open_named_file(&mut self, os: u64) -> villa::Result<Changed> {
-        match self.project.as_ref().and_then(|p| p.file()) {
+        match self.project_at(os).and_then(|p| p.file()) {
             Some(file) => {
                 let file = file.to_path_buf();
                 self.open_tab(os, &file, smidja::How::Pin)
