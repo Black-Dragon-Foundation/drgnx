@@ -588,6 +588,26 @@ impl<H: Host> Live<H> {
         })
     }
 
+    /// What a server said of a file is no longer so.
+    fn forget(&self, entry: &str) {
+        if saman::lock(&self.problems).remove(entry).is_some() {
+            self.changed(DIAGNOSTICS, entry.to_owned());
+        }
+    }
+
+    /// What the server of KEY said is of texts that it no longer has.
+    fn forget_server(&self, key: &ServerAt) {
+        let prefix = diagnostic_entry(key, Path::new(""));
+        let of_it: Vec<String> = saman::lock(&self.problems)
+            .keys()
+            .filter(|entry| entry.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for entry in of_it {
+            self.forget(&entry);
+        }
+    }
+
     /// The entry ENTRY of the store STORE changed.
     fn changed(&self, store: &str, entry: String) {
         let ids = BTreeSet::from([entry]);
@@ -652,7 +672,11 @@ impl<H: Host> World for Live<H> {
             text: &text,
         };
         let problems = answers::problems(&notice.params["diagnostics"], &path, &over);
-        let entry = format!("{}\u{1f}{}", entry_of(key), path.display());
+        let entry = diagnostic_entry(key, &path);
+        if problems.is_empty() {
+            self.forget(&entry);
+            return;
+        }
         saman::lock(&self.problems).insert(
             entry.clone(),
             json!({"root": key.root, "server": key.server, "path": path, "problems": problems}),
@@ -735,9 +759,14 @@ impl<H: Host> Service<H> {
         if !known {
             let (mut phase, live, entry) =
                 (handle.watch(), Arc::downgrade(&self.live), entry_of(key));
+            let of = key.clone();
             crate::clock::spawn("servers:shown", async move {
                 while phase.changed().await.is_ok() {
+                    let ended = !phase.borrow_and_update().runs();
                     let Some(live) = live.upgrade() else { return };
+                    if ended {
+                        live.forget_server(&of);
+                    }
                     live.changed(STORE, entry.clone());
                 }
             });
@@ -864,6 +893,7 @@ impl<H: Host> Service<H> {
             if held.documents.0 != connection {
                 held.documents = (connection, BTreeMap::new());
                 held.reload = None;
+                self.live.forget_server(key);
             }
             (held.documents.1.clone(), held.columns, held.reload)
         };
@@ -874,6 +904,15 @@ impl<H: Host> Service<H> {
             .collect();
         let (steps, mut unseen, open, now) = crate::clock::blocking(move |b| {
             let disk = |path: &Path| eitri::fs::read_to_string(b, path).ok();
+            // a write of the last two seconds can have the time of the one before it: such a file has no stamp
+            let stamp = |path: &Path| {
+                let found = eitri::fs::metadata(b, path).ok()?;
+                let written = found.modified().ok()?;
+                let old = written
+                    .elapsed()
+                    .is_ok_and(|age| age > Duration::from_secs(2));
+                old.then_some((found.len(), written))
+            };
             // the server is told of a change in the files of the project when the next question comes
             let now: BTreeMap<PathBuf, String> = files
                 .into_iter()
@@ -882,7 +921,7 @@ impl<H: Host> Service<H> {
                     Some((f, text))
                 })
                 .collect();
-            let (steps, unseen) = view::steps(&mut open, &want, &asked, disk);
+            let (steps, unseen) = view::steps(&mut open, &want, &asked, stamp, disk);
             (steps, unseen, open, view::hash(Kind::Reads, &now))
         })
         .await?;
@@ -893,15 +932,36 @@ impl<H: Host> Service<H> {
         }
         unseen.extend(unknown);
         handle.tell(Event::TurnBegan(number));
-        // the documents and the steps that say them are not stopped half way: what is held is what the server got
+        // what is held is what the server got, also when this call is dropped or a step is over its limit: a document
+        // with no step is as the server has it, and one with a step is noted as its step goes
         {
+            let stepped: BTreeSet<&Path> = steps.iter().map(view::Send::path).collect();
             let mut held = saman::lock(&self.live.held);
             let held = held.entry(key.clone()).or_default();
-            held.documents.1.clone_from(&open);
-            held.reload = Some(now);
+            for (path, doc) in &open {
+                if !stepped.contains(path.as_path()) {
+                    held.documents.1.insert(path.clone(), doc.clone());
+                }
+            }
+        }
+        for gone in &unseen {
+            self.live.forget(&diagnostic_entry(key, gone));
         }
         for step in steps {
+            // `notify` queues the step before it first waits
+            {
+                let mut held = saman::lock(&self.live.held);
+                let held = held.entry(key.clone()).or_default();
+                view::note(&mut held.documents.1, &open, step.path());
+            }
             let (method, params) = match step {
+                view::Send::Close { path } => {
+                    self.live.forget(&diagnostic_entry(key, &path));
+                    (
+                        "textDocument/didClose",
+                        json!({"textDocument": {"uri": answers::uri_of(&path)}}),
+                    )
+                }
                 view::Send::Open {
                     path,
                     version,
@@ -937,6 +997,11 @@ impl<H: Host> Service<H> {
                 .await
                 .map_err(failed)?;
         }
+        // noted after the server heard of it: else it is said again
+        saman::lock(&self.live.held)
+            .entry(key.clone())
+            .or_default()
+            .reload = Some(now);
         let (method, params) = {
             let text = |path: &Path| open.get(path).map(|d| d.text.clone());
             let over = Over {
@@ -1181,6 +1246,11 @@ impl<H: Host> Service<H> {
             "servers": known,
         })
     }
+}
+
+/// The entry of the store [`DIAGNOSTICS`] for what the server of KEY says of PATH.
+fn diagnostic_entry(key: &ServerAt, path: &Path) -> String {
+    format!("{}\u{1f}{}", entry_of(key), path.display())
 }
 
 /// Ends every list of V at [`LIST_MAX`]; whether one was cut. A list of edits is never cut: a part of it would break
