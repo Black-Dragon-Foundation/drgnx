@@ -1017,6 +1017,26 @@ impl App {
         self.settings_press(os, id, arg)
     }
 
+    /// Where the keys of window OS are and what its settings page holds, for the words of a test that fails.
+    #[doc(hidden)]
+    pub fn settings_says(&self, os: u64) -> String {
+        let docs = self.docs.docs();
+        let at = docs.focused(os).map(|b| (b, docs.tag(b)));
+        let field = docs.focused_field(&self.engine, os);
+        let press = docs.focus_press(os).map(|(c, _)| c.0.to_string());
+        let mut said = format!("keys at {at:?}; typing goes to {field:?}; press {press:?}");
+        for v in self.setpages.open.values().filter(|v| v.os == os) {
+            let listed: Vec<_> = v.listed.iter().map(|r| (&r.key, &r.value)).collect();
+            let rows: Vec<_> = v.rows.iter().map(|r| (&r.id, &r.value)).collect();
+            let words = self.engine.peek(v.core.words);
+            said.push_str(&format!(
+                "; page: front {}, away {}, search {words:?}, hub said {listed:?}, rows {rows:?}",
+                v.front, v.away
+            ));
+        }
+        said
+    }
+
     /// What the page of window OS shows, for a test and a picture: the chosen place, the strip and each row's id and
     /// value.
     #[doc(hidden)]

@@ -358,15 +358,28 @@ fn typed_text_stays_when_the_file_changes_and_when_the_hub_refuses_it(b) {
     stub.answer("settings/list", listed_text("one", "A name."));
     let mut app = open_page!(b, rt, stub, dir);
     crate::common::draw(&mut app, b, W);
+    // each step, as a failure prints it: where the keys are, what the page holds and what it shows
+    let mut steps = Vec::new();
+    let mut note = |app: &mut App, step: &str| {
+        let said = app.settings_says(W);
+        steps.push(format!("{step}: {said}; shows {}", app.window_text(W)));
+        steps.join("\n")
+    };
+    note(&mut app, "open");
     let at = crate::common::middle(&mut app, W, "one");
     crate::common::click(&mut app, b, W, at);
+    note(&mut app, "clicked");
     crate::common::type_keys(&mut app, b, W, "xy");
+    crate::common::draw(&mut app, b, W);
+    let seen = note(&mut app, "typed");
+    assert!(app.window_text(W).contains("xy"), "{seen}");
     // the file changes under the field: another value of the same key, and new words
     stub.answer("settings/list", listed_text("two", "A new name."));
     stub.push(&change(2));
     rt.block_on(until_says(b, &mut app, "A new name."));
     crate::common::draw(&mut app, b, W);
-    assert!(app.window_text(W).contains("xy"), "{}", app.window_text(W));
+    let seen = note(&mut app, "file changed");
+    assert!(app.window_text(W).contains("xy"), "{seen}");
     // Enter writes what was typed, and the hub's refusal leaves it in the field
     stub.hold("settings/set");
     let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
@@ -377,11 +390,13 @@ fn typed_text_stays_when_the_file_changes_and_when_the_hub_refuses_it(b) {
             break request;
         }
     };
-    assert!(set["params"]["value"].as_str().unwrap().contains("xy"));
+    let seen = note(&mut app, "entered");
+    assert!(set["params"]["value"].as_str().unwrap().contains("xy"), "{set}\n{seen}");
     stub.push(&json!({"id": set["id"], "error": {"code": "refused", "message": "the hub says no"}}));
     rt.block_on(until_says(b, &mut app, "the hub says no"));
     crate::common::draw(&mut app, b, W);
-    assert!(app.window_text(W).contains("xy"), "{}", app.window_text(W));
+    let seen = note(&mut app, "refused");
+    assert!(app.window_text(W).contains("xy"), "{seen}");
     (stub, app, rt)
 }
 
