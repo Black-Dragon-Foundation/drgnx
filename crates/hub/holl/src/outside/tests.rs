@@ -2334,6 +2334,8 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let w = world().await;
             w.bind("claude", &w.root, "worker").await;
+            // the debugger reads through the user's deny list, which the hub's start brings in
+            let _kept = w.search_keeps_out(&[]).await;
             let a = w.attach(b, &w.root).await;
             let id = a.who.id().unwrap().to_owned();
             let read =
