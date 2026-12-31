@@ -14,7 +14,7 @@ use skra::DocId;
 use skra::places::{self, Kept};
 use tafl::{AnyObj, Engine, List, Model};
 
-use super::list::{self, AgentLine, Choice, CodeLine, Core, Page};
+use super::list::{self, AgentLine, Choice, CodeLine, Core, Page, ValueLine};
 use super::rows::{self, Group, Line, RowState};
 use super::{AskKey, Team, again, ask, earlier};
 use crate::frame::{App, Changed};
@@ -120,6 +120,10 @@ pub(super) struct View {
     pub dialog: Option<Open>,
     /// The question that the card shows, and its choice.
     pub asked: Option<again::Asked>,
+    /// The question whose card shows the values that it leaves out at first.
+    pub opened: Option<AskKey>,
+    /// The lines of those values.
+    values: Vec<(u64, Obj<ValueLine>)>,
     /// The lines that are drawn, and their objects.
     items: Vec<Pick>,
     own: Vec<(u64, Obj<AgentLine>)>,
@@ -148,6 +152,8 @@ impl View {
             side: Side::List,
             dialog: None,
             asked: None,
+            opened: None,
+            values: Vec::new(),
             items: Vec::new(),
             own: Vec::new(),
             code: Vec::new(),
@@ -213,6 +219,8 @@ impl View {
             side: _,
             dialog: _,
             asked: _,
+            opened: _,
+            values: _,
         } = self;
         let left = left.get(root).cloned().or(now).unwrap_or_default();
         let of = |pick: &Pick| match pick {
@@ -361,6 +369,7 @@ pub(super) struct Spare {
     cores: Vec<Core>,
     lines: Vec<Obj<AgentLine>>,
     code: Vec<Obj<CodeLine>>,
+    values: Vec<Obj<ValueLine>>,
     choices: Vec<Obj<Choice>>,
 }
 
@@ -372,6 +381,7 @@ impl Spare {
         Core {
             lines: e.list::<AgentLine>(),
             code: e.list::<CodeLine>(),
+            values: e.list::<ValueLine>(),
             choices: e.list::<Choice>(),
             page: e.write(tafl::Origin::Model, |w| w.insert(blank_page())),
         }
@@ -399,6 +409,13 @@ pub(super) fn blank_code() -> CodeLine {
     CodeLine {
         text: String::new(),
         prose: false,
+    }
+}
+
+fn blank_value() -> ValueLine {
+    ValueLine {
+        name: String::new(),
+        text: String::new(),
     }
 }
 
@@ -633,9 +650,11 @@ impl App {
                     | "agent.deny"
                     | "agent.answer"
                     | "agent.show-more"
+                    | "agent.ask-values"
+                    | "agent.values-more"
             )
         };
-        tag.is_some_and(|t| *t == list::card(os))
+        tag.is_some_and(|t| *t == list::card(os) || *t == list::card_values(os))
             || docs.focus_press(os).is_some_and(|(cmd, _)| answers(&cmd.0))
     }
 
@@ -810,6 +829,12 @@ impl App {
         line: Option<&Line>,
     ) {
         let ask = line.and_then(|l| self.team.asked(&l.row).next());
+        let opened = line
+            .zip(ask)
+            .filter(|(line, ask)| v.opened == Some(super::key_of(&line.row, ask)));
+        let values = opened.map(|(_, ask)| rows::value_lines(&ask.unshown));
+        let values = values.unwrap_or_default().into_iter();
+        let values = numbered(values.map(|(name, text)| ValueLine { name, text }));
         let code = ask.map(rows::ask_lines).unwrap_or_default();
         let code = code
             .into_iter()
@@ -865,6 +890,14 @@ impl App {
             blank_line,
         );
         write_list(e, core.code, &mut v.code, &mut spare.code, code, blank_code);
+        write_list(
+            e,
+            core.values,
+            &mut v.values,
+            &mut spare.values,
+            values,
+            blank_value,
+        );
         write_list(
             e,
             core.choices,
@@ -982,7 +1015,7 @@ impl App {
             }
         }
         page.notes = Keep(notes);
-        page.ask = Keep(self.card_of(line, v.asked.as_ref()));
+        page.ask = Keep(self.card_of(line, v.asked.as_ref(), v.opened.as_ref()));
         page.ask_keys = now.ask_keys;
         if let Some((_, words)) = team.gone.get(&row.id) {
             page.gone.clone_from(words);
@@ -993,8 +1026,14 @@ impl App {
         page
     }
 
-    /// The card of the question that the agent of LINE asks now; ASKED is what the window knows of it.
-    fn card_of(&self, line: &Line, asked: Option<&again::Asked>) -> Option<ask::Card> {
+    /// The card of the question that the agent of LINE asks now; ASKED is what the window knows of it, OPENED the
+    /// question whose card shows all its values.
+    fn card_of(
+        &self,
+        line: &Line,
+        asked: Option<&again::Asked>,
+        opened: Option<&AskKey>,
+    ) -> Option<ask::Card> {
         let row = &line.row;
         let open: Vec<&RowRequest> = self.team.asked(row).collect();
         let ask = open.first()?;
@@ -1034,6 +1073,9 @@ impl App {
                 n => format!("1 of {n}"),
             },
             reason,
+            more: rows::more_values(ask),
+            all: opened == Some(&super::key_of(row, ask)),
+            outside_sandbox: ask.outside_sandbox.as_deref().map(rows::value_lines),
             then: open.get(1).map_or_else(String::new, |next| {
                 rows::sentence(
                     &RowState::NeedsYou {

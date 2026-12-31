@@ -365,6 +365,8 @@ impl Session {
                     // the card reads the row of the list, which keeps a private file's text back
                     change: Vec::new(),
                     note: None,
+                    unshown: Vec::new(),
+                    outside_sandbox: None,
                     options: r.options.iter().filter_map(row_option).collect(),
                 })
                 .collect(),

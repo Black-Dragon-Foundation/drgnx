@@ -187,7 +187,8 @@ no store. The hub's points (before a tool call, after an edit, before a commit, 
   (`hook_points::hub_kind`: `drgnx`, but the pair tools `read_file` → `read`, `edit_file` and `write_file` → `edit`).
   `Session::pair_write` runs the after-edit point before the pair door, as `write_file` does for
   `fs/write_text_file` (`pair/after-edit-rules-see-a-pair-write`). The
-  table only sharpens what a filter sees: the seam's `classify` reads the agent's own kind, unchanged.
+  table sharpens what a filter sees, and what the matrix judges when a call says `other` and carries no command
+  (`Session::judged_call`).
 - `subscribed(input, rules, plugins)` is the points' fast path: does any rule, or any plugin's hook at the point
   whose `filter` matches, look at this step.
 - `run(input, budget, accepts_change, rules, plugins, host)` runs the matching rules in list order, then each plugin's matching hook

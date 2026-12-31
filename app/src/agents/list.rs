@@ -53,6 +53,15 @@ tafl::model! {
 }
 
 tafl::model! {
+    /// A line of a value of the request that the card leaves out at first.
+    pub struct ValueLine {
+        /// The name of the value, on its first line; empty on the others.
+        pub name: String,
+        pub text: String,
+    }
+}
+
+tafl::model! {
     /// An answer that the user can give: the option of the agent, its words, and its command.
     pub struct Choice {
         pub option: String,
@@ -117,6 +126,38 @@ impl mynd::Present for CodeLine {
     }
 }
 
+impl mynd::Present for ValueLine {
+    fn present(ui: &mut Ui, it: Obj<Self>) {
+        value_line(ui, it);
+    }
+
+    fn commands(c: &mut mynd::Commands<Self>) {
+        c.user_only();
+    }
+}
+
+/// A line of a value of a request: its name muted, the value in the code font.
+pub(super) fn value_row(ui: &mut Ui, name: &str, text: &str) {
+    ui.row(|ui| {
+        if !name.is_empty() {
+            ui.label(name).style(Style::Label).colour(T::Muted);
+        }
+        ui.label(text)
+            .style(Style::SmallCode)
+            .width(Size::Fill(1.0))
+            .wrap();
+    })
+    .gap(Lp(size::S2))
+    .width(Size::Fill(1.0));
+}
+
+pub(super) fn value_line(ui: &mut Ui, it: Obj<ValueLine>) {
+    ui.switch(
+        move |r| (it.name(r), it.text(r)),
+        |ui, (name, text)| value_row(ui, name, text),
+    );
+}
+
 impl mynd::Present for Choice {
     fn present(ui: &mut Ui, it: Obj<Self>) {
         ui.text(move |r| it.words(r));
@@ -133,6 +174,7 @@ pub(crate) struct Core {
     pub page: Obj<Page>,
     pub lines: List<AgentLine>,
     pub code: List<CodeLine>,
+    pub values: List<ValueLine>,
     pub choices: List<Choice>,
 }
 
@@ -169,6 +211,11 @@ pub(super) fn card(os: u64) -> String {
 /// The tag of a dialog and of its buttons.
 pub(super) fn dialog(os: u64) -> String {
     format!("agents-dialog:{os}")
+}
+
+/// The tag and the group of the list of the values that the card leaves out at first.
+pub(super) fn card_values(os: u64) -> String {
+    format!("agents-ask-values:{os}")
 }
 
 /// The models of all that the panel of a window can show.
