@@ -290,8 +290,9 @@ rules. The chat names what it left out, by name and without values. Put such val
 
 A project's subagent keeps only `name`, `description`, `tools`, `disallowedTools`, `model`, `effort`, `color`,
 `skills` and `maxTurns` of its front matter, so it has no permission mode, hooks or tool servers of its own. drgnx
-reads there only plain `key: value` lines and simple lists: a file with more (a block of text, a comment, a nested
-map) is not loaded, nor is a link that leads out of the project. The chat names both.
+reads there `key: value` lines, simple lists, comment lines, a value in double quotes with escapes such as `\n`, and
+block text (`|` or `>`) with an indent of two spaces. A file with more, such as a nested map, is not loaded, nor is a
+link that leads out of the project. A value that holds `---` also keeps its file out. The chat names these files.
 
 The project's `CLAUDE.md`, `.claude/rules`, commands, skills and output styles load as before. drgnx
 hands Claude a `CLAUDE.local.md` only when git says that it does not track it: a tracked one came with the project,
