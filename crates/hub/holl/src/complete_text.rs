@@ -14,6 +14,7 @@ use muninn::infill;
 use runstav::methods::Params;
 use runstav::methods::complete::{TextAnswer, TextParams};
 use runstav::methods::gateway::ProviderKind;
+use runstav::methods::search::{TextEngineAnswer, TextEngineParams};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -78,6 +79,8 @@ struct Server {
     port: u16,
     path: String,
     model: Option<String>,
+    /// drgnx's own engine: its port is asked of the search, which starts it.
+    ours: bool,
 }
 
 fn server(f: &Front) -> Result<Server, &'static str> {
@@ -97,13 +100,14 @@ fn server(f: &Front) -> Result<Server, &'static str> {
     .find(|p| p.id == step.provider)
     .ok_or("the model's provider is not known")?;
     let kind = entry.kind.ok_or("the model's provider has no kind")?;
-    let url = match (&entry.url, kind) {
-        (Some(url), _) => url,
-        (None, ProviderKind::Llama) => return Err("the local engine is not installed"),
-        (None, _) => return Err("the model's provider has no address"),
+    let ours = entry.url.is_none() && kind == ProviderKind::Llama;
+    let (port, base) = match &entry.url {
+        Some(url) => {
+            infill::on_this_machine(url).ok_or("the model's provider is on another machine")?
+        }
+        None if ours => (0, String::new()),
+        None => return Err("the model's provider has no address"),
     };
-    let (port, base) =
-        infill::on_this_machine(url).ok_or("the model's provider is on another machine")?;
     let call = match kind {
         ProviderKind::Openai => "/completions",
         ProviderKind::Ollama => "/api/generate",
@@ -115,7 +119,24 @@ fn server(f: &Front) -> Result<Server, &'static str> {
         port,
         path: format!("{base}{call}"),
         model: step.model.clone(),
+        ours,
     })
+}
+
+/// The port of drgnx's own engine, or why there is none.
+async fn our_port(f: &Front, stop_on_battery: bool) -> Result<u16, String> {
+    let ask = Params::SearchTextEngine(TextEngineParams { stop_on_battery });
+    let answer = f
+        .search
+        .index()
+        .ask(ask)
+        .await
+        .map_err(|_| "the search does not serve the engine".to_owned())?
+        .map_err(|e| e.message)?;
+    let answer: TextEngineAnswer = serde_json::from_value(answer).map_err(|e| e.to_string())?;
+    answer
+        .port
+        .ok_or_else(|| answer.off.unwrap_or_else(|| "there is no engine".into()))
 }
 
 impl Server {
@@ -264,10 +285,20 @@ async fn text(f: &Front, conn: u64, p: TextParams) -> Result<TextAnswer, Error> 
     if privacy != [runstav::methods::files::Privacy::Normal] {
         return off("private file");
     }
-    let server = match server(f) {
+    let mut server = match server(f) {
         Ok(server) => server,
         Err(why) => return off(why),
     };
+    if server.ours {
+        let port = tokio::select! {
+            port = our_port(f, p.stop_on_battery) => port,
+            _ = &mut stopped => return off("cancelled"),
+        };
+        match port {
+            Ok(port) => server.port = port,
+            Err(why) => return off(&why),
+        }
+    }
     let Some(file) = shown(f, &root, &path).await? else {
         return off("the editor's text is not known");
     };

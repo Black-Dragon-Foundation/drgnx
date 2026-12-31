@@ -349,6 +349,13 @@ file at the cursor; a piece that does not pass is left out. Other server kinds g
 
 The answer is one JSON value with the whole text. There is no stream in this version.
 
+A role that names the `llama` provider with no URL is drgnx's own engine. The hub asks its search for the port
+(`search/text-engine`): the search starts a second `llama-server` of the same build with the text model
+(`hrafn_embed::TEXT_MODEL`), with `--cache-ram 0`, and ends it after its idle time. `search/model-download` of the
+model's id has its own consent and install row; it never starts the vectors engine, and no question downloads.
+The two engines share the GPU. The text engine starts only in the memory that is free; a vectors engine that has not
+the memory for its whole context at a start ends the text engine first (`EngineSpec::make_room`).
+
 ## Language servers
 
 `tulkr` holds the hub's client of a language server and the service over it (`tulkr::service`). The service names no

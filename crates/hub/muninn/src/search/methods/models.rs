@@ -85,6 +85,9 @@ impl Hub {
         if p.model.as_str() == hrafn_embed::default_gguf().id {
             return self.engine_download(host, p).await;
         }
+        if p.model.as_str() == hrafn_embed::TEXT_MODEL.id {
+            return self.text_download(host, p).await;
+        }
         let spec = super::super::model(p.model.as_str()).ok_or_else(|| {
             error(
                 ErrorCode::InvalidParams,
@@ -291,6 +294,163 @@ impl Hub {
             }
         });
         Ok(w::Started { started: true })
+    }
+
+    /// `search/model-download` of the text model: its GGUF and the engine assets this machine lacks, under one consent
+    /// whose bytes are their sum. It grants nothing to the vectors engine, which has its own consent.
+    async fn text_download(
+        &self,
+        host: &dyn Host,
+        p: w::DownloadParams,
+    ) -> Result<w::Started, Error> {
+        let dirs = self.dirs()?;
+        let pin = hrafn_embed::TEXT_MODEL;
+        let settings =
+            super::super::engine_setup::EngineSettings::read(&*host.reads()).map_err(internal)?;
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        let machine = search.machine().await;
+        let installs = search.installs().clone();
+        let cache = paths::cache_dir(&dirs.env);
+        // the assets that either engine's install holds
+        let mut held = Vec::new();
+        for id in [hrafn_embed::default_gguf().id, pin.id] {
+            if let Some(Install::Installed { assets, .. }) = installs.row(id).await {
+                held.extend(assets);
+            }
+        }
+        let resolved = {
+            let (cache, st, held) = (cache.clone(), settings.clone(), held.clone());
+            clock::blocking(move |b| {
+                super::super::engine_setup::resolve(
+                    b,
+                    &cache,
+                    &machine,
+                    &super::super::engine_pick::Visible::from_env(),
+                    &st,
+                    false,
+                    &held,
+                )
+            })
+            .await
+            .map_err(internal)?
+        };
+        let assets: Vec<&'static hrafn_embed::EngineAsset> =
+            resolved.assets.iter().map(|s| s.asset).collect();
+        if assets.is_empty() {
+            return Err(error(
+                ErrorCode::NotAllowed,
+                "no engine to download for this machine".to_owned(),
+                Some("model"),
+            ));
+        }
+        let missing: Vec<&'static hrafn_embed::EngineAsset> = assets
+            .iter()
+            .copied()
+            .filter(|a| !held.contains(&a.id()))
+            .collect();
+        let mut items: Vec<(String, u64)> = vec![(pin.id.to_string(), pin.bytes)];
+        for a in &missing {
+            items.push((a.id(), a.bytes));
+            if let Some(rt) = a.runtime {
+                items.push((rt.dir_name().to_string(), rt.bytes));
+            }
+        }
+        let (total, text) =
+            super::super::engine_setup::consent_text(pin.id, p.consent.bytes, &items);
+        if p.consent.bytes != total {
+            return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
+        }
+        let mirror = reads::MODEL_MIRROR.get(&*host.reads()).map_err(internal)?;
+        let base = super::super::model_base(mirror.as_deref())
+            .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
+        if installs
+            .apply(pin.id, Event::Start(By::Download))
+            .await
+            .is_err()
+        {
+            return Ok(w::Started { started: false });
+        }
+        saman::lock(&self.download).insert(pin.id.to_owned(), Progress { have: 0, total });
+        let consent = super::super::Consent {
+            model: pin.id.to_string(),
+            bytes: total,
+            at: clock::wall_secs(),
+        };
+        super::super::store_text_consent(&dirs.kept, &consent).await;
+        let state = self.download.clone();
+        let models = super::super::models_root(&dirs.env);
+        let engine_dirs: Vec<PathBuf> = missing
+            .iter()
+            .map(|a| super::super::engine_install::dir_for(&cache, a))
+            .collect();
+        clock::spawn("search:download", async move {
+            let have = |have: u64| {
+                saman::lock(&state).insert(pin.id.to_owned(), Progress { have, total });
+            };
+            let mut result = super::super::download_pin(&pin, &models, &base, &have).await;
+            let mut before = pin.bytes;
+            for (asset, dir) in missing.iter().zip(&engine_dirs) {
+                if result.is_err() {
+                    break;
+                }
+                let asset_consent = super::super::Consent {
+                    model: asset.id(),
+                    bytes: asset.total_bytes(),
+                    at: consent.at,
+                };
+                result = super::super::engine_install::install_with(
+                    asset,
+                    &asset_consent,
+                    dir,
+                    &|got| have(before + got),
+                )
+                .await
+                .map(|_| ());
+                before += asset.total_bytes();
+            }
+            let failed = result.as_ref().err().map(|e| format!("{e:?}"));
+            saman::lock(&state).remove(pin.id);
+            let ids = assets.iter().map(|a| a.id()).collect();
+            annall::done(
+                installs
+                    .apply(pin.id, install_end(pin.sha256, ids, failed))
+                    .await,
+                "search: install",
+            );
+        });
+        Ok(w::Started { started: true })
+    }
+
+    /// `search/text-engine`: the port of the engine of the AI text, started when it does not run, or why there is none.
+    pub(in crate::search) async fn text_engine_port(
+        &self,
+        host: &dyn Host,
+        p: w::TextEngineParams,
+    ) -> Result<w::TextEngineAnswer, Error> {
+        let off = |why: String| w::TextEngineAnswer {
+            port: None,
+            off: Some(why),
+        };
+        if p.stop_on_battery {
+            let on_battery = clock::blocking(|b| {
+                super::super::power::on_battery(b, &super::super::power::root())
+            })
+            .await
+            .map_err(internal)?;
+            if on_battery {
+                return Ok(off("Off: on battery".into()));
+            }
+        }
+        let settings =
+            super::super::engine_setup::EngineSettings::read(&*host.reads()).map_err(internal)?;
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        Ok(match search.text_port(&settings).await {
+            Ok(port) => w::TextEngineAnswer {
+                port: Some(port),
+                off: None,
+            },
+            Err(why) => off(why.to_string()),
+        })
     }
 
     /// `search/model-import`: a model's files from a folder on this machine (an air-gapped install), through the same

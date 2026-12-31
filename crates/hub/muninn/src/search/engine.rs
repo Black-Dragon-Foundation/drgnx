@@ -251,8 +251,35 @@ pub struct SelfCheck {
 /// blocking thread, whose token it gets.
 pub type HoldFn = Arc<dyn Fn(&saman::Blocking, &str, &[i32]) -> Option<String> + Send + Sync>;
 
+/// What an engine is for. Both are the same `llama-server`, started by the same owner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Serves {
+    /// The vectors of the search.
+    #[default]
+    Vectors,
+    /// The AI text at the cursor (`/infill`).
+    Text,
+}
+
+impl Serves {
+    /// The server's arguments for this use.
+    pub(super) fn args(self) -> &'static [&'static str] {
+        match self {
+            Serves::Vectors => &["--embedding", "--pooling", "last"],
+            // no prompt cache in main memory: without this the server takes several gigabytes of it
+            Serves::Text => &["--cache-ram", "0"],
+        }
+    }
+}
+
+/// Ends an engine that gives its video memory to another one that is about to start.
+pub type MakeRoom = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
+
 /// What the engine runs.
 pub struct EngineSpec {
+    pub serves: Serves,
+    /// Asked when the device has not the memory for the whole context at a start; none: nobody gives way to this one.
+    pub make_room: Option<MakeRoom>,
     /// `llama-server`.
     pub exe: PathBuf,
     pub gguf: PathBuf,
@@ -803,16 +830,23 @@ async fn start(
     }
     // the video memory is checked before the start: the device's free memory against what the context needs
     let gpu = s.device.as_deref().filter(|d| *d != "none");
-    let before = match gpu {
+    let mut before = match gpu {
         Some(d) => device_free(&s, d).await,
         None => None,
     };
     let full = s.ctx.max(need);
     let size = gguf_bytes(&s).await;
-    let fits = |ctx: u32| {
+    let fits_in = |ctx: u32, free: Option<u64>| {
         let mib = engine_limits::vram_need_mib(size, ctx);
-        engine_limits::vram_check(mib, before, s.limits.vram_mib)
+        engine_limits::vram_check(mib, free, s.limits.vram_mib)
     };
+    if let (Some(d), Some(make_room)) = (gpu, &s.make_room)
+        && fits_in(full, before).is_err()
+    {
+        make_room().await;
+        before = device_free(&s, d).await;
+    }
+    let fits = |ctx: u32| fits_in(ctx, before);
     let ctx = if gpu.is_none() || fits(full).is_ok() {
         full
     } else {
@@ -826,9 +860,6 @@ async fn start(
     let mut args: Vec<OsString> = [
         OsStr::new("-m"),
         s.gguf.as_os_str(),
-        OsStr::new("--embedding"),
-        OsStr::new("--pooling"),
-        OsStr::new("last"),
         OsStr::new("-c"),
         OsStr::new(&ctx_arg),
         OsStr::new("-b"),
@@ -844,6 +875,7 @@ async fn start(
     .iter()
     .map(|a| a.to_os_string())
     .collect();
+    args.extend(s.serves.args().iter().map(OsString::from));
     let ngl = match s.device.as_deref() {
         Some("none") => {
             args.extend(["--device", "none", "-ngl", "0"].map(OsString::from));
@@ -2008,6 +2040,19 @@ impl LocalEngine {
         let (reply, rx) = oneshot::channel();
         self.send(Cmd::Check { reply });
         self.answer(rx).await
+    }
+
+    /// The port of the running engine, started when it does not run; the call counts as a use for its idle time.
+    pub async fn port(&self) -> Result<u16, EmbedError> {
+        // a job that needs the process: it starts it, and answers at once when it is up. An engine with no self-check
+        // answers that job with an error, so the state says whether it runs
+        let asked = self.selfcheck().await;
+        match self.state() {
+            EngineState::Ready { port, .. } => Ok(port),
+            other => Err(asked
+                .err()
+                .unwrap_or_else(|| EmbedError(format!("the engine is {}", state_word(&other))))),
+        }
     }
 
     /// A kept-warm engine ([`KeepWarm::Always`]) is started now, with no request: a start takes 0.5 to 1.7 s, past a

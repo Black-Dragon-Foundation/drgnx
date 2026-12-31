@@ -958,6 +958,23 @@ pub struct ModelImportAnswer {
     pub assets: Vec<String>,
 }
 
+/// `search/text-engine`: the engine of the AI text at the cursor.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextEngineParams {
+    /// No engine while the machine is on battery (the editor's setting `completion.ai-battery-stop`).
+    #[serde(default)]
+    pub stop_on_battery: bool,
+}
+
+/// The port of the engine on this machine, or why there is none.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextEngineAnswer {
+    pub port: Option<u16>,
+    pub off: Option<String>,
+}
+
 /// Which files a text search and the ranked file query look in (the setting `search.ignore-rules`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -2638,6 +2655,12 @@ fn of_the_search() -> Vec<Method> {
             size: Small,
             classes: [User], writes: true, program: Never,
             doc: "install a model from a folder on this machine (an air-gapped install): every file checked by its sum, then linked or copied; refused while an install of the model runs",
+        ),
+        method!(
+            "search/text-engine", SearchTextEngine(TextEngineParams) -> TextEngineAnswer,
+            size: Small,
+            classes: [User], writes: true, program: Never,
+            doc: "the port of the engine of the AI text, started when it does not run; it never downloads",
         ),
         method!(
             "search/symbol-at", SearchSymbolAt(SymbolAtParams) -> SymbolAt,

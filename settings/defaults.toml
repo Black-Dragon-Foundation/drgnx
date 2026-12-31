@@ -146,13 +146,13 @@ caps = ["embed"]
 id = "llama"
 name = "drgnx engine"
 kind = "llama"
-caps = ["embed"]
+caps = ["embed", "fim"]
 
 # Each role's chain when neither the project nor the user names one. A step with no model is the provider's own.
 
 [[ai.default-roles]]
 role = "complete"
-chain = [{ provider = "ollama", model = "qwen2.5-coder:1.5b" }] # fits next to TEI on a 6 GB GPU
+chain = [{ provider = "llama", model = "qwen2.5-coder-1.5b-q8_0" }] # drgnx's own engine, downloaded once
 
 [[ai.default-roles]]
 role = "edit"
@@ -512,6 +512,12 @@ name = "completion.ai"
 kind = "bool"
 default = false
 doc = "AI text at the cursor from a model on this machine, while you type. Off until you turn it on."
+
+[[setting]]
+name = "completion.ai-battery-stop"
+kind = "bool"
+default = false
+doc = "No AI text from drgnx's own engine while the machine runs on battery."
 
 [[setting]]
 name = "completion.ai-tokens"

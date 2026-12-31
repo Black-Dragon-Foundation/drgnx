@@ -22,6 +22,9 @@ pub struct TextParams {
     pub tokens: u32,
     /// The most tokens of the first question at a new place.
     pub first_tokens: u32,
+    /// No engine of drgnx's own while the machine is on battery.
+    #[serde(default)]
+    pub stop_on_battery: bool,
 }
 
 /// The text for a cursor; none with `off`, which says why none is given.
