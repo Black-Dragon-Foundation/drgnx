@@ -425,6 +425,18 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
             git(b, of, &["worktree", "add", "-q", "-b", branch, &at]);
         }
         eitri::fs::symlink(b, away.join("secret.txt"), proj.join("way")).unwrap();
+        // worktrees that got a repository of their own in the place of their `.git`: still named by where they came from
+        for (of, name, file, way) in [
+            (&proj, "reinit", "secret.txt", "way2"),
+            (&other, "again", "inner.txt", "way3"),
+        ] {
+            let at = root.dir.path().join("h").join(name);
+            let to = at.display().to_string();
+            git(b, of, &["worktree", "add", "-q", "-b", name, &to]);
+            eitri::fs::remove_file(b, at.join(".git")).unwrap();
+            git(b, &at, &["init", "-q"]);
+            eitri::fs::symlink(b, at.join(file), proj.join(way)).unwrap();
+        }
         let mut doors = BTreeSet::new();
         let mut id = 100;
         let mut ask = |bridge: &mut Bridge, tool: &str, op: &str, args: Value| {
@@ -464,7 +476,9 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
         for (op, args) in looks {
             ask(&mut bridge, "code", op, args);
         }
-        ask(&mut bridge, "code", "read", json!({"path": "way"}));
+        for way in ["way", "way2", "way3"] {
+            ask(&mut bridge, "code", "read", json!({"path": way}));
+        }
         for tree in [&below, &away] {
             let tree = tree.display().to_string();
             for name in FILES {

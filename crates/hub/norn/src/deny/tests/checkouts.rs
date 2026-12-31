@@ -127,6 +127,41 @@ fn an_entry_holds_by_either_side_of_the_link() {
     .unwrap();
 }
 
+/// A worktree that loses its `.git`, gets a repository of its own in its place, or points its `.git` elsewhere is still
+/// named by the repository it was made of.
+#[test]
+fn an_entry_holds_when_the_git_of_a_worktree_is_gone_or_replaced() {
+    saman::entry(|b| {
+        for entry in [
+            json!([{"kind": "file", "path": "~/p/secret.txt"}]),
+            json!([{"kind": "folder", "path": "~/p"}]),
+        ] {
+            for change in ["deleted", "a repository of its own", "another repository"] {
+                let h = Home::new(b);
+                repository(b, &h, "p");
+                repository(b, &h, "q");
+                worktree(b, &h, "p/.git", "w/one");
+                h.deny(b, entry.clone());
+                let list = h.load(b);
+                let dotgit = h.path("$HOME/w/one/.git");
+                eitri::fs::remove_file(b, &dotgit).unwrap();
+                match change {
+                    "a repository of its own" => h.dir(b, "w/one/.git"),
+                    "another repository" => {
+                        let points = format!("gitdir: {}\n", h.path("$HOME/q/.git").display());
+                        eitri::replace_file(b, &dotgit, points.as_bytes()).unwrap();
+                    }
+                    _ => {}
+                }
+                let at = h.path("$HOME/w/one/secret.txt");
+                assert!(list.refusal(b, &at).is_some(), "{entry}: {change}");
+                assert!(list.reaches(b, &h.path("$HOME/w/one")), "{entry}: {change}");
+            }
+        }
+    })
+    .unwrap();
+}
+
 /// A submodule is its own repository: its `.git` file names a folder whose config names it back.
 #[test]
 fn a_submodule_is_its_own_repository() {

@@ -110,21 +110,19 @@ fn listed(b: &saman::Blocking, common: &Path) -> Vec<PathBuf> {
     tops.extend(entries.flatten().filter_map(|entry| {
         let at = entry.path();
         let dotgit = line_of(b, &at.join("gitdir")).ok()?;
-        real(b, &at, &dotgit)?.parent().map(Path::to_path_buf)
+        // the folder, not its `.git`: a worktree stays listed while the repository names it, also with no `.git`
+        eitri::fs::canonicalize(b, at.join(dotgit).parent()?).ok()
     }));
     tops
 }
 
 /// Whether TOP is a checkout of the repository with the common dir COMMON, by either side; none: it cannot be known.
-/// A folder whose `.git` is a folder is a main checkout of its own: no list of another one is read for it.
+/// The list is asked also when TOP's `.git` says another one: it can be replaced, and the repository still names the
+/// folder.
 fn same_repository(b: &saman::Blocking, top: &Path, common: &Path) -> Option<bool> {
     let says = checkout(b, top);
     if matches!(&says, Checkout::Of(c) if c == common) {
         return Some(true);
-    }
-    let own = || eitri::fs::symlink_metadata(b, top.join(".git")).is_ok_and(|m| m.is_dir());
-    if matches!(says, Checkout::Of(_)) && own() {
-        return Some(false);
     }
     if listed(b, common).iter().any(|t| *fold(t) == *fold(top)) {
         return Some(true);
@@ -211,18 +209,25 @@ pub(super) fn covers(
     // a folder that is a whole checkout, or one above repositories: no name of the path says it, so its `.git` is looked
     // for
     let folders = || user.iter().filter(|e| e.kind == EntryKind::Folder);
-    if folders().next().is_some()
-        && let Some(top) = nearest(b, &path)
-    {
-        for entry in folders() {
-            if let Checkout::Of(common) = checkout(b, &entry.path) {
-                match same_repository(b, top, &common) {
-                    Some(true) => return Some(COVERED),
-                    Some(false) => {}
-                    None => unknown = true,
-                }
-            }
+    let top = folders().next().and_then(|_| nearest(b, &path));
+    for entry in folders() {
+        let Checkout::Of(common) = checkout(b, &entry.path) else {
+            continue;
+        };
+        // by the repository's list alone: a listed folder can have lost its `.git`, or got another one
+        if listed(b, &common)
+            .iter()
+            .any(|other| path.starts_with(&*fold(other)))
+        {
+            return Some(COVERED);
         }
+        match top.map(|top| checkout(b, top)) {
+            Some(Checkout::Of(its)) if its == common => return Some(COVERED),
+            Some(Checkout::Unknown) => unknown = true,
+            _ => {}
+        }
+    }
+    if let Some(top) = top {
         match checkout(b, top) {
             Checkout::Of(common) => {
                 if hit(&common) || main_of(&common).is_some_and(&hit) {
@@ -256,12 +261,25 @@ pub(super) fn forms(b: &saman::Blocking, entry: &UserEntry) -> Vec<PathBuf> {
 }
 
 /// Whether an entry for PATH can be one of another checkout than ROOT's own, so a look at names alone cannot say that the
-/// list does not touch ROOT: one of the two is in a checkout whose `.git` is a file.
+/// list does not touch ROOT: one of the two is in a checkout whose `.git` is a file, or ROOT is in a folder that the
+/// repository of a listed checkout names.
 pub(super) fn crosses(b: &saman::Blocking, root: &Path, user: &[&UserEntry]) -> bool {
     let is_linked = |at: &Path| {
         nearest(b, at).is_some_and(|top| {
             eitri::fs::symlink_metadata(b, top.join(".git")).is_ok_and(|m| !m.is_dir())
         })
     };
-    !user.is_empty() && (is_linked(root) || user.iter().any(|e| is_linked(e.zone())))
+    let named_by_a_listed_checkout = || {
+        let root = fold(root);
+        user.iter()
+            .filter(|e| e.kind == EntryKind::Folder)
+            .any(|e| {
+                matches!(checkout(b, &e.path), Checkout::Of(common)
+                    if listed(b, &common).iter().any(|at| root.starts_with(&*fold(at))))
+            })
+    };
+    !user.is_empty()
+        && (is_linked(root)
+            || user.iter().any(|e| is_linked(e.zone()))
+            || named_by_a_listed_checkout())
 }
