@@ -262,6 +262,18 @@ const ACTS: &[Act] = &[
         },
     },
     Act {
+        place: Place::Line,
+        ids: &["debug.toggle-breakpoint"],
+        run: |app, _, _, _, on| {
+            let Target::Line(view, _, at) = on else {
+                return Err(gone());
+            };
+            let (path, line, _) = app.line_breakpoint(*view, at).ok_or_else(gone)?;
+            app.toggle_breakpoint(&path, line);
+            Ok(app.all_dirty())
+        },
+    },
+    Act {
         place: Place::Tab,
         ids: &["tab.close", "view.keep", COPY, "history.open"],
         run: |app, _, os, id, on| {
@@ -616,11 +628,24 @@ impl App {
     pub(crate) fn rows_on(&mut self, os: u64, on: &Target) -> Vec<Row> {
         let mut rows = match on {
             Target::Text(view, n) => self.text_rows(*view, *n),
-            Target::Line(view, n, _) if self.docs.docs().view_number(*view) == *n => vec![
-                row("fold.toggle", "Fold here"),
-                row("fold.all", "Fold all"),
-                row("fold.none", "Unfold all"),
-            ],
+            Target::Line(view, n, at) if self.docs.docs().view_number(*view) == *n => {
+                let mut rows = vec![
+                    row("fold.toggle", "Fold here"),
+                    row("fold.all", "Fold all"),
+                    row("fold.none", "Unfold all"),
+                ];
+                // the row is there also while the column is hidden: the first breakpoint needs no key
+                if let Some((_, _, held)) = self.line_breakpoint(*view, at) {
+                    let words = if held {
+                        "Remove the breakpoint here"
+                    } else {
+                        "Set a breakpoint here"
+                    };
+                    rows[0] = rows.remove(0).part();
+                    rows.insert(0, row("debug.toggle-breakpoint", words).key(""));
+                }
+                rows
+            }
             Target::Line(..) => Vec::new(),
             Target::Tab(tab) => self.tab_rows(*tab),
             Target::File(path) if self.has_row(path) => vec![

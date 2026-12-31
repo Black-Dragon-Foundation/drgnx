@@ -2,6 +2,15 @@
 
 Run and Debug is a view of the left dock. Press `Ctrl+Shift+D` to show it.
 
+## Set a breakpoint
+
+Press `F9` on a line, or right-click its line number and choose "Set a breakpoint here". The row is there in a file
+whose language has a debugger.
+
+The column of breakpoints is left of the line numbers. It shows in all files of the project while the project has a
+breakpoint or a debug session, and a press on it sets or removes a breakpoint. It goes when the last breakpoint is
+removed and no session runs.
+
 ## Start a session
 
 The view lists the run configurations of the project: those of `launch.json`, your own (the setting

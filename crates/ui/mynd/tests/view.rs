@@ -1196,6 +1196,40 @@ fn two_views_of_one_file_wrap_each_at_its_own_width() {
     .unwrap();
 }
 
+// Catches: a column of marks that comes or goes and moves the line at the top of a wrapped view.
+#[test]
+fn the_line_at_the_top_stays_when_the_column_of_marks_comes_and_goes() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.set_wrap_rule(WrapRule {
+            all: true,
+            languages: Vec::new(),
+        });
+        let long = format!("{}\n", "word ".repeat(30)).repeat(60);
+        let doc = docs.open_text(document(b2, &sb, "a.txt", &long));
+        let (i, v) = editor(&mut docs, &mut e, doc, 400.0, 300.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(400.0)).height(Lp(300.0));
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.scroll_to_line(v, 40);
+        let marks = mynd::Marks {
+            dots: [(1, mynd::MarkDot::Bound)].into(),
+            stops: Default::default(),
+        };
+        let first_row = (Lp(5.0), Lp(line_h(b2, &w) as f32 / 2.0));
+        for _ in 0..2 {
+            assert!(docs.set_marks([(doc, marks.clone())].into()));
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            assert_eq!(docs.mark_at(1, first_row), Some((v, 41)));
+            assert!(docs.set_marks(Default::default()));
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        }
+    })
+    .unwrap();
+}
+
 /// The thumbs of the bar at the lower edge among PRIMS: 12 px less 3 px on each side.
 fn side_thumbs(prims: &[Prim]) -> Vec<Rect> {
     prims

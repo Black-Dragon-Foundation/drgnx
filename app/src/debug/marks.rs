@@ -2,12 +2,15 @@
 //! from what the view holds, each turn, so no mark of an earlier time stays.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use mynd::view::ViewModel;
 use mynd::{MarkDot, MarkStop, Marks};
 use runstav::path_text;
 use serde_json::Value;
 use skra::DocId;
+use tafl::Obj;
+use vefr::Anchor;
 
 use super::rows::{Data, Point};
 use crate::frame::App;
@@ -96,6 +99,34 @@ impl App {
         self.docs.documents().set_marks(marks)
     }
 
+    /// The file and the line (from 1) at AT of view VIEW, and whether a breakpoint stands there; none where no debugger
+    /// takes a breakpoint: no project is open, the view has no file, or no shipped adapter knows the file's language.
+    pub(crate) fn line_breakpoint(
+        &mut self,
+        view: Obj<ViewModel>,
+        at: &Anchor,
+    ) -> Option<(PathBuf, u32, bool)> {
+        self.debugger.as_ref()?;
+        let tab = self.tab_of_view(view)?;
+        let path = self.path_of_tab(tab)?;
+        let language = skald::builtin::language_of(&path)?;
+        let mut adapters = skald::builtin::manifests().iter().flat_map(|m| &m.adapters);
+        adapters
+            .any(|a| a.languages.iter().any(|l| l == language))
+            .then_some(())?;
+        let docs = self.docs.docs();
+        let doc = docs.view_doc(view).ok()?;
+        let line = docs.text_doc(doc, |d| {
+            let line = d.buffer().line_of_char(d.buffer().resolve(at).ok()?);
+            Some(d.begins().line + line + 1)
+        });
+        let line = u32::try_from(line.ok()??).ok()?;
+        let d = self.debugger.as_ref()?;
+        let held = d.data.breakpoints.get(&path_text::encode(&path));
+        let held = held.is_some_and(|list| list.iter().any(|p| p.line == line));
+        Some((path, line, held))
+    }
+
     /// A press on the column of marks at LINE of FILE: its breakpoint goes, or one comes.
     pub(crate) fn toggle_breakpoint(&mut self, file: &Path, line: u32) {
         let path = path_text::encode(file);
@@ -114,6 +145,7 @@ impl App {
 mod tests {
     use runstav::methods::debug::{DebugSession, DebugStackFrame, DebugStop};
 
+    use super::super::set_points;
     use super::*;
 
     fn point(id: u64, line: u32) -> Point {
@@ -175,5 +207,25 @@ mod tests {
         assert_eq!(all[&DocId(1)].dots[&3], MarkDot::Unbound);
         assert_eq!(all[&DocId(1)].stops[&3], MarkStop::Here);
         assert_eq!(all[&DocId(1)].stops[&9], MarkStop::Frame);
+    }
+
+    // Catches: a column that goes while a session runs, so that a step moves the text to the side, or one that stays
+    // after the last breakpoint and the session are gone
+    #[test]
+    fn the_column_goes_only_with_no_breakpoint_and_no_session() {
+        let root = Path::new("/p");
+        let files = [(Path::new("/p/a.py"), DocId(1))];
+        let none = HashSet::new();
+        let mut data = Data::default();
+        set_points(&mut data, "/p/a.py", vec![point(1, 3)]);
+        data.sessions = vec![DebugSession::default()];
+        set_points(&mut data, "/p/a.py", Vec::new());
+        assert!(
+            marks_of(&data, root, &none, files.into_iter())[&DocId(1)]
+                .dots
+                .is_empty()
+        );
+        data.sessions.clear();
+        assert!(marks_of(&data, root, &none, files.into_iter()).is_empty());
     }
 }
