@@ -25,10 +25,25 @@ pub(crate) fn started(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &Path,
+    file: (&str, &[u8], bool),
+) -> (Wire, App, PathBuf) {
+    started_holding(b, rt, dir, file, &[])
+}
+
+/// [`started`] with a stub that holds the methods HELD too from its start: the editor may ask them in its first turns,
+/// before the test says a word.
+pub(crate) fn started_holding(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &Path,
     (name, text, gone): (&str, &[u8], bool),
+    held: &[&str],
 ) -> (Wire, App, PathBuf) {
     let stub = Wire::start(rt);
     stub.hold("explorer/list");
+    for method in held {
+        stub.hold(method);
+    }
     let root = dir.join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     let root = eitri::fs::canonicalize(b, root).unwrap();
@@ -70,6 +85,59 @@ fn the_status_bar_says_that_a_file_past_its_parse_time_has_no_colour() {
         });
         drop((stub, app));
         stund::uninstall();
+    })
+    .unwrap();
+}
+
+/// An open file is of the language that names it from the moment the set names it, and of none when the set does so no
+/// more: the status bar follows both.
+#[test]
+fn an_open_file_follows_a_language_that_comes_and_goes() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let release = dir.path().join("release");
+        let text = skald::builtin::download_texts(&release).join("zed");
+        eitri::fs::create_dir_all(b, &text).unwrap();
+        eitri::fs::write(
+            b,
+            text.join("extension.toml"),
+            "schema = 1\nid = \"zed\"\nname = \"Zed notes\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+             [parts]\nlanguage = \"pack.toml\"\n",
+        )
+        .unwrap();
+        eitri::fs::write(
+            b,
+            text.join("pack.toml"),
+            "schema = 1\nsummary = \"s\"\n[files]\nextensions = [\"zz\"]\n",
+        )
+        .unwrap();
+        let (data, config) = (dir.path().join("data"), dir.path().join("config"));
+        let with = skald::builtin::read_set(b, &data, &config, Some(&release));
+        let without = skald::builtin::read_set(b, &data, &config, None);
+        let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.zz", b"one\n", false));
+        read_done(b, &rt, &mut app, &file);
+        common::draw(&mut app, b, 1);
+        assert!(
+            app.window_text(1).contains("Plain text"),
+            "{}",
+            app.window_text(1)
+        );
+        app.take_languages_for_test(std::sync::Arc::new(with));
+        common::draw(&mut app, b, 1);
+        assert!(
+            app.window_text(1).contains("Zed notes"),
+            "{}",
+            app.window_text(1)
+        );
+        app.take_languages_for_test(std::sync::Arc::new(without));
+        common::draw(&mut app, b, 1);
+        assert!(
+            app.window_text(1).contains("Plain text"),
+            "{}",
+            app.window_text(1)
+        );
+        drop((stub, app, rt));
     })
     .unwrap();
 }

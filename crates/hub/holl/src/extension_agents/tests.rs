@@ -7,7 +7,7 @@ use norn::matrix::Effective;
 fn a_foreign_agent_is_chat_only() {
     // its program has the name of an agent of ours: it gets nothing of that one
     let mut manifest = skald::read_extension(
-        b"schema = 1\nid = \"gem\"\nname = \"Gem\"\nversion = \"1\"\nlicense = \"MIT\"\n",
+        b"schema = 1\nid = \"gem\"\nname = \"Gem\"\nversion = \"1\"\nlicense = \"MIT\"\n[parts]\nagent = \"agent.toml\"\n",
         b"schema = 1\nsummary = \"An agent program.\"\n",
     )
     .unwrap();
