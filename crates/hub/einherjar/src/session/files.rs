@@ -273,7 +273,19 @@ impl Session {
         if !self.project_chat() {
             return Err("only a chat in your project edits your checkout through drgnx".into());
         }
-        let eff = self.cells_now().await?;
+        // a write that stops before the door has its own line: the door writes one for each write that reaches it
+        let stopped = |way: &'static str| {
+            tracing::info!(way, ok = false, "an agent's write before the pair door");
+        };
+        let eff = self
+            .cells_now()
+            .await
+            .inspect_err(|_| stopped("refused: the matrix cells"))?;
+        // an agent with no lock is told so: the door's own words are of the user's matrix, which is not why here
+        if self.gate.capped(&self.id) {
+            stopped("refused: the agent can only chat");
+            return Err(super::permission::CHAT_ONLY.into());
+        }
         // the step the write is made in: the editor's change, and the disk's record, carry it into the history
         let step = self.current_step().unwrap_or(0);
         // an open buffer's editor applies the write and names only this session and step: the history keeps the
@@ -297,10 +309,13 @@ impl Session {
         if let Some(front) = self.front() {
             let full = resolve_async(&self.cwd).await.join(&path);
             if let Some((_, why)) = self.write_refusal(&*front, &full).await {
+                stopped("refused: a file that no agent writes");
                 return Err(why);
             }
         }
-        self.pair_after_edit(&path, &mut kind).await?;
+        self.pair_after_edit(&path, &mut kind)
+            .await
+            .inspect_err(|_| stopped("refused: an after-edit hook"))?;
         self.pair
             .write_with(
                 &self.id,
@@ -511,6 +526,34 @@ impl Session {
             if let Some((new, hook)) = crate::hook_points::changed_content(&out) {
                 content = new;
                 self.told_of_change(&hook, path).await;
+            }
+        }
+        // a write past the pair door goes to the disk also behind a file that an editor has open (the editor takes the
+        // new text), but never under text that is not saved there: whatever the session is, wherever the file lies
+        let open = self.pair.route(&real) != crate::pair::open_set::Route::Disk;
+        if open {
+            let unsaved = match self.front() {
+                Some(front) => front.unsaved_in_editor(real.clone()).await,
+                None => true,
+            };
+            let way = if unsaved {
+                "refused: open with text that is not saved, past the pair door"
+            } else {
+                "to the disk, open in an editor with nothing unsaved"
+            };
+            tracing::info!(
+                way,
+                ok = !unsaved,
+                "an agent's write to a file that an editor has open"
+            );
+            if unsaved {
+                return Err((
+                    -32000,
+                    format!(
+                        "{path}: the user has text in this file that is not saved: nothing is written under it. Ask \
+                         the user to save or to undo it, then write again"
+                    ),
+                ));
             }
         }
         // the edit steps closed since the last write hold the tree as it is now, before this one (after the hooks:

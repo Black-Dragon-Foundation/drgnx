@@ -264,6 +264,12 @@ A notice says why, one time for each tab:
 
 ## When a different program changes the file
 
+A chat in your project changes a file that you have open in the editor itself. When another agent asks drgnx to write
+it, and you have text in it that is not saved, nothing is written and the agent is told why. With nothing unsaved, the
+agent writes the file as if it were closed. An editor on another machine keeps its unsaved text there, where drgnx does
+not see it: the file is written, and that editor merges or asks, as below. A program that writes files itself, also one that an agent starts, is a
+different program:
+
 With no unsaved text of yours, the editor shows the new text. An undo still takes back only what you typed.
 
 With unsaved text, the editor compares the lines:

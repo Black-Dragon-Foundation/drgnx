@@ -2561,6 +2561,9 @@ checkout read-only for it.
   starts with `disallowedTools` = `Edit`, `Write`, `MultiEdit`, `NotebookEdit` (`lock::LaunchPlan::with_project_chat`;
   its `Read` stays). A chat's ACP `fs/read_text_file` and `fs/write_text_file` inside the project go to the same door,
   on a task of their own so the session's reader loop never waits on an editor; every other session keeps the fence.
+  The door never writes the disk behind an open file. An `fs/write_text_file` that does not go to the door writes the
+  disk also when an editor has the file open, and the editor takes the new text; it is refused, with the reason, when
+  the editor's journal holds text of that file that is not saved (or the hub cannot tell).
 - **The gates.** `pair::gate`: `chat.project-edit` decides (never: refused; ask: the Pair toggle is the user's;
   allow: paired from the start), never the chat's `code.edit`; `chat.project-read` too; an absolute path inside the
   checkout, links resolved, never `.git/`, the protected agent-config paths, a CI or build file or a credential file.

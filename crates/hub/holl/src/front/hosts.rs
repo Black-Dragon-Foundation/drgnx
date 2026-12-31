@@ -235,6 +235,14 @@ impl einherjar::host::Host for Front {
                 .map_err(|e| villa::Error::unavailable(e.to_string()))
         })
     }
+    fn unsaved_in_editor<'a>(&'a self, path: PathBuf) -> Boxed<'a, bool> {
+        Box::pin(async move {
+            match laekr::streams::service_of(self) {
+                Some(svc) => svc.holds_unsaved(&path).await.unwrap_or(true),
+                None => true,
+            }
+        })
+    }
     fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool> {
         Box::pin(async move {
             let Some(svc) = laekr::streams::service_of(self) else {
