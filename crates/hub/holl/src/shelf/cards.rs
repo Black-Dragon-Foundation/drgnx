@@ -264,7 +264,11 @@ impl Shelf {
     pub fn inspect(&self, b: &saman::Blocking, p: ShelfInspect) -> Result<Card, Error> {
         let folder = p.folder.map(|f| PathBuf::from(f.as_str()));
         if let Some(folder) = &folder {
-            self.take(b, &Folder::list(b, folder))?;
+            // a copy with no list holds repositories alone: an address needs none
+            let list = Folder::list(b, folder);
+            if eitri::fs::is_file(b, list.join(store::LIST)) {
+                self.take(b, &list)?;
+            }
         }
         let record = self.record(b)?;
         let list = self.current(b, &record).map(|(list, _)| list);

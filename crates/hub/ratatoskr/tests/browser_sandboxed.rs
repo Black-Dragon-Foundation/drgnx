@@ -552,13 +552,23 @@ fn the_check_takes_a_screenshot() {
             || Client::user(b2, &env, Duration::from_secs(2)).ok(),
         );
         let program = data_dir().join("fake-chromium-png.sh");
-        c.call(
-            "config/settings",
-            json!({"overrides": [{"name": "agents.browser-program", "source": "row",
-                              "value": program.to_str().unwrap()}]}),
-            Duration::from_secs(10),
-        )
-        .expect("the browser program setting");
+        let held = c
+            .call(
+                "config/settings",
+                json!({"overrides": [{"name": "agents.browser-program", "source": "row",
+                                  "value": program.to_str().unwrap()}]}),
+                Duration::from_secs(10),
+            )
+            .expect("the browser program setting");
+        // the program an agent's browser is comes from the user alone: the value waits for their yes
+        let confirmed = c
+            .call(
+                "config/settings-confirm",
+                json!({"id": held["pending"][0]["id"], "allow": true}),
+                Duration::from_secs(10),
+            )
+            .expect("the user's yes");
+        assert_eq!(confirmed["applied"], true, "{held} {confirmed}");
         let r = c.call("browser/check", json!({}), Duration::from_secs(60));
         let kept = eitri::fs::read_to_string(
             b2,

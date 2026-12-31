@@ -77,11 +77,13 @@ impl Sandboxed {
         env: &runstav::paths::Env,
         exe: PathBuf,
     ) -> Sandboxed {
+        let copies = copies_root(env);
+        remove_left_copies(b, &copies);
         Sandboxed {
             sandbox,
             ctx: crate::sandbox::context(b, env),
             exe,
-            copies_root: copies_root(env),
+            copies_root: copies,
             run_parents: runstav::paths::session_parents(env, &runstav::paths::socket_path(b, env)),
             user_proxy: user_proxy(env),
             certificates: ["SSL_CERT_FILE", "SSL_CERT_DIR"]
@@ -293,6 +295,33 @@ fn copies_root(env: &runstav::paths::Env) -> PathBuf {
     crate::sandbox::tmp_dir(env).join(format!("drgnx-grammar-{}", env.uid))
 }
 
+/// Removes the copies that an ended or killed process left in ROOT: a folder is `PID-N` ([`Copies::make`]), and no
+/// process of that id lives. A ROOT that is not this user's own, and a name of another form, stay.
+fn remove_left_copies(b: &saman::Blocking, root: &Path) {
+    if !eitri::fs::present(b, root) || runstav::paths::private_dir(b, root).is_err() {
+        return;
+    }
+    let Ok(entries) = eitri::fs::read_dir(b, root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((pid, n)) = name.to_str().and_then(|name| name.split_once('-')) else {
+            continue;
+        };
+        let (Ok(pid), Ok(_)) = (pid.parse::<i32>(), n.parse::<u64>()) else {
+            continue;
+        };
+        if !draugr::alive(pid) {
+            Copies {
+                dir: entry.path(),
+                files: Vec::new(),
+            }
+            .end(b);
+        }
+    }
+}
+
 /// The files of one child, copied out of the hub's own folders. The installed libraries and the pack job's work folder are
 /// in the data folder, which is closed to every sandbox; the child gets a copy, and the folder stays closed. The copies
 /// live as long as the child: [`Copies::end`] removes them.
@@ -352,6 +381,22 @@ impl Copies {
             tracing::warn!(path = %self.dir.display(), error = %e, "could not remove the copies of a grammar");
         }
     }
+}
+
+/// KILL of a worker, and after it the end of its COPIES, once. A caller has no runtime of its own, so the blocking call
+/// is made inside ours: it is spawned where it is made.
+fn and_end(mut kill: Box<dyn FnMut() + Send>, copies: Copies) -> Box<dyn FnMut() + Send> {
+    let mut copies = Some(copies);
+    Box::new(move || {
+        kill();
+        if let Some(copies) = copies.take() {
+            annall::done(
+                runtime()
+                    .drive(async move { crate::clock::blocking(move |b| copies.end(b)).await }),
+                "the end of a grammar's copies",
+            );
+        }
+    })
 }
 
 /// A child that loads a fetched grammar, ready to start: its spawn spec, the status pipe's read end (to hold while the
@@ -694,18 +739,7 @@ impl Sandboxed {
         dspec.stdin_null = false;
         match Self::spawned(dspec, status, colours) {
             Ok(mut started) => {
-                let mut kill = started.kill;
-                let mut copies = Some(copies);
-                started.kill = Box::new(move || {
-                    kill();
-                    // after the end of the worker, once
-                    if let Some(copies) = copies.take() {
-                        annall::done(
-                            runtime().drive(crate::clock::blocking(move |b| copies.end(b))),
-                            "the end of a grammar's copies",
-                        );
-                    }
-                });
+                started.kill = and_end(started.kill, copies);
                 Ok(started)
             }
             Err(e) => {
@@ -1344,6 +1378,61 @@ mod tests {
         for (cores, limit, at_once) in cases {
             assert_eq!(workers_at_once(cores, limit), at_once, "{cores} {limit:?}");
         }
+    }
+
+    /// test-pattern: example rows. Catches: the end of a parser's process panics on a thread with no runtime (the
+    /// second one of a set at rest then ends the hub), and the private copy of its library stays.
+    #[test]
+    fn parsers_at_rest_that_end_on_a_thread_with_no_runtime_take_their_copies_with_them() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let lib = dir.path().join("parser.so");
+            eitri::fs::write(b, &lib, b"a library").unwrap();
+            let (mut kills, mut own) = (Vec::new(), Vec::new());
+            for _ in 0..2 {
+                let lib = std::slice::from_ref(&lib);
+                let copies = Copies::make(b, &dir.path().join("copies"), lib).unwrap();
+                assert!(eitri::fs::is_file(b, &copies.files[0]));
+                own.push(copies.dir.clone());
+                kills.push(and_end(Box::new(|| {}), copies));
+            }
+            // as `Pool::rest` ends them
+            let ended = saman::spawn_thread("hrafn-pool-end", move |_b| {
+                for kill in &mut kills {
+                    kill();
+                    kill();
+                }
+            })
+            .unwrap();
+            saman::join(b, ended).unwrap();
+            for own in own {
+                assert!(!eitri::fs::present(b, &own), "{}", own.display());
+            }
+        })
+        .unwrap();
+    }
+
+    /// test-pattern: example rows. Catches: the copies of a hub that was killed stay, or those of a living process go.
+    #[test]
+    fn the_copies_of_a_process_that_is_gone_are_removed_at_the_start() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("copies");
+            runstav::paths::private_dir(b, &root).unwrap();
+            // no system gives a process this id
+            let left = root.join("2000000000-0");
+            let live = root.join(format!("{}-0", std::process::id()));
+            let other = root.join("notes");
+            for d in [&left, &live, &other] {
+                runstav::paths::private_dir(b, d).unwrap();
+            }
+            eitri::fs::write(b, left.join("0-parser.so"), b"a library").unwrap();
+            remove_left_copies(b, &root);
+            assert!(!eitri::fs::present(b, &left));
+            assert!(eitri::fs::present(b, &live));
+            assert!(eitri::fs::present(b, &other));
+        })
+        .unwrap();
     }
 
     /// test-pattern: example rows. git's child gets the address of the fetch's own proxy and no other word of a proxy.

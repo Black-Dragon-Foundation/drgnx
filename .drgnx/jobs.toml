@@ -761,7 +761,8 @@ $ns cargo nextest run --locked --build-jobs "$1" --release $view -E "test(speed)
 # the probe of the browser layer lies beside drgnx
 cargo build --locked -j "$1" -p gleipnir-escape --bin gleipnir-probe || rc=1
 # nextest: each test is a process of its own, which the fd and /proc counts of the sandbox files need
-sandbox() { cargo nextest run --locked --build-jobs "$1" --test-threads 1 "${@:2}"; }
+# (a module name that matches nothing is red)
+sandbox() { cargo nextest run --locked --build-jobs "$1" --test-threads 1 --no-tests=fail "${@:2}"; }
 hub="-p ratatoskr --features ratatoskr/test-hooks --test it"
 alone="--run-ignored only"
 sandbox "$1" $hub launch_sandboxed:: $alone -- --skip a_chat_searches_the_whole_project_and_gets_no_private_text || rc=1
