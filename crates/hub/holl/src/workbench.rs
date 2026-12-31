@@ -165,25 +165,6 @@ pub fn only_the_user() -> Error {
     )
 }
 
-/// Whether the process PEER is an agent's, or a program that one started: its parents are walked up to the first
-/// process. A program that leaves its parents (a service started through the system) is not seen.
-pub fn from_an_agent(f: &Front, peer: Option<i32>) -> bool {
-    let mut pid = peer.and_then(|p| u32::try_from(p).ok()).unwrap_or(0);
-    for _ in 0..64 {
-        if pid <= 1 {
-            break;
-        }
-        if f.outside().is_agent_process(pid) {
-            return true;
-        }
-        pid = i32::try_from(pid)
-            .ok()
-            .and_then(|p| stofn::peer::parent_of(p).ok())
-            .map_or(0, |parent| parent.pid);
-    }
-    false
-}
-
 /// `agents/id-check`: the faults of the records of the agents outside drgnx, read now.
 pub async fn id_check(f: &Front) -> Result<IdCheckAnswer, Error> {
     let faults = crate::agent_ids::faults(f).await.map_err(internal)?;

@@ -154,6 +154,7 @@ pub mod matrix_gate;
 pub mod memory;
 mod models_disk;
 pub mod notebook;
+pub mod origin;
 pub use stjorn::orch;
 pub mod outside;
 pub mod packs;

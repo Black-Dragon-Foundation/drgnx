@@ -283,6 +283,9 @@ pub struct McpStatus {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct HubStatus {
     pub pid: u64,
+    /// Where the connection that asks comes from, in words (the hub's "origin").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

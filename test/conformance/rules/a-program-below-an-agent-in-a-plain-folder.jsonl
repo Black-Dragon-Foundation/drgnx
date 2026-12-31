@@ -1,0 +1,19 @@
+{"scenario": "rules/a-program-below-an-agent-in-a-plain-folder", "requires": ["v1"], "doc": "An agent that attached in a folder with no repository is an agent too: a program below it makes no rule and approves no task, and `status` says where the command comes from."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/plain $ROOT/work/alpha && cd $ROOT/work/alpha && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m alpha"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "status", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"origin": "another program of your account"}}}
+{"do": "connect", "conn": "b", "hub": "h", "as": "raw"}
+{"do": "expect_next", "conn": "b", "json": {"event": "challenge", "data": {"nonce": "$string"}}, "within_ms": 2000}
+{"do": "send", "conn": "b", "json": {"id": 1, "method": "hello", "params": {"proto": 1, "nonce": "0123456789abcdef0123456789abcdef", "client": "mcp-bridge", "cwd": "$ROOT/work/plain"}}}
+{"do": "expect", "conn": "b", "json": {"id": 1, "result": {"class": "service"}}}
+{"do": "send", "conn": "b", "json": {"id": 2, "method": "mcp/attach", "params": {"kind": "claude"}}}
+{"do": "expect", "conn": "b", "json": {"id": 2, "result": {"identity": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "status", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"origin": "a program of claude"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/rules/add", "params": {"folder": "$ROOT/work/alpha", "command": "cargo test"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "tasks/approve", "params": {"task": "task:aa-00001", "gate": "plan"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "not-allowed"}}}

@@ -33,6 +33,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use stjorn::host::Host as _;
 use stofn::arm;
 use stofn::exit::Exit;
 
@@ -632,6 +633,7 @@ impl Front {
         let schema = self.schema.load(Ordering::Relaxed);
         let store = self.store_status(schema, wal_bytes);
         HubStatus {
+            origin: None,
             pid: u64::from(self.pid),
             socket: Some(self.socket.to_string_lossy().into_owned()),
             started: Some(self.started.clone()),
@@ -1022,9 +1024,12 @@ impl Front {
             Params::CardsSettle(p) => i64::try_from(p.card).ok(),
             _ => None,
         };
-        // an agent's shell connects as the user, so its processes are told apart
+        // an agent's shell connects as the user, so its programs are told apart ([`crate::origin`])
         let of_agent = crate::workbench::is_the_users_own(&params)
-            && crate::workbench::from_an_agent(self, s.peer_pid);
+            && matches!(
+                s.peer.origin(self.outside()),
+                crate::origin::Origin::Program { .. }
+            );
         let result = match params {
             Params::Hello(p) => {
                 let schema = self.schema.load(Ordering::Relaxed);
@@ -1040,7 +1045,11 @@ impl Front {
             Params::Ping(_) => Ok(json!({"pid": self.pid})),
             Params::ServicesList(_) => Ok(json!(self.services.list())),
             Params::ServicesRestart(p) => Ok(json!(self.services.restart(p.service))),
-            Params::Status(_) => Ok(json!(self.status_async().await)),
+            Params::Status(_) => {
+                let mut status = self.status_async().await;
+                status.origin = Some(s.peer.origin(self.outside()).words());
+                Ok(json!(status))
+            }
             Params::StallsList(_) => Ok(json!(self.stalls.list())),
             Params::Subscribe(_) => {
                 self.editors.subscribe(s.conn, out.clone());

@@ -1047,6 +1047,10 @@ User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
 
 Built only with the `test-hooks` feature; a release build has none of them.
 
+`__test_origin {"origin": "editor" | "other" | "program"}` says where the connection that sends it comes from
+([The origin of a connection](#the-origin-of-a-connection)); with no word the system says it again. A test answers
+cards from a test program, below the agents that it attaches.
+
 ### The hub clock
 
 Every timer of the hub and every reading of its time go through `holl/src/clock.rs`: `clock::now()` (a
@@ -2564,6 +2568,21 @@ checkout read-only for it.
   (`pair-apply` carries `step`, the session's current step, 0 before its first). The edit history drains right after
   (the answer's version), so the change reaches the hub as the agent's before a resync could strip its origin. Typing
   after an apply starts its own undo group, and one undo takes the agent's write away as one step.
+
+## The origin of a connection
+
+`holl::origin` reads, when a connection opens, the process at its other end and that process's parents (at most 64,
+each with its start time). From these each connection has one of three origins. The first that is true counts.
+
+- **A program of an agent**: a parent is the process of an outside agent that attached a bridge (with a project or
+  without one; the hub keeps the process after the bridge has gone), or a program that the hub started (a session, a
+  run, a job).
+- **The editor**: the program that runs is `drgnx-editor` of this install, and all parents were read.
+- **Another program of the account**: all else, and each case where the system gives no answer.
+
+An agent that attaches later counts from then on, and an origin only gets stricter. `drgnx status` says the origin of
+the command. It is a fence, not a lock: a program that leaves its parents (a double fork, a service started through
+the system) is another program of the account.
 
 ## Per-session sockets
 
