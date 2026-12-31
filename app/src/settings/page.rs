@@ -72,6 +72,13 @@ tafl::model! {
         pub refused: String,
         /// The head of a kind of text: its rows show.
         pub open: bool,
+        /// Only of `completion.ai`, and empty when there is nothing to say: the model and its download, how far the
+        /// download is (in words, and in thousandths while it runs), and the button that starts one.
+        pub ai_info: String,
+        pub ai_words: String,
+        pub ai_comes: bool,
+        pub ai_done: u64,
+        pub ai_button: String,
     }
 }
 
@@ -145,6 +152,11 @@ pub(super) fn blank_row() -> Row {
         cannot: String::new(),
         refused: String::new(),
         open: false,
+        ai_info: String::new(),
+        ai_words: String::new(),
+        ai_comes: false,
+        ai_done: 0,
+        ai_button: String::new(),
     }
 }
 
@@ -494,6 +506,39 @@ fn tag_of_text(tag: &str) -> String {
         .map_or_else(|| tag.to_owned(), |t| format!("{t}:text:"))
 }
 
+/// The model of the AI text under the row of its setting.
+fn ai_model(ui: &mut Ui, it: Obj<Row>, tag: &str) {
+    let tag = tag.to_owned();
+    ui.switch(
+        move |r| (it.ai_info(r), it.ai_words(r), it.ai_button(r)),
+        move |ui, (info, words, button)| {
+            for line in info.lines() {
+                ui.label(line).style(Style::Small).wrap();
+            }
+            ui.switch(
+                move |r| (it.ai_comes(r), it.ai_done(r)),
+                |ui, (comes, done)| {
+                    if *comes {
+                        ui.progress(u32::try_from(*done).unwrap_or(1000), 1000);
+                    }
+                },
+            );
+            if !words.is_empty() {
+                ui.label(words).style(Style::Small).colour(T::Muted).wrap();
+            }
+            if !button.is_empty() {
+                ui.row(|ui| {
+                    ui.button("settings.ai-download", it)
+                        .words(button)
+                        .primary()
+                        .tag(&tag);
+                })
+                .width(Size::Fill(1.0));
+            }
+        },
+    );
+}
+
 /// Under a row: its text, why the place cannot take it, the hub's refusal, and from where the value comes.
 fn notes(ui: &mut Ui, it: Obj<Row>, tag: &str) {
     ui.switch(
@@ -512,6 +557,7 @@ fn notes(ui: &mut Ui, it: Obj<Row>, tag: &str) {
             }
         },
     );
+    ai_model(ui, it, tag);
     let tag = tag.to_owned();
     ui.switch(
         move |r| (it.changed(r), it.effective(r), it.reset(r)),

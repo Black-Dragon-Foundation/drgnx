@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod agents;
+pub(crate) mod ai_model;
 pub mod args;
 pub mod background;
 mod cards;

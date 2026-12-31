@@ -1015,6 +1015,7 @@ impl App {
                 outside: file.outside,
                 cursor: file.cursor,
                 languages: self.languages_words(),
+                ai: if empty { String::new() } else { self.ai_word() },
                 errors: self.counts.0,
                 warnings: self.counts.1,
                 indent: file.indent,

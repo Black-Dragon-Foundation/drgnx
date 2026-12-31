@@ -6,6 +6,19 @@ use super::*;
 use hrafn_embed::cache::model_dir;
 use hrafn_embed::download_bytes;
 
+/// HAVE of OF, in whole percent.
+fn percent(have: u64, of: u64) -> u32 {
+    u32::try_from(have.min(of).saturating_mul(100) / of.max(1)).unwrap_or(100)
+}
+
+/// What a download of the text model fetches.
+struct TextPlan {
+    assets: Vec<&'static hrafn_embed::EngineAsset>,
+    held: Vec<String>,
+    items: Vec<(String, u64)>,
+    bytes: u64,
+}
+
 impl Hub {
     pub(super) async fn embedders(&self, host: &dyn Host) -> Result<w::EmbeddersAnswer, Error> {
         let spec = default_model();
@@ -296,15 +309,10 @@ impl Hub {
         Ok(w::Started { started: true })
     }
 
-    /// `search/model-download` of the text model: its GGUF and the engine assets this machine lacks, under one consent
-    /// whose bytes are their sum. It grants nothing to the vectors engine, which has its own consent.
-    async fn text_download(
-        &self,
-        host: &dyn Host,
-        p: w::DownloadParams,
-    ) -> Result<w::Started, Error> {
+    /// What a download of the text model fetches now on this machine: the engine assets that it needs, those of them
+    /// that no install holds, and the bytes of the whole, which the user consents to.
+    async fn text_plan(&self, host: &dyn Host) -> Result<TextPlan, Error> {
         let dirs = self.dirs()?;
-        let pin = hrafn_embed::TEXT_MODEL;
         let settings =
             super::super::engine_setup::EngineSettings::read(&*host.reads()).map_err(internal)?;
         let search = self.search.get().ok_or_else(|| internal("search"))?;
@@ -313,7 +321,7 @@ impl Hub {
         let cache = paths::cache_dir(&dirs.env);
         // the assets that either engine's install holds
         let mut held = Vec::new();
-        for id in [hrafn_embed::default_gguf().id, pin.id] {
+        for id in [hrafn_embed::default_gguf().id, hrafn_embed::TEXT_MODEL.id] {
             if let Some(Install::Installed { assets, .. }) = installs.row(id).await {
                 held.extend(assets);
             }
@@ -336,6 +344,90 @@ impl Hub {
         };
         let assets: Vec<&'static hrafn_embed::EngineAsset> =
             resolved.assets.iter().map(|s| s.asset).collect();
+        let items = super::super::text_engine::download_items(&assets, &held);
+        let bytes = items.iter().map(|i| i.1).sum();
+        Ok(TextPlan {
+            assets,
+            held,
+            items,
+            bytes,
+        })
+    }
+
+    /// `search/text-model`: what the editor shows before and while the model of the AI text comes. With `seen` it
+    /// answers when the download is at another percent, or has ended.
+    pub(super) async fn text_model(
+        &self,
+        host: &dyn Host,
+        p: w::TextModelParams,
+    ) -> Result<w::TextModelAnswer, Error> {
+        let mut moved = self.moved.subscribe();
+        loop {
+            let said = self.text_model_now(host).await?;
+            if p.seen.is_none() || said.have.map(|have| percent(have, said.bytes)) != p.seen {
+                return Ok(said);
+            }
+            moved.changed().await.map_err(internal)?;
+        }
+    }
+
+    async fn text_model_now(&self, host: &dyn Host) -> Result<w::TextModelAnswer, Error> {
+        let pin = hrafn_embed::TEXT_MODEL;
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        let row = search.installs().row(pin.id).await;
+        let progress = saman::lock(&self.download)
+            .get(pin.id)
+            .copied()
+            .unwrap_or_default();
+        let have = matches!(row, Some(Install::Installing { .. }))
+            .then(|| progress.have.min(progress.total));
+        let failed = match &row {
+            Some(r @ (Install::Failed { .. } | Install::NotInstalled { .. })) => Some(r.text()),
+            _ => None,
+        };
+        let installed = matches!(row, Some(Install::Installed { .. }));
+        // while it comes, the whole is what the consent named
+        let bytes = match have {
+            Some(_) => progress.total,
+            None => self.text_plan(host).await?.bytes,
+        };
+        let mirror = reads::MODEL_MIRROR.get(&*host.reads()).map_err(internal)?;
+        let base = super::super::model_base(mirror.as_deref())
+            .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
+        Ok(w::TextModelAnswer {
+            model: pin.id.to_string(),
+            name: "Qwen2.5-Coder 1.5B".to_owned(),
+            licence: pin.licence.to_string(),
+            source: base.host().unwrap_or_default().to_owned(),
+            bytes,
+            installed,
+            have,
+            error: failed,
+        })
+    }
+
+    /// `search/model-download` of the text model: its GGUF and the engine assets this machine lacks, under one consent
+    /// whose bytes are their sum. It grants nothing to the vectors engine, which has its own consent.
+    async fn text_download(
+        &self,
+        host: &dyn Host,
+        p: w::DownloadParams,
+    ) -> Result<w::Started, Error> {
+        let dirs = self.dirs()?;
+        let pin = hrafn_embed::TEXT_MODEL;
+        let installs = self
+            .search
+            .get()
+            .ok_or_else(|| internal("search"))?
+            .installs()
+            .clone();
+        let cache = paths::cache_dir(&dirs.env);
+        let TextPlan {
+            assets,
+            held,
+            items,
+            ..
+        } = self.text_plan(host).await?;
         if assets.is_empty() {
             return Err(error(
                 ErrorCode::NotAllowed,
@@ -348,7 +440,6 @@ impl Hub {
             .copied()
             .filter(|a| !held.contains(&a.id()))
             .collect();
-        let items = super::super::text_engine::download_items(&assets, &held);
         let (total, text) =
             super::super::engine_setup::consent_text(pin.id, p.consent.bytes, &items);
         if p.consent.bytes != total {
@@ -372,6 +463,8 @@ impl Hub {
         };
         super::super::store_text_consent(&dirs.kept, &consent).await;
         let state = self.download.clone();
+        let moved = self.moved.clone();
+        moved.send_replace(());
         let models = super::super::models_root(&dirs.env);
         let engine_dirs: Vec<PathBuf> = missing
             .iter()
@@ -380,6 +473,7 @@ impl Hub {
         clock::spawn("search:download", async move {
             let have = |have: u64| {
                 saman::lock(&state).insert(pin.id.to_owned(), Progress { have, total });
+                moved.send_replace(());
             };
             let mut result = super::super::download_pin(&pin, &models, &base, &have).await;
             let mut before = pin.bytes;
@@ -411,6 +505,7 @@ impl Hub {
                     .await,
                 "search: install",
             );
+            moved.send_replace(());
         });
         Ok(w::Started { started: true })
     }

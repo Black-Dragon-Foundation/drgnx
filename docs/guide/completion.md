@@ -36,6 +36,11 @@ and for a snippet that drgnx cannot read, the row puts in plain text.
 
 ## AI text
 
+The settings page shows the model under **AI text** before it is here: its name, its licence, its size and the
+host that it comes from. **Download ... and turn on** is your yes to that download; nothing is downloaded without
+it. The status bar says `AI on this computer`, how far the download is, or why there is no AI text
+(`AI off: on battery`).
+
 With the setting `completion.ai` on, a model on this computer offers the text that follows the cursor while you
 type. It is off until you turn it on. The text shows in the weak colour with a dotted line under it, and it is not
 in the file until you take it.
@@ -60,8 +65,9 @@ first question at a new place (1200).
 The role names drgnx's own engine (llama.cpp) and the model Qwen2.5-Coder 1.5B unless you name another. It is one
 engine program for the search and the text, the same build on the same graphics card, with one process for each
 model; when the search has the engine already, the text model downloads none. The model
-(1.6 GB, Apache-2.0) is not downloaded until you agree to it: `drgnx search download qwen2.5-coder-1.5b-q8_0` lists
-each file with its size, and the same command with `--consent-bytes` downloads them. A role that names Ollama or
+(1.6 GB, Apache-2.0) is not downloaded until you agree to it, on the settings page or in a terminal:
+`drgnx search download qwen2.5-coder-1.5b-q8_0` lists each file with its size, and the same command with
+`--consent-bytes` downloads them. A role that names Ollama or
 another server on this computer is asked as before. The engine starts with the first question and ends after five
 minutes without one. It shares the graphics card with the search, and the search has priority: when the memory is
 not enough for both, the engine of the text ends. With `completion.ai-battery-stop` on, drgnx starts it only on
