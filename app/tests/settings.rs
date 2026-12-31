@@ -87,6 +87,8 @@ fn app_at(
     // as the program starts it: the chrome has the panes that the page of a tab shows in
     let mut app = crate::explorer::app_without_window(b, rt, dir, socket);
     app.add_window(W, (1024, 768), 120);
+    // with no size from the compositor no frame is drawn, and the page is never made
+    crate::common::configure(&mut app, W, (1024, 768));
     app
 }
 
