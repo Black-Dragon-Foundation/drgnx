@@ -24,6 +24,8 @@ pub struct Found {
     pub matcher: Matcher,
     /// Where the place that is gone to starts (chars).
     pub current: Option<usize>,
+    /// Only the places inside this part of the text count.
+    pub within: Option<Range<usize>>,
 }
 
 /// Where a view is when a look starts.
@@ -34,6 +36,8 @@ pub struct FindAt {
     /// The start of the main selection (chars).
     pub from: usize,
     pub chars: usize,
+    /// The main selection (chars).
+    pub range: Range<usize>,
     /// The selected text, when it is one line that can be looked for.
     pub selection: Option<String>,
 }
@@ -77,6 +81,7 @@ impl Documents {
                 version,
                 from: main.range().start,
                 chars: t.buf.len_chars(),
+                range: main.range(),
                 selection: one_line(main.range()),
             }
         })

@@ -75,6 +75,19 @@ run!(
 );
 
 run!(
+    replace_changes_only_the_set,
+    "ab ab\nab\n",
+    |b, rt, app, file| {
+        keys(&mut app, b, &["shift+end", "ctrl+f", "alt+l", "ctrl+h"]);
+        common::turn(&mut app, b, 1);
+        common::type_keys(&mut app, b, 1, "x");
+        keys(&mut app, b, &["ctrl+alt+enter"]);
+        common::turn(&mut app, b, 1);
+        assert_eq!(app.window_rows(1), ["x", "ab"]);
+    }
+);
+
+run!(
     find_with_the_emacs_keys_and_a_cursor_at_each_match,
     "ab ab\nab\n",
     |b, rt, app, file| {

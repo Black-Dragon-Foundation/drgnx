@@ -994,3 +994,8 @@ when = "findReplace"
 command = "find.replace-all"
 keys = "C-M-RET"
 when = "findReplace"
+
+[[bind]]
+command = "find.in-selection"
+keys = "M-s l"
+when = "find"

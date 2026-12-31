@@ -51,6 +51,9 @@ struct Card {
     wrong: Option<String>,
     /// The replace field shows.
     replace: bool,
+    /// What was selected when the card opened, and whether only places inside it count.
+    selection: Range<usize>,
+    within: bool,
     /// Where the user was when the card opened (chars).
     origin: usize,
     places: Vec<Range<usize>>,
@@ -182,7 +185,9 @@ impl App {
             "find.close" => self.find_close(tab, true),
             "find.back" => self.find_close(tab, false),
             "find.select-all" => return Ok(self.find_all(tab)),
-            "find.case" | "find.word" | "find.regex" => self.find_option(tab, id),
+            "find.case" | "find.word" | "find.regex" | "find.in-selection" => {
+                self.find_option(tab, id);
+            }
             "find.replace-one" => return self.find_replace(b, os, tab, false),
             "find.replace-all" => return self.find_replace(b, os, tab, true),
             _ => return Err(villa::Error::unavailable("The editor cannot do this yet.")),
@@ -211,6 +216,7 @@ impl App {
         let words = self.finds.words(&mut self.engine, tab.0);
         let at = self.docs.documents().find_at(view);
         let origin = at.as_ref().map_or(0, |a| a.from);
+        let selected = at.as_ref().map_or(0..0, |a| a.range.clone());
         if let Some(selection) = at.and_then(|a| a.selection) {
             self.engine.write(Origin::User, |w| words.set(w, selection));
         }
@@ -230,6 +236,8 @@ impl App {
                 looked: None,
                 wrong: None,
                 replace: false,
+                selection: selected,
+                within: false,
                 origin,
                 places: Vec::new(),
                 current: None,
@@ -283,6 +291,7 @@ impl App {
         match id {
             "find.case" => card.query.case = Some(!card.query.exact_case()),
             "find.word" => card.query.word = !card.query.word,
+            "find.in-selection" => card.within = !card.within && !card.selection.is_empty(),
             _ => card.query.regex = !card.query.regex,
         }
         card.looked = None;
@@ -307,7 +316,9 @@ impl App {
             return Ok(said);
         }
         // a list of another version of the text, or a part of it, changes nothing
-        let version = self.docs.documents().find_at(view).map(|a| a.version);
+        let before = self.docs.documents().find_at(view);
+        let version = before.as_ref().map(|a| a.version);
+        let chars = before.map_or(0, |a| a.chars);
         let Some(card) = self.finds.cards.get(&tab) else {
             return Ok(Changed::Nothing);
         };
@@ -329,7 +340,12 @@ impl App {
         }
         let docs = self.docs.documents();
         let end = docs.replace_places(b, &mut self.engine, view, &matcher, &places, &with)?;
+        let now = docs.find_at(view).map_or(chars, |a| a.chars);
         if let Some(card) = self.finds.cards.get_mut(&tab) {
+            // the part that was selected grows and shrinks with what was replaced in it
+            if card.within {
+                card.selection.end = (card.selection.end + now).saturating_sub(chars);
+            }
             // the next place is behind the new text
             card.origin = end;
             card.current = None;
@@ -369,6 +385,10 @@ impl App {
             None => count(&card.places, card.current, running, empty),
         };
         said.push_str(&options(&card.query));
+        if card.within {
+            said.push_str(" \u{00B7} in selection");
+        }
+        let within = card.within.then(|| card.selection.clone());
         let (view, matcher, origin) = (card.view, card.matcher.clone(), card.origin);
         let docs = self.docs.documents();
         docs.set_found(
@@ -376,6 +396,7 @@ impl App {
             matcher.map(|matcher| Found {
                 matcher,
                 current: at,
+                within,
             }),
         );
         // with no match the text goes back to the old place
@@ -562,7 +583,11 @@ impl App {
         };
         card.running = None;
         match found {
-            Ok(places) => {
+            Ok(mut places) => {
+                if card.within {
+                    let part = &card.selection;
+                    places.retain(|p| part.start <= p.start && p.end <= part.end);
+                }
                 card.current = at_or_after(&places, from);
                 card.places = places;
             }
@@ -647,6 +672,11 @@ find_command!(
     "find.regex",
     "Find: pattern",
     "Read the text of the field as a pattern, or as it stands."
+);
+find_command!(
+    "find.in-selection",
+    "Find: only in the selection",
+    "Count only the places inside what was selected when the card opened."
 );
 find_command!(
     "find.replace",

@@ -754,3 +754,8 @@ when = "findReplace"
 command = "find.replace-all"
 keys = "ctrl+alt+enter"
 when = "findReplace"
+
+[[bind]]
+command = "find.in-selection"
+keys = "alt+l"
+when = "find"

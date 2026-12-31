@@ -158,6 +158,7 @@ Options, while the card has the keys: `alt+c` case, `alt+w` whole words, `alt+r`
 Emacs keys). Small letters find both cases; a text with a capital letter is exact. A pattern looks at one line at a time.
 `ctrl+h` (`M-%`) shows the replace field: `enter` replaces the current match, `ctrl+alt+enter` (`C-M-RET`) replaces every
 one as one step. In the new text of a pattern `$1`, `${name}` and `\1` are its groups.
+`alt+l` (`M-s l`) counts and replaces only inside what was selected when the card opened.
 
 A small card at the top right of the text looks for a text in the file. No line moves when it opens. Text that is
 selected on one line is what it looks for; with no selection the field has the text of the last time.

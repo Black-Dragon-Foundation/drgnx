@@ -918,7 +918,11 @@ impl Emit<'_> {
             let line = |at: usize| buf.line_of_char(at.min(buf.len_chars()));
             let places = (line(in_view.start)..=line(in_view.end))
                 .flat_map(|l| found.matcher.in_line(buf, l).unwrap_or_default());
-            for place in places.take(MARKS_MOST) {
+            let inside = |place: &std::ops::Range<usize>| {
+                let part = found.within.as_ref();
+                part.is_none_or(|w| w.start <= place.start && place.end <= w.end)
+            };
+            for place in places.filter(inside).take(MARKS_MOST) {
                 let current = found.current == Some(place.start);
                 backs.push(Back {
                     deco: Deco::Match,
