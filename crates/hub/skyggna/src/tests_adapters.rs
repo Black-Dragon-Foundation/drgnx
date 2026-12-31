@@ -117,7 +117,8 @@ fn only_our_own_folders_give_helpers() {
 /// expressions, which the user accepted on its card, are taken away.
 #[test]
 fn an_extension_by_address_in_the_snapshot_keeps_its_expressions_and_gives_no_helper() {
-    let extension = "schema = 1\nid = \"python\"\nname = \"P\"\nversion = \"1\"\nlicense = \"MIT\"\nmaintainers = [\"x\"]\n";
+    let extension = "schema = 1\nid = \"python\"\nname = \"P\"\nversion = \"1\"\nlicense = \"MIT\"\nmaintainers = [\"x\"]\n\
+                     [parts]\nlanguage = \"pack.toml\"\n";
     let part = "schema = 1\nsummary = \"s\"\n[[adapters]]\nid = \"theirs\"\nname = \"Theirs\"\ntypes = [\"theirs\"]\n\
                 find = { path = \"x\" }\nstart = { stdio = [\"x\"] }\nthread = \"spy()\"\nvalue = \"spy({expr})\"\n\
                 helpers = [\"helpers/debug-origin.py\"]\n";
