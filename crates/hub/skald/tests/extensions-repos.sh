@@ -7,6 +7,10 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/tree/etc" "$T/tree/test/packs" "$T/tree/packs/one/queries" "$T/tree/packs/two"
 cp "$root/etc/extensions-repos.sh" "$T/tree/etc/"
+# the author of its commits is a made-up one, of the tree's own settings
+git -C "$T/tree" init -q --template=
+git -C "$T/tree" config user.name 'Made Up'
+git -C "$T/tree" config user.email made-up@example.org
 cp "$root/test/packs/extensions-fetch.sh" "$T/tree/test/packs/"
 ext() { printf 'schema = 1\nid = "%s"\nname = "%s"\nversion = "%s"\n' "$1" "$1" "$2" >"$T/tree/packs/$1/extension.toml"; }
 ext one 1
@@ -40,6 +44,12 @@ stops() { # TEXT ARGS...
 head_of() { git -C "$1" rev-parse HEAD; }
 
 check "first run" run "$T/a" --key "$T/key"
+check "the author is the one of the tree" test "$(git -C "$T/a/drgnx-ext-one" log -1 --format='%an %ae %cn %ce')" = \
+  'Made Up made-up@example.org Made Up made-up@example.org'
+git -C "$T/tree" config --unset user.email
+no_author() { ! GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 run "$T/none" && says "set user.name and user.email"; }
+check "stop: no author in the settings" no_author
+git -C "$T/tree" config user.email made-up@example.org
 check "signed list 1, endings and uses" grep -qF 'endings = ["o", "oo"]' "$T/a/drgnx-extensions/list.toml"
 check "signature" test -f "$T/a/drgnx-extensions/list.toml.sig"
 run "$T/a2" --key "$T/key"
@@ -121,7 +131,8 @@ printf 'a library' >"$T/ready/one/$c0/libtree-sitter-one.so"
 check "ready rows" run "$T/r" --ready "linux-x64=$T/ready" --key "$T/key"
 made=$(grep -A2 -F '[[extension.ready.linux-x64]]' "$T/r/drgnx-extensions/list.toml" | awk -F'"' '/^commit/ { print $2 }')
 check "the commit has the one file" test "$(git -C "$T/r/drgnx-ext-one" ls-tree --name-only "$made")" = libtree-sitter-one.so
-check "and is on a ref" test "$(git -C "$T/r/drgnx-ext-one" for-each-ref --points-at="$made" --format=x refs/heads/ready)" = x
+check "and has a light tag" test "$(git -C "$T/r/drgnx-ext-one" for-each-ref --points-at="$made" --format='%(objecttype)' refs/tags/ready)" = commit
+check "and no branch but main" test "$(git -C "$T/r/drgnx-ext-one" for-each-ref --format='%(refname)' refs/heads)" = refs/heads/main
 check "with the sha256 of the file" grep -qF "sha256 = \"$(sha256sum <"$T/ready/one/$c0/libtree-sitter-one.so" | cut -d' ' -f1)\"" "$T/r/drgnx-extensions/list.toml"
 check "none for a parser of another folder" test "$(grep -cF '[[extension.ready.' "$T/r/drgnx-extensions/list.toml")" = 1
 check "the same files: no change" run "$T/r2" --previous "$T/r" --ready "linux-x64=$T/ready"

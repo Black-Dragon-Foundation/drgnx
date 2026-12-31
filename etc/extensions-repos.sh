@@ -5,14 +5,14 @@
 #                                [--ready PLATFORM=DIR]...
 # --ready     the ready parsers for PLATFORM (linux-x64, linux-arm64, macos-arm64): DIR/NAME/COMMIT/libtree-sitter-NAME.so
 #             for each grammar that a folder of packs/ has itself. Each goes as a commit with this one file on a ref
-#             ready/... of its repository, and the row of the list names the commit and the file's sha256.
+#             tag ready/... of its repository, and the row of the list names the commit and the file's sha256.
 # --previous  the clones of the last publication: the histories go on from them. A folder with no change keeps its
 #             commit; a changed one gets one commit on top, and needs a new `version`; a run with no change makes no
 #             new list.
 # --key       signs the list (ssh-keygen); a test gives a key that no release takes. Without it, not signed.
 # --number    the number of the new list, larger than the last one (else: the last one plus 1).
 # --withdrawn an extension of the last list that is not in packs/ any more.
-# A commit has the time of its run.
+# A commit has the time of its run. Its author is user.name and user.email of the git settings of this tree.
 set -euo pipefail
 
 fail() {
@@ -47,8 +47,14 @@ done
 [ ! -e "$out" ] || [ -z "$(ls -A "$out")" ] || fail "$out is not empty"
 # a .git folder that was copied can hold hooks or name a watcher program: no call starts one
 git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+# the author of each commit: read from the git settings of this tree before the user's settings are switched off
+author_name=$(command git -C "$root" config user.name) || author_name=''
+author_email=$(command git -C "$root" config user.email) || author_email=''
+[ -n "$author_name" ] && [ -n "$author_email" ] ||
+  fail "set user.name and user.email in the git settings of the drgnx tree: they are the author of each commit"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-export GIT_AUTHOR_NAME=drgnx GIT_AUTHOR_EMAIL=drgnx@localhost GIT_COMMITTER_NAME=drgnx GIT_COMMITTER_EMAIL=drgnx@localhost
+export GIT_AUTHOR_NAME=$author_name GIT_AUTHOR_EMAIL=$author_email
+export GIT_COMMITTER_NAME=$author_name GIT_COMMITTER_EMAIL=$author_email
 
 # The strings of KEY in the part TABLE of a TOML file ("": before the first part), one for each line. An array may
 # take several lines.
@@ -174,7 +180,8 @@ with_ready() { # ID ROW REPO OLD BEFORE
       sum=${sum%% *}
       blob=$(git -C "$repo" hash-object -w --no-filters "$file")
       tree=$(printf '100644 blob %s\tlibtree-sitter-%s.so\n' "$blob" "$name" | git -C "$repo" mktree)
-      ref=refs/heads/ready/$name-${commit:0:7}-$platform-${sum:0:8}
+      # a light tag: no branch of the repository holds a ready parser
+      ref=refs/tags/ready/$name-${commit:0:7}-$platform-${sum:0:8}
       if ! made=$(git -C "$repo" rev-parse -q --verify "$ref"); then
         made=$(git -C "$repo" commit-tree -m "ready $name ${commit:0:7} $platform" "$tree")
         git -C "$repo" update-ref "$ref" "$made"
