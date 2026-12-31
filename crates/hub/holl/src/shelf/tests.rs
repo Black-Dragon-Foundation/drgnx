@@ -51,6 +51,31 @@ fn a_language_of_a_newer_list_is_ours_after_a_restart() {
     .unwrap();
 }
 
+/// A removal of an extension whose agent program has a folder with something in it asks for the yes: without it the
+/// hub refuses and changes nothing.
+#[test]
+fn a_removal_of_an_agent_with_a_folder_needs_the_yes() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let at = root.path();
+        nine(b, &at.join("release"));
+        install(b, &reopened(b, at), at);
+        let shelf = reopened(b, at);
+        shelf.may_remove(b, "made-up", false).unwrap();
+        let home = at.join("data").join(las::AGENT_HOMES).join("made-up");
+        eitri::fs::create_dir_all(b, &home).unwrap();
+        shelf.may_remove(b, "made-up", false).unwrap();
+        eitri::fs::write(b, home.join("login"), "x").unwrap();
+        let refused = shelf.may_remove(b, "made-up", false).unwrap_err();
+        assert!(refused.message.contains("its sign-in"), "{refused:?}");
+        assert!(eitri::fs::present(b, home.join("login")));
+        shelf.may_remove(b, "made-up", true).unwrap();
+        shelf.remove(b, "made-up").unwrap();
+        assert!(!eitri::fs::present(b, &home));
+    })
+    .unwrap();
+}
+
 /// A signed list in AT with nine made-up languages, each with its own ending; no repository of them is there.
 fn nine(b: &saman::Blocking, at: &Path) {
     let mut list = "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n".to_owned();

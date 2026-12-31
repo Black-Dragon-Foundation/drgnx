@@ -499,6 +499,7 @@ impl Shelf {
             });
         }
         Ok(ShelfPage {
+            keeps: crate::extension_agents::home_holds(b, &self.dirs()?.data, id),
             row,
             card: shown,
             versions,

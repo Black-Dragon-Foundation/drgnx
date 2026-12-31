@@ -11,7 +11,7 @@ use runstav::methods::packs::{
     AddParams, InstallParams, MissingPacks, MissingParams, PackList, PackOffer, PackRow,
     PackSource, PackState, RemoveParams,
 };
-use runstav::methods::shelf::{ProjectParams, ShelfId};
+use runstav::methods::shelf::{ProjectParams, ShelfId, ShelfRemove};
 use runstav::methods::{Empty, Params};
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
@@ -618,11 +618,7 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
         Params::ExtensionsShelf(Empty {}) => on_shelf(&packs, |b, shelf| shelf.shelf(b)).await,
         Params::ExtensionsRefresh(Empty {}) => on_shelf(&packs, |b, shelf| shelf.refresh(b)).await,
         Params::ExtensionsStop(Empty {}) => on_shelf(&packs, |b, shelf| shelf.stop(b)).await,
-        Params::ExtensionsRemove(ShelfId { id }) => {
-            let done = on_shelf(&packs, move |b, shelf| shelf.remove(b, &id)).await;
-            reload(&*f.search.owned()).await;
-            done
-        }
+        Params::ExtensionsRemove(p) => remove_extension(f, &packs, p).await,
         Params::ExtensionsMissing(ProjectParams { project }) => {
             let root = PathBuf::from(project.as_str());
             on_shelf(&packs, move |b, shelf| {
@@ -632,6 +628,30 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
         }
         p => return Err(Box::new(p)),
     })
+}
+
+/// `extensions/remove`: the yes is asked while the agent program has a folder with something in it, and its sessions
+/// end before that folder goes.
+async fn remove_extension(f: &Front, packs: &Arc<Packs>, p: ShelfRemove) -> Result<Value, Error> {
+    let ShelfRemove { id, confirmed } = p;
+    let asked = id.clone();
+    on_shelf(packs, move |b, shelf| {
+        shelf.may_remove(b, &asked, confirmed)
+    })
+    .await?;
+    // a user's own profile of the same name is not this extension's
+    let agent = f
+        .settings
+        .find_profile(&id)
+        .is_some_and(|p| p.extension.is_some());
+    if agent && einherjar::host::Host::agent_hub(f).end_agent(&id).await {
+        return Err(invalid(format!(
+            "A session of {id} did not end, so nothing was removed. Stop it and try again."
+        )));
+    }
+    let done = on_shelf(packs, move |b, shelf| shelf.remove(b, &id)).await;
+    reload(&*f.search.owned()).await;
+    done
 }
 
 /// DO on the extensions' owner, on a blocking thread.

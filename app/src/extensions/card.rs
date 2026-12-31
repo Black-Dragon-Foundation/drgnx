@@ -58,6 +58,8 @@ pub struct PageOf {
     pub(crate) versions: Vec<Version>,
     /// The reason that the hub gives on the page: a query that does not compile.
     pub(crate) reason: String,
+    /// Its agent program has a folder with something in it: a removal asks first.
+    pub(crate) keeps: bool,
 }
 
 fn text(of: &Value, key: &str) -> String {
@@ -127,6 +129,7 @@ pub(super) fn page(of: &Value) -> PageOf {
         reason: of
             .get("row")
             .map_or_else(String::new, |row| text(row, "reason")),
+        keeps: flag(of, "keeps"),
     }
 }
 
