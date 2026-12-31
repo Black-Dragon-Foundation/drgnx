@@ -259,6 +259,14 @@ impl App {
         if self.covered(os) {
             return None;
         }
+        // the debugger's column takes its own press
+        if let Some((view, line)) = self.docs.documents().mark_at(os, lp)
+            && let Some(file) = self.file_of_view(view)
+            && let Ok(line) = u32::try_from(line)
+        {
+            self.toggle_breakpoint(&file, line);
+            return Some(self.dirty(os));
+        }
         let held = match self.docs.documents().press_bar(os, lp) {
             Some((view, grab)) => {
                 let n = self.docs.docs().view_number(view);

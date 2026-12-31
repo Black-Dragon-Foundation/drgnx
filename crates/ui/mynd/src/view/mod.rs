@@ -25,6 +25,7 @@ mod ghost;
 mod ime;
 mod lines;
 mod many;
+mod marks;
 mod motion;
 mod nav;
 mod paste;
@@ -55,6 +56,7 @@ pub use found::{FindAt, FindScan, Found, PLACES_MOST};
 pub use ghost::Ghost;
 pub use lines::{Indent, LineOp, indent_of};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
+pub use marks::{Dot as MarkDot, Marks, Stop as MarkStop};
 pub(crate) use motion::class;
 pub use motion::{Grip, Motion, Pointed, Press, Taken};
 pub use nav::{BarGrab, ScrollBy};
@@ -253,6 +255,8 @@ pub(crate) struct Texts {
     pub names: HashMap<WriterId, String>,
     pub drawn: HashMap<BlockId, Drawn>,
     pub saves: Vec<crate::save::Pending>,
+    /// The marks of a debugger, by document ([`crate::Documents::set_marks`]).
+    pub marks: HashMap<skra::DocId, marks::Marks>,
     /// What a save that finished calls, so the app's loop wakes and lands it ([`crate::Documents::on_save_done`]).
     pub save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// What colours the views' text ([`crate::Documents::set_highlighting`]); none: plain text.
@@ -310,6 +314,7 @@ impl Texts {
             names: HashMap::new(),
             drawn: HashMap::new(),
             saves: Vec::new(),
+            marks: HashMap::new(),
             save_wake: None,
             colour: None,
             highlights: HashMap::new(),

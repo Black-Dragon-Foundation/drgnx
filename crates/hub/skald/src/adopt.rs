@@ -107,6 +107,19 @@ pub fn compare(
     Ok(changed)
 }
 
+/// The languages of RECORD for which the download brings another text than the one that is held: after [`compare`], the
+/// ones that the user changed, and the ones that wait for a parser at a new pin.
+pub fn newer_held(b: &saman::Blocking, release: &Path, record: &Store) -> BTreeSet<String> {
+    let texts = crate::builtin::download_texts(release);
+    record
+        .extensions
+        .iter()
+        .filter(|e| e.address.is_empty() && e.commit.is_empty())
+        .filter(|e| job::tree_hash(b, &texts.join(&e.id)).is_ok_and(|hash| hash != e.hash))
+        .map(|e| e.id.clone())
+        .collect()
+}
+
 /// The entry that takes the place of ENTRY when the release's text FROM is another one: only for a text that came with
 /// a download and that the user did not change, by the hash that was taken then. A language whose parser pin moved
 /// keeps its old text and parser until OLD has a library at the new pin, so no file loses its colours in between.

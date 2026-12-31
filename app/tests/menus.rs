@@ -429,6 +429,27 @@ fn the_menu_of_an_explorer_row_is_of_the_clicked_row() {
     .unwrap();
 }
 
+// Proves: the menu of a line number sets a breakpoint only in a file whose language has a debugger.
+#[test]
+fn the_menu_of_a_line_number_offers_a_breakpoint_where_a_debugger_knows_the_language() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a.py", "a.txt"]));
+        for (name, first) in [("a.py", "Set a breakpoint here"), ("a.txt", "Fold here")] {
+            eitri::fs::write(b, root.join(name), "one\ntwo\n").unwrap();
+            app.pin_file_tab(1, &root.join(name)).unwrap();
+            read_done(b, &rt, &mut app, &root.join(name));
+            let view = views(&mut app)[0];
+            right_click(&mut app, b, 1, start_of(view, 0));
+            assert_eq!(words(&app)[0], first, "{name}");
+            keys(&mut app, b, &["escape"]);
+        }
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 // Proves: a row whose switch changed while its menu was open does nothing, and a notice says so.
 #[test]
 fn a_row_that_says_another_thing_now_does_nothing() {

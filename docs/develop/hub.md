@@ -2420,7 +2420,7 @@ a capitalised name a named type (below) or, in results, a record (`JobSummary`, 
 `HubStatus`, `HelloReply`: their fields are in `drgnx methods --json`). A params schema never holds an unconstrained value (`any`); a
 result may (a transcript entry's ACP fields, a job's tasks).
 
-The `notebook/*` methods and the events they come with (`notebook-tail`, `notebook-status`, `notebook-input-request`) are described in `notebooks.md`.
+The `notebook/*` methods and the events they come with (`notebook-tail`, `notebook-status`, `notebook-input-request`) are described in `notebooks.md`. The hub refuses them all now (`no-method`): drgnx offers no notebook.
 
 The table of methods: `drgnx methods --markdown`.
 

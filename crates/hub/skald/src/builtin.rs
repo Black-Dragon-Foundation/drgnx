@@ -5,7 +5,7 @@
 //! extensions is public they come with the download, in `share/extensions/adopt` ([`download_texts`]). A test build
 //! (feature `test-grammars`) has `packs/` compiled in and reads no folder.
 
-use crate::manifest::{Manifest, read_extension};
+use crate::manifest::Manifest;
 use crate::{adopt, dir, lock, store};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -95,10 +95,12 @@ pub(crate) struct Set {
 impl Set {
     /// The set before [`open`]: empty in a release, `packs/` in a test build.
     fn first() -> Set {
-        let compiled: Option<Set> = None;
-        #[cfg(any(test, feature = "test-grammars"))]
-        let compiled = compiled.or_else(|| Some(Set::compiled()));
-        compiled.unwrap_or_default()
+        // one element in a test build, none in a release
+        let compiled = [
+            #[cfg(any(test, feature = "test-grammars"))]
+            Set::compiled(),
+        ];
+        compiled.into_iter().next().unwrap_or_default()
     }
 
     #[cfg(any(test, feature = "test-grammars"))]
@@ -117,7 +119,7 @@ impl Set {
             .map(|(name, files)| {
                 let text = |f| text_of(files, f).unwrap_or_default().as_bytes();
                 // a shipped manifest that does not read is a bug (a test reads each)
-                read_extension(text("extension.toml"), text("pack.toml"))
+                crate::manifest::read_extension(text("extension.toml"), text("pack.toml"))
                     .unwrap_or_else(|e| panic!("the {name} pack: {e}"))
             })
             .collect();

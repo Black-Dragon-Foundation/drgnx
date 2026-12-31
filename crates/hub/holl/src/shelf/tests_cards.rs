@@ -62,6 +62,44 @@ fn inspect(folder: &AbsPath, id: Option<&str>, address: Option<&str>) -> ShelfIn
     }
 }
 
+/// A language that came with the download and that the user changed stays, and its row says that a newer one exists.
+#[test]
+fn a_changed_language_of_the_download_says_that_a_newer_one_exists() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let release = root.path().join("release");
+        let texts = release.join(skald::adopt::TEXTS);
+        for id in ["own", "two"] {
+            write(b, &texts, id, "1", "[\"serve\"]");
+        }
+        let (data, config) = (root.path().join("data"), root.path().join("config"));
+        let folders = [
+            ("DRGNX_DATA_DIR", data.to_str().unwrap()),
+            ("DRGNX_CONFIG_DIR", config.to_str().unwrap()),
+        ];
+        let start = || {
+            let shelf = Shelf::new(&[testkey::key()], Some(release.clone()), Box::new(|_| {}));
+            shelf.open(b, Env::new(&folders, 1));
+            shelf
+        };
+        let newer = |shelf: &Shelf| -> Vec<(String, bool)> {
+            let rows = shelf.shelf(b).unwrap().rows;
+            rows.into_iter().map(|r| (r.id, r.newer)).collect()
+        };
+        let said = |two: bool| vec![("own".to_owned(), false), ("two".to_owned(), two)];
+        let first = start();
+        assert_eq!(newer(&first), said(false));
+        let held = first.record(b).unwrap().get("two").unwrap().hash.clone();
+        let own = store::folder(&data, "two", &held).join("pack.toml");
+        eitri::fs::write(b, &own, "# the user's").unwrap();
+        for id in ["own", "two"] {
+            write(b, &texts, id, "2", "[\"serve\"]");
+        }
+        assert_eq!(newer(&start()), said(true));
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_address_is_added_only_for_the_hash_of_its_card_and_takes_no_ending_of_ours() {
     saman::entry(|b| {
