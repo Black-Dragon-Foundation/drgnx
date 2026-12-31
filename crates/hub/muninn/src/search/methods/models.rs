@@ -309,9 +309,29 @@ impl Hub {
         Ok(w::Started { started: true })
     }
 
+    /// The pinned model of the AI text.
+    fn text_pin(&self) -> hrafn_embed::Pin {
+        #[cfg(test)]
+        if let Some(pin) = self.stand.get() {
+            return *pin;
+        }
+        hrafn_embed::TEXT_MODEL
+    }
+
     /// What a download of the text model fetches now on this machine: the engine assets that it needs, those of them
     /// that no install holds, and the bytes of the whole, which the user consents to.
     async fn text_plan(&self, host: &dyn Host) -> Result<TextPlan, Error> {
+        // a test's model has its engine here already, whatever the machine is: it downloads the model alone
+        #[cfg(test)]
+        if let Some(pin) = self.stand.get() {
+            let asset = &hrafn_embed::ENGINES[0];
+            return Ok(TextPlan {
+                assets: vec![asset],
+                held: vec![asset.id()],
+                items: vec![(pin.id.to_owned(), pin.bytes)],
+                bytes: pin.bytes,
+            });
+        }
         let dirs = self.dirs()?;
         let settings =
             super::super::engine_setup::EngineSettings::read(&*host.reads()).map_err(internal)?;
@@ -372,7 +392,7 @@ impl Hub {
     }
 
     async fn text_model_now(&self, host: &dyn Host) -> Result<w::TextModelAnswer, Error> {
-        let pin = hrafn_embed::TEXT_MODEL;
+        let pin = self.text_pin();
         let search = self.search.get().ok_or_else(|| internal("search"))?;
         let row = search.installs().row(pin.id).await;
         let progress = saman::lock(&self.download)
@@ -424,7 +444,7 @@ impl Hub {
     /// The bytes of the text model's file that are on this machine, of a download that did not end.
     async fn text_here(&self) -> Result<Option<u64>, Error> {
         let dirs = self.dirs()?;
-        let pin = hrafn_embed::TEXT_MODEL;
+        let pin = self.text_pin();
         let dir = super::super::models_root(&dirs.env).join(pin.id);
         let part = hrafn_embed::cache::part_path(&dir, &pin.model_file());
         let whole = dir.join(pin.file);
@@ -464,7 +484,7 @@ impl Hub {
         p: w::DownloadParams,
     ) -> Result<w::Started, Error> {
         let dirs = self.dirs()?;
-        let pin = hrafn_embed::TEXT_MODEL;
+        let pin = self.text_pin();
         let installs = self
             .search
             .get()

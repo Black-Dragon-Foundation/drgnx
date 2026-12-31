@@ -130,7 +130,6 @@ search/forget-pin
 search/import
 search/index
 search/model-download
-search/model-download-stop
 search/model-import
 search/packs-reload
 search/pause

@@ -40,6 +40,8 @@ mod settings_tests;
 mod slots;
 #[cfg(test)]
 mod slow_tests;
+#[cfg(test)]
+mod stop_tests;
 mod transfer;
 mod user;
 
@@ -136,6 +138,9 @@ pub struct Hub {
     moved: Arc<tokio::sync::watch::Sender<()>>,
     /// What ends the running download of a model, by model; only the model of the AI text can be stopped.
     stops: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    /// A test's small model in the place of the model of the AI text.
+    #[cfg(test)]
+    stand: OnceLock<hrafn_embed::Pin>,
     /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`Err` inside: why it did not answer).
     probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
@@ -524,6 +529,8 @@ impl Hub {
             download: Downloads::default(),
             moved: Arc::default(),
             stops: Mutex::default(),
+            #[cfg(test)]
+            stand: OnceLock::new(),
             probes: Probes::default(),
             serve: Mutex::new(None),
             shots: clock::Shots::new(tree, "search:shots"),

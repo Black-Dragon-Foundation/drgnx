@@ -2717,7 +2717,7 @@ fn of_the_search() -> Vec<Method> {
         method!(
             "search/model-download-stop", SearchModelDownloadStop(StopDownloadParams) -> bool,
             size: Small,
-            classes: [User], writes: true, program: Never,
+            classes: [User], writes: true, program: Never at "settings",
             doc: "stop the download of the model of the AI text; what came stays, and the next download goes on from it",
         ),
         method!(
