@@ -95,6 +95,15 @@ impl Shelf {
             config: paths::config_dir(&env),
             env,
         };
+        // the languages of an install of an older release go on
+        if let Some(release) = &self.release {
+            let _turn = self.record.enter(b);
+            match skald::adopt::compare(b, &dirs.data, &dirs.config, release) {
+                Ok(changed) if !changed.is_empty() => (self.told)(changed),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("extensions: the older install: {}", e.message()),
+            }
+        }
         skald::operate::discard(
             b,
             &dirs.data.join("extensions").join(skald::operate::STAGING),

@@ -34,6 +34,9 @@ pub struct Store {
     /// What was taken of the signed lists.
     #[serde(default)]
     pub seen: Seen,
+    /// The pack lock of an older release as it was at the last comparison ([`crate::adopt`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_lock: Option<String>,
     #[serde(default, rename = "extension", skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<Entry>,
 }

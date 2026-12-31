@@ -334,6 +334,26 @@ of an agent. Nothing is fetched before the yes.
 The changes of the rows are events of the bus store `packs`. No program installs a language server yet:
 `extensions/missing` names none, and `install` refuses them.
 
+### The move of an existing install
+
+An install of a release that had the languages in the binary has `<config>/drgnx.lock.toml` and no record of
+extensions. A release brings `share/extensions/adopt/` with the texts of the 30 packs that were in the binary,
+and no other (`xtask/runner-bundle.sh`). At each start the hub compares the lock with the copy that the record keeps
+(`skald/src/adopt.rs`):
+
+- no lock: a fresh install, which takes nothing;
+- the lock equals the copy: nothing to do;
+- else each pack that is missing and was not removed goes in, with each parser that the lock names at the commit of
+  its text and whose library has the hash of the row; a language that the older release removed goes, and one that
+  it added comes back. A parser that the record has is never replaced.
+
+The record is written last, in one step. Nothing is downloaded. The old lock and its libraries are not changed, so
+the older release still works.
+
+A parser that the lock names at another commit than the text does not come over: the language keeps its text and
+its server if it has one, has no colours, and its parser is asked for as any missing parser. The release brings no text for an
+older pin, because the one such parser (YAML) writes past the runtime's buffer.
+
 ## The editor
 
 The editor reads the grammars itself, from the lock and the folder of libraries, on a thread of its own

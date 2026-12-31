@@ -14,6 +14,7 @@
 //! - `job`: the pack job's grammar half: fetch, hash, build, load check, query check, stage (Task 2a).
 //! - `dir`: a pack folder, checked (`ratatoskr packs check`).
 
+pub mod adopt;
 pub mod builtin;
 pub mod check;
 pub mod dir;
