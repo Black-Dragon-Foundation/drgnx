@@ -49,6 +49,7 @@ The card shows the program, its arguments, its variables, its hosts and the inst
 sees. A new one of these lines asks again at an update. The profile of the agent has the extension's id as its name. It
 is made from the installed record at each read and is no setting. Its session reads the project as a chat does, reaches
 the hosts of the card and no other, and has as its `HOME` the folder `<data>/agent-homes/ID/`, never the user's.
+Remove deletes that folder, and the page of the extension says so.
 
 ## A new built-in language
 

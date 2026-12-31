@@ -250,6 +250,13 @@ pub(super) fn page_lines(of: &PageOf, on: bool) -> Vec<ExtensionLine> {
                     .iter()
                     .map(|r| line(&reach_words(&r.kind, &r.name), &r.value, "")),
             );
+            if c.reach.iter().any(|r| r.kind == "agent") {
+                out.push(line(
+                    "Its folder",
+                    "Remove also deletes the agent program's own folder, with what it kept there.",
+                    "",
+                ));
+            }
         }
     }
     if !of.versions.is_empty() {
