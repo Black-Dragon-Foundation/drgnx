@@ -141,6 +141,20 @@ fn a_connect_that_times_out_has_no_time_for_a_second_try() {
 }
 
 #[test]
+fn the_web_policy_judges_the_second_answer_too() {
+    saman::block_on_current(async {
+        let w = web_on();
+        let lan = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)), 443);
+        let mut r = rig(web_cfg(&w), &[("a.test", vec![vec![], vec![lan]])], &[]);
+        let p = r.listen(1);
+        let (_s, code) = connect_to(&p, NAME).await;
+        assert_eq!(code, 403);
+        assert_eq!(r.attempts(), Vec::new());
+        assert_eq!(r.resolver.calls.load(Ordering::SeqCst), 2);
+    });
+}
+
+#[test]
 fn the_web_policy_asks_again_and_gives_the_reason() {
     saman::block_on_current(async {
         let w = web_on();
