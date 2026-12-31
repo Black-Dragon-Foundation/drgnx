@@ -176,7 +176,10 @@ fn the_new_languages_of_an_update_are_only_available() {
         for id in new {
             assert!(record.get(id).unwrap().parsers.is_empty(), "{id}");
             let state = crate::operate::shipped_state(&held, id);
-            assert!(matches!(state, crate::state::State::Absent), "{id}");
+            // a folder with no grammar has nothing to build: its name, endings and icon are there at once
+            let bare = crate::builtin::units(id).unwrap_or_default().is_empty();
+            let absent = matches!(state, crate::state::State::Absent);
+            assert_eq!(absent, !bare, "{id}");
         }
     })
     .unwrap();
