@@ -1431,6 +1431,7 @@ fn check_names(text: &str, found: &[(usize, usize, String)]) -> Result<(), Strin
 }
 
 /// A fetched pack the hub chunks through a worker.
+#[derive(Clone)]
 pub struct Fetched {
     pub spec: WorkerSpec,
     pub init: Init,

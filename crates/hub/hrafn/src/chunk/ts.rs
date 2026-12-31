@@ -181,7 +181,7 @@ pub(super) fn chunk(
     budget: usize,
 ) -> Result<Option<super::worker::Chunked>, String> {
     // the hub's set: the grammar parses in its own process
-    if let Some(worker) = set.worker(lang) {
+    if let Some(worker) = set.worker_for(lang, text) {
         use super::Unavailable;
         use super::worker::WorkerError;
         return match worker.chunk(b, path, generated, text, budget) {

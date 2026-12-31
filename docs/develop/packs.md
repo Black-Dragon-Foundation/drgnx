@@ -297,7 +297,7 @@ A built-in grammar has these limits against a hostile or broken file:
   `drgnx search status` name the file and the reason (`hrafn::chunk::bounds`), and the editor shows the first.
   The resolver and the check of a change run no query of a pack, so they take a tree of any depth.
 - **Hub workers.** The index (chunks, folds, references, the inline scan) and the structural search run the built-in
-  grammars in parse workers, one for each pack. A file that ends its worker is read as text and is not tried again
+  grammars in parse workers, up to four for each pack, so files are chunked at once. A file that ends its worker is read as text and is not tried again
   until its text changes (the hub keeps this in memory until it ends). The other files go on.
 - **Editor.** A parse has 5 s and 4 s more for each MiB (`skuggsja::highlight::parse_time`); past it the file shows
   no colour, the status bar says so, and the text changes as before. The queries of one frame have a bound of work;

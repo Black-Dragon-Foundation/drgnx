@@ -12,6 +12,10 @@ use super::folds::FoldQuery;
 use super::refs;
 use super::registry::{self, grammar_name, pack_name, source};
 use super::worker::{Fetched, FetchedPack, Init, Launch, Started, WorkerSpec};
+use std::hash::{Hash as _, Hasher as _};
+
+/// The parse workers of one built-in pack, each started when its first file comes.
+const WORKERS_A_PACK: usize = 4;
 use crate::files::Lang;
 use skald::registry::{Grammars, Loaded, Missing};
 use std::collections::BTreeMap;
@@ -75,7 +79,7 @@ pub struct ParserSet {
     slots: Vec<Slot>,
     fetched: Vec<FetchedPack>,
     /// The built-in kinds' parse workers, by their slot; none: this process parses (a tool, a test).
-    workers: Vec<Option<Arc<FetchedPack>>>,
+    workers: Vec<Option<Vec<Arc<FetchedPack>>>>,
     said: Mutex<BTreeMap<String, Unavailable>>,
     stamp: String,
     version: u64,
@@ -145,14 +149,30 @@ impl ParserSet {
                     },
                     extensions: Vec::new(),
                 };
-                Some(Arc::new(FetchedPack::new(f, launch.clone()).per_file()))
+                let pool = (0..WORKERS_A_PACK)
+                    .map(|_| Arc::new(FetchedPack::new(f.clone(), launch.clone()).per_file()))
+                    .collect();
+                Some(pool)
             })
             .collect();
         self
     }
 
-    /// The parse worker of the built-in kind LANG, when the set has one.
+    /// The first parse worker of the built-in kind LANG, when the set has workers.
     pub fn worker(&self, lang: Lang) -> Option<&Arc<FetchedPack>> {
+        self.pool(lang)?.first()
+    }
+
+    /// The worker of LANG that chunks TEXT: files are chunked at once in several processes, and one text always goes to
+    /// the same one, which knows whether it ended a worker before.
+    pub(super) fn worker_for(&self, lang: Lang, text: &str) -> Option<&Arc<FetchedPack>> {
+        let pool = self.pool(lang)?;
+        let mut h = std::hash::DefaultHasher::new();
+        text.hash(&mut h);
+        pool.get(usize::try_from(h.finish() % pool.len().max(1) as u64).ok()?)
+    }
+
+    fn pool(&self, lang: Lang) -> Option<&Vec<Arc<FetchedPack>>> {
         let i = registry::langs().iter().position(|l| *l == lang)?;
         self.workers.get(i)?.as_ref()
     }
@@ -334,11 +354,13 @@ impl ParserSet {
                 ));
             }
         }
-        for p in self
-            .fetched
-            .iter()
-            .chain(self.workers.iter().flatten().map(|p| &**p))
-        {
+        for p in self.fetched.iter().chain(
+            self.workers
+                .iter()
+                .flatten()
+                .filter_map(|w| w.first())
+                .map(|p| &**p),
+        ) {
             if let Some(why) = p.dead(b) {
                 out.push((p.pack().to_owned(), Unavailable::Worker(why)));
             }
