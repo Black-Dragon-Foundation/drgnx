@@ -1703,6 +1703,7 @@ impl App {
         let Some(file) = self.panes.files.remove(&path) else {
             return;
         };
+        self.code_closed(&path);
         for read in &file.reads {
             read.stop.cancel();
             self.asks.abandon(read.look);
