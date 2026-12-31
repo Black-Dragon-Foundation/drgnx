@@ -86,6 +86,8 @@ pub struct Shelf {
     /// One read-and-write of the record at a time.
     record: saman::Serial,
     told: Told,
+    /// Set by the first call that installs.
+    index: OnceLock<Arc<dyn muninn::index::Index>>,
 }
 
 impl Shelf {
@@ -100,7 +102,13 @@ impl Shelf {
             turns: tokio::sync::Semaphore::new(AT_ONCE),
             record: saman::Serial::new(),
             told,
+            index: OnceLock::new(),
         })
+    }
+
+    /// The search whose parsers are read again after an install.
+    pub fn reaches(&self, index: Arc<dyn muninn::index::Index>) {
+        self.index.get_or_init(|| index);
     }
 
     /// Called once at the hub's start: what an install that the last stop ended left is removed.
@@ -174,6 +182,27 @@ impl Shelf {
         Kept::new(b, texts, &dirs.data, &dirs.config, or)
     }
 
+    /// Whether a parser that the installed ENTRY builds itself is not on this computer.
+    fn lacks_parser(&self, b: &saman::Blocking, entry: &store::Entry) -> bool {
+        let (Ok(dirs), Ok(manifest)) = (self.dirs(), self.manifest_of(b, entry)) else {
+            return false;
+        };
+        let grammars = dirs.data.join("grammars");
+        manifest
+            .grammars
+            .iter()
+            .filter(|g| g.from_pack.is_none())
+            .filter_map(|g| Some((g.name.as_str(), g.commit.as_deref()?)))
+            .any(|(name, commit)| {
+                let held = entry
+                    .parsers
+                    .iter()
+                    .any(|p| p.name == name && p.commit == commit);
+                let lib = skald::registry::lib_path(&grammars, name, commit);
+                !held || !eitri::fs::is_file(b, &lib)
+            })
+    }
+
     /// Whether ROW cannot be installed on this computer: the list has ready parsers, none for it, and its parsers are
     /// not on the disk either.
     fn not_here(&self, b: &saman::Blocking, row: &Row) -> bool {
@@ -217,9 +246,16 @@ impl Shelf {
         let from_release = current.as_ref().is_some_and(|(_, r)| *r);
         let listed: &[Row] = current.as_ref().map_or(&[], |(list, _)| &list.rows);
         // the disk is read before the lock of what is under way
+        let unparsed: BTreeSet<&str> = record
+            .extensions
+            .iter()
+            .filter(|e| self.lacks_parser(b, e))
+            .map(|e| e.id.as_str())
+            .collect();
         let not_here: BTreeSet<&str> = listed
             .iter()
-            .filter(|r| record.get(&r.id).is_none() && self.not_here(b, r))
+            .filter(|r| record.get(&r.id).is_none() || unparsed.contains(r.id.as_str()))
+            .filter(|r| self.not_here(b, r))
             .map(|r| r.id.as_str())
             .collect();
         let mut gives: BTreeMap<&str, Vec<String>> = record
@@ -276,6 +312,7 @@ impl Shelf {
                     }),
                     size: row.map_or(0, |r| r.size),
                     needs_compiler: not_here.contains(id),
+                    parser_missing: unparsed.contains(id),
                     reason: withdrawn.or_else(|| failed.cloned()),
                     address: installed
                         .filter(|_| row.is_none())
@@ -308,10 +345,20 @@ impl Shelf {
                 languages: Vec::new(),
             });
         };
+        // not installed, or installed without its parser and at the text of the list, which an install takes
+        let wanted: BTreeSet<&str> = list
+            .rows
+            .iter()
+            .filter(|r| match record.get(&r.id) {
+                None => true,
+                Some(e) => e.hash == r.hash && self.lacks_parser(b, e),
+            })
+            .map(|r| r.id.as_str())
+            .collect();
         let languages = list
             .rows
             .iter()
-            .filter(|r| record.get(&r.id).is_none() && r.withdrawn.is_none())
+            .filter(|r| wanted.contains(r.id.as_str()) && r.withdrawn.is_none())
             // nothing is offered that cannot be installed here
             .filter(|r| !self.not_here(b, r))
             .filter_map(|r| {
@@ -326,7 +373,7 @@ impl Shelf {
                     uses: r
                         .uses
                         .iter()
-                        .filter(|u| record.get(u).is_none())
+                        .filter(|u| record.get(u).is_none() || wanted.contains(u.as_str()))
                         .filter(|u| {
                             list.rows
                                 .iter()
@@ -506,6 +553,11 @@ impl Shelf {
                 (self.told)(BTreeSet::from([id.clone()]));
             }
         };
+        if done.is_ok()
+            && let Some(index) = self.index.get()
+        {
+            crate::packs::reload(&**index).await;
+        }
         {
             let mut held = saman::lock(&self.held);
             if held.working.get(&id).is_none_or(|(of, _)| *of != op) {
@@ -556,7 +608,15 @@ impl Shelf {
             store::clear(b, &dirs.data, &record);
             return Ok(());
         }
-        record.replace(placed.entry);
+        let mut entry = placed.entry;
+        // the same text again, for its parser: what was known of it stays
+        if let Some(old) = record.get(&row.id).filter(|old| old.hash == entry.hash) {
+            entry = store::Entry {
+                parsers: entry.parsers,
+                ..old.clone()
+            };
+        }
+        record.replace(entry);
         store::write(b, &dirs.config, &record)
             .map_err(|e| format!("The record of what is installed cannot be written: {e}."))?;
         store::clear(b, &dirs.data, &record);

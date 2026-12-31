@@ -48,6 +48,8 @@ pub(crate) struct Language {
     pub reason: String,
     /// It cannot be installed on this computer: there is no parser for it.
     pub not_here: bool,
+    /// It is installed without its parser: an install brings it.
+    pub no_parser: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -164,6 +166,7 @@ fn language_row(l: &Language, picked: &str) -> ExtensionRow {
         Stands::Update if l.asks == Some(false) => "Update",
         Stands::Update => "Review\u{2026}",
         Stands::AsksMore => "Review\u{2026}",
+        Stands::Installed if l.no_parser && !l.not_here => "Install",
         Stands::Installed | Stands::Withdrawn => "",
         Stands::Working => "Stop",
         Stands::Failed => "Try again",
