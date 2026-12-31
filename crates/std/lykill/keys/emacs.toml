@@ -655,6 +655,132 @@ command = "edit.toggle-comment"
 keys = "M-;"
 when = "fileText"
 
+# The language server's commands and completion.
+[[bind]]
+command = "code.definition"
+keys = "M-."
+when = "fileOnly"
+
+[[bind]]
+command = "code.references"
+keys = "M-?"
+when = "fileOnly"
+
+[[bind]]
+command = "code.hover"
+keys = "C-h ."
+when = "fileOnly"
+
+[[bind]]
+command = "code.rename"
+keys = "C-c C-r"
+when = "fileOnly"
+
+[[bind]]
+command = "code.fix"
+keys = "C-c C-a"
+when = "fileOnly"
+
+[[bind]]
+command = "code.format"
+keys = "C-M-\\"
+when = "fileOnly"
+
+[[bind]]
+command = "code.format"
+keys = "C-c C-q"
+when = "fileOnly"
+
+[[bind]]
+command = "code.problems"
+keys = "C-c ! l"
+when = "fileOnly"
+
+[[bind]]
+command = "completion.signature"
+keys = "C-S-SPC"
+when = "fileText"
+
+[[bind]]
+command = "completion.ai.take"
+keys = "M-i"
+when = "fileText"
+
+[[bind]]
+command = "completion.ai.word"
+keys = "M-S-i"
+when = "fileText"
+
+[[bind]]
+command = "fold.close"
+keys = "C-c @ C-h"
+when = "fileOnly"
+
+[[bind]]
+command = "fold.open"
+keys = "C-c @ C-s"
+when = "fileOnly"
+
+[[bind]]
+command = "fold.all"
+keys = "C-c @ C-t"
+when = "fileOnly"
+
+[[bind]]
+command = "fold.none"
+keys = "C-c @ C-a"
+when = "fileOnly"
+
+# Run and Debug (docs/guide/debugging.md).
+[[bind]]
+command = "debug.focus"
+keys = "C-x C-a C-v"
+
+[[bind]]
+command = "debug.continue"
+keys = "C-x C-a C-r"
+
+[[bind]]
+command = "debug.continue"
+keys = "C-x C-a C-a"
+
+[[bind]]
+command = "debug.stop"
+keys = "C-x C-a C-q"
+
+[[bind]]
+command = "debug.restart"
+keys = "C-x C-a r"
+
+[[bind]]
+command = "debug.pause"
+keys = "C-x C-a C-z"
+
+[[bind]]
+command = "debug.run-to-cursor"
+keys = "C-x C-a C-u"
+
+[[bind]]
+command = "debug.toggle-breakpoint"
+keys = "C-x C-a C-b"
+
+[[bind]]
+command = "debug.step-over"
+keys = "C-x C-a C-n"
+
+[[bind]]
+command = "debug.step-in"
+keys = "C-x C-a C-s"
+
+[[bind]]
+command = "debug.step-out"
+keys = "C-x C-a C-f"
+
+# The terminal (docs/guide/terminal.md).
+[[bind]]
+command = "term.new"
+keys = "C-x p s"
+
 # The Clipboard. The last row that applies wins, so its keys go before those of the text of a piece.
 [[bind]]
 command = "clipboard.open"

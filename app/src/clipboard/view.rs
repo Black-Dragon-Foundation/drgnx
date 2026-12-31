@@ -823,15 +823,14 @@ impl App {
     /// The project of the window, and the day now.
     fn clip_here(&self) -> Here {
         Here {
-            project: self.project.as_ref().map(|p| p.root().to_path_buf()),
+            project: self.open_projects.shown().map(|p| p.root().to_path_buf()),
             day: stund::local(now_ms() / 1000).day,
         }
     }
 
     /// The project that a piece of the file PATH is from: a file outside the open project is of its folder.
     pub(crate) fn project_of(&self, path: &Path) -> PathBuf {
-        let root = self.project.as_ref().map(|p| p.root());
-        let root = root.filter(|r| path.starts_with(r));
+        let root = self.open_projects.holding(path).map(|p| p.root());
         root.or(path.parent()).unwrap_or(path).to_path_buf()
     }
 
@@ -849,7 +848,7 @@ impl App {
     pub(super) fn words_for_history(&self, v: &View) -> Option<String> {
         let asked = v.asked.as_ref().filter(|q| q.searches())?;
         let none = v.listed.is_empty() && !v.waits() && v.edit.is_none();
-        let there = self.project.is_some() && self.has_history();
+        let there = self.open_projects.shown().is_some() && self.has_history();
         (none && there).then(|| asked.words.trim().to_owned())
     }
 

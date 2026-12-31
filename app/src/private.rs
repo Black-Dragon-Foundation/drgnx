@@ -161,7 +161,7 @@ impl App {
         let text = |path: &PathBuf| self.after_save(path).map(|a| a.text());
         let asked = files.iter().map(|p| (p.clone(), text(p))).collect();
         self.private.asked = Some(asked);
-        let root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
         link.pool()
             .clone()
             .spawn("app:private", async move {

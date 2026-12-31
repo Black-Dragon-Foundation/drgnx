@@ -5,7 +5,7 @@ A terminal is a shell (or another program) that the hub runs. It shows in a tab,
 ## Start one
 
 - `Ctrl+`` ` goes to the terminal of the window and starts one when there is none (`C-`` ` with the Emacs keys).
-- `Ctrl+~` (the command **New terminal**) starts one more.
+- `Ctrl+~` (`C-x p s` in Emacs keys; the command **New terminal**) starts one more.
 
 The first terminal of a window opens in a new tile below. A further one is a tab beside it. It starts in the project's
 folder.

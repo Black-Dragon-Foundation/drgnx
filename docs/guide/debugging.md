@@ -1,6 +1,6 @@
 # Debugging
 
-Run and Debug is a view of the left dock. Press `Ctrl+Shift+D` to show it.
+Run and Debug is a view of the left dock. Press `Ctrl+Shift+D` (`C-x C-a C-v` in Emacs keys) to show it.
 
 ## Set a breakpoint
 
@@ -31,7 +31,18 @@ The editor has no hidden field yet, so it does not ask for a password.
 
 ## In a stop
 
-The file opens at the stopped line. The view shows:
+The file opens at the stopped line.
+
+### Values in the text
+
+The lines of the function, up to the stopped line, show in grey at their ends the values of the variables that they
+name; a word in a comment or a string does not count. Each variable shows one time, at the nearest such line. The values are those of the frame that is selected in the
+Call Stack. They are no part of the file: a copy, a search and a save do not have them. The setting
+`debug.inline-values` turns them off.
+
+### The view
+
+The view shows:
 
 | Section | What it shows | A press on a row |
 |---|---|---|
@@ -77,11 +88,14 @@ caret.
 
 ## Keys
 
-| Key | What it does |
-|---|---|
-| `F9` | set or remove a breakpoint on the caret's line |
-| `F5` | with no session, start the project's first run configuration; in a stop, continue |
-| `F10` | step over |
-| `F11` | step into |
-| `Shift+F11` | step out |
-| `Shift+F5` | stop |
+| VS Code | Emacs | What it does |
+|---|---|---|
+| `F9` | `C-x C-a C-b` | set or remove a breakpoint on the caret's line |
+| `F5` | `C-x C-a C-r`, `C-x C-a C-a` | with no session, start the project's first run configuration; in a stop, continue |
+| `F10` | `C-x C-a C-n` | step over |
+| `F11` | `C-x C-a C-s` | step into |
+| `Shift+F11` | `C-x C-a C-f` | step out |
+| `Shift+F5` | `C-x C-a C-q` | stop |
+| `Ctrl+Shift+F5` | `C-x C-a r` | start the session again |
+| `Ctrl+F10` | `C-x C-a C-u` | run to the line of the caret |
+| | `C-x C-a C-z` | pause |

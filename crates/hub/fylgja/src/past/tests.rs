@@ -399,6 +399,31 @@ fn a_cli_taken_out_leaves_the_index_and_off_deletes_it() {
     .unwrap();
 }
 
+// [D] pure (a file): a transcript that grows by a line with no turn writes no turn again (the laptop's history.db was
+// written all the time: each such line wrote the whole session anew)
+#[test]
+fn a_line_that_makes_no_turn_writes_no_turn_again() {
+    saman::entry(|b| {
+        let h = Home::new(b);
+        let p = h.claude(b, "c1", "count the apples");
+        h.history.scan(b).unwrap();
+        let last_row = || {
+            let db = h.history.reader(b).unwrap().unwrap();
+            let mut st = db.prepare("select max(rowid) from turn").unwrap();
+            let mut rows = st.query_map([], |r| r.get::<_, i64>(0)).unwrap();
+            rows.next().unwrap().unwrap()
+        };
+        let before = last_row();
+        eitri::fs::append(b, &p, false)
+            .unwrap()
+            .write_all(b"{\"type\":\"file-history-snapshot\"}\n")
+            .unwrap();
+        assert!(h.history.scan_changed(b).unwrap().1);
+        assert_eq!(last_row(), before);
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_unchanged_scan_opens_no_file_and_writes_nothing() {
     saman::entry(|b| {

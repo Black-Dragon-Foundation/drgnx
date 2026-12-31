@@ -984,8 +984,10 @@ fn index_one(
     });
     let key = format!("{}:{sid}", f.provider.name());
     let entries = rd.entries();
+    // a file grows by lines that make no entry too: then nothing is new, and nothing is written again (a session has
+    // thousands of turns, and taking them out reads the whole index)
     let again = old_entries == 0
-        || entries.len() as u64 <= old_entries
+        || (entries.len() as u64) < old_entries
         || row.is_some_and(|r| r.key != key);
     if let Some(r) = row
         && (r.key != key || again)

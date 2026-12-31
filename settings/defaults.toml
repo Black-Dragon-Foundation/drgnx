@@ -2298,6 +2298,16 @@ default = true
 doc = "Show the number of each line. Without them the text takes their width."
 
 [[setting]]
+name = "debug.inline-values"
+title = "Values in the text while stopped"
+group = "Editor"
+reach = "app"
+words = "debug inline values variables"
+kind = "bool"
+default = true
+doc = "In a stop of the debugger, show the values of the variables at the ends of the lines that name them."
+
+[[setting]]
 name = "editor.cursor.blink"
 title = "Cursor blinks"
 group = "Editor"

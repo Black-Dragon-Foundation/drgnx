@@ -994,7 +994,10 @@ impl App {
 
     /// The rows of the list that [`App::open_changed`] opens.
     pub(crate) fn changed_rows(&self) -> Vec<Entry> {
-        let root = self.project.as_ref().map(crate::project::Project::root);
+        let root = self
+            .open_projects
+            .shown()
+            .map(crate::project::Project::root);
         let row = |path: &PathBuf| {
             let name = name_of(path);
             let from = root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);

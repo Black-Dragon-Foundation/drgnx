@@ -5,6 +5,7 @@
 
 mod links;
 pub(crate) mod page;
+pub(crate) mod pictures;
 
 use mynd::Ink;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};

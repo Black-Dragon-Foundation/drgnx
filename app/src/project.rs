@@ -11,6 +11,7 @@
 
 use runstav::path_text;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The schema of the list's file.
@@ -82,6 +83,35 @@ impl Project {
         self.root
             .file_name()
             .map_or_else(|| "drgnx".into(), |n| n.to_string_lossy().into_owned())
+    }
+}
+
+/// The projects that the editor holds, by their root, and the root that the windows show (docs/develop/ui.md, "The
+/// project of a part"). [`OpenProjects::show`] is the one writer of the root that a window shows.
+#[derive(Default)]
+pub(crate) struct OpenProjects {
+    held: BTreeMap<PathBuf, Project>,
+    /// The root that every window shows. Each window gets its own with the windows' projects (task:bl-89p7a, step S7).
+    shown: Option<PathBuf>,
+}
+
+impl OpenProjects {
+    /// Every window shows PROJECT from now on. The one that they showed before is not held any more.
+    pub(crate) fn show(&mut self, project: Project) {
+        self.held.clear();
+        self.shown = Some(project.root.clone());
+        self.held.insert(project.root.clone(), project);
+    }
+
+    /// The project that the windows show, for a part that still holds one state for one project. A part that knows its
+    /// window or its thing asks [`crate::frame::App::project_at`] or [`OpenProjects::holding`].
+    pub(crate) fn shown(&self) -> Option<&Project> {
+        self.held.get(self.shown.as_deref()?)
+    }
+
+    /// The held project that PATH is in: of nested ones the nearest.
+    pub(crate) fn holding(&self, path: &Path) -> Option<&Project> {
+        path.ancestors().find_map(|root| self.held.get(root))
     }
 }
 

@@ -3,7 +3,9 @@
 //! offers), and each sets only its own.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
+use skuggsja::Highlights;
 use tafl::Obj;
 
 use super::ViewModel;
@@ -58,6 +60,19 @@ impl Documents {
             None => all.push((source, ghosts)),
         }
         true
+    }
+
+    /// The parts of the chars CHARS of document ID that the colours know as a comment or a string; none where the
+    /// document has no colours.
+    pub fn quiet_parts(&self, id: skra::DocId, chars: Range<usize>) -> Vec<Range<usize>> {
+        let Some(colours) = self.text.highlights.get(&id) else {
+            return Vec::new();
+        };
+        let spans = colours.spans(chars).into_iter();
+        spans
+            .filter(|(_, t)| matches!(t, Token::Comment | Token::Str))
+            .map(|(span, _)| span)
+            .collect()
     }
 
     /// The ghosts that view block B drew in the last frame, and where.

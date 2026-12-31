@@ -342,7 +342,7 @@ impl App {
     /// The files that a window showed since the start, without the one that window OS shows now.
     pub(super) fn recent_files(&self, os: u64) -> Vec<PathBuf> {
         let p = &self.palette;
-        let root = self.project.as_ref().map(|p| p.root());
+        let root = self.project_at(os).map(|p| p.root());
         let here = |f: &&PathBuf| root.is_none_or(|root| f.starts_with(root));
         let files = p.recent.iter().filter(here);
         files
@@ -366,7 +366,7 @@ impl App {
 
     fn card_recent(&mut self, os: u64) -> Vec<(Row, Does)> {
         let recent = self.recent_files(os);
-        let root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let root = self.project_at(os).map(|p| p.root().to_path_buf());
         let row = |f: &PathBuf| file_row(&entry_of(root.as_deref(), f), Vec::new(), false);
         let one = self.palette.one;
         let few = if one { FEW } else { usize::MAX };
@@ -600,7 +600,7 @@ impl App {
     /// What TEXT finds, of files and commands. The files of an older text stay until the answer for this one comes.
     fn card_found(&mut self, os: u64, now: &Now, text: &str) -> Vec<(Row, Does)> {
         let query = self.palette_query();
-        let root = self.project.as_ref().map(|p| p.root());
+        let root = self.open_projects.shown().map(|p| p.root());
         let fresh = self.quick.fresh(root, &query);
         let held = self.quick.is_held();
         let recent = self.recent_files(os);

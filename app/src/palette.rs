@@ -609,7 +609,7 @@ impl App {
             return false;
         }
         let query = self.palette_query();
-        let root = self.project.as_ref().map(|p| p.root());
+        let root = self.open_projects.shown().map(|p| p.root());
         // a line's row is made at once
         if query.starts_with(':') || self.quick.fresh(root, &query) {
             return false;

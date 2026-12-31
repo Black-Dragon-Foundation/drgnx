@@ -1394,8 +1394,8 @@ impl App {
             "palette.quick-open" => self.palette_open(os, crate::palette::Mode::Files),
             "project.list" => self.project_list(os),
             // with no project the Explorer is not made: the start page's own action takes it
-            "file.open-folder" if self.project.is_none() => self.welcome_press(os, id, arg),
-            "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
+            "file.open-folder" if self.project_at(os).is_none() => self.welcome_press(os, id, arg),
+            "file.new" if self.project_at(os).is_none() => self.choose(os, Purpose::NewFile, None),
             i if crate::clipboard::act::is_act(i) => self.clip_press(os, i, arg),
             i if i.starts_with("forget.") => self.forget_press(os, i, arg),
             i if i.starts_with("rules.") => self.rules_press(os, i, arg),

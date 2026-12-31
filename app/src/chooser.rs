@@ -87,7 +87,7 @@ impl App {
                 name: "untitled".to_owned(),
                 folder: dir
                     .map(Path::to_path_buf)
-                    .or_else(|| self.project.as_ref().map(|p| p.root().to_path_buf())),
+                    .or_else(|| self.project_at(os).map(|p| p.root().to_path_buf())),
             },
         };
         self.chooser.last += 1;

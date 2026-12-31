@@ -345,7 +345,7 @@ pub(super) fn draw(
     let scene = name.split('-').nth(1).unwrap_or_default();
     let hub = ready()?;
     app.hub_state.set(&mut app.engine, hub);
-    app.project = Some(Project::unread(PathBuf::from(ROOT)));
+    app.open_projects.show(Project::unread(PathBuf::from(ROOT)));
     app.intent(WINDOW, |d, w| {
         d.side(w, Region::Left, Vis::Hide, smidja::Origin::User)?;
         d.side(w, Region::Right, Vis::Hide, smidja::Origin::User)
