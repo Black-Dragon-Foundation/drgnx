@@ -12,6 +12,8 @@ use std::sync::Arc;
 pub enum Msg {
     /// A task of the Agents panel has something (`app::agents`): what changed, the rows, or what an act came to.
     Agents(Box<crate::agents::Told>),
+    /// A picture of a page was read, or its file changed (`app::markdown::pictures`).
+    Pictures,
     /// What a call of the page of the rules told.
     Rules(Box<crate::rules::Told>),
     /// What the hub said of the editor's terminals (`app::terminal`).

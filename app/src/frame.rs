@@ -333,6 +333,7 @@ pub struct App {
     pub(crate) work: crate::work::Work,
     pub(crate) cards: crate::cards::Cards,
     pub(crate) readings: crate::markdown::page::Readings,
+    pub(crate) pictures: crate::markdown::pictures::Pictures,
     pub(crate) reviews: crate::review::Reviews,
     /// The History views (`app::history::view`).
     pub(crate) past: crate::history::view::Pasts,
@@ -679,6 +680,7 @@ impl App {
             work: Default::default(),
             cards: Default::default(),
             readings: Default::default(),
+            pictures: Default::default(),
             reviews: Default::default(),
             past: Default::default(),
             team: Default::default(),
@@ -1039,6 +1041,8 @@ impl App {
                 Msg::Trouble => shown = true,
                 Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
                 Msg::Private(told) => self.private_told(told),
+                // the turn reads them (`App::sync_pictures`)
+                Msg::Pictures => {}
                 Msg::Loses(doc, word) => shown |= self.loses_told(*doc, *word),
                 Msg::Copied(told) => self.copies_told(told),
                 Msg::Offered(number) => self.offer_came(*number),
@@ -1128,6 +1132,7 @@ impl App {
                     self.quick_hub();
                     self.terms_hub();
                     self.ask_private();
+                    self.pictures_hub();
                     self.ask_copies();
                     self.forget_typing();
                     self.past.hub_changed();
