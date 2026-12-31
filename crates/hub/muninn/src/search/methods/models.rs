@@ -348,13 +348,7 @@ impl Hub {
             .copied()
             .filter(|a| !held.contains(&a.id()))
             .collect();
-        let mut items: Vec<(String, u64)> = vec![(pin.id.to_string(), pin.bytes)];
-        for a in &missing {
-            items.push((a.id(), a.bytes));
-            if let Some(rt) = a.runtime {
-                items.push((rt.dir_name().to_string(), rt.bytes));
-            }
-        }
+        let items = super::super::text_engine::download_items(&assets, &held);
         let (total, text) =
             super::super::engine_setup::consent_text(pin.id, p.consent.bytes, &items);
         if p.consent.bytes != total {
