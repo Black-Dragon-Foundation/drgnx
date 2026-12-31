@@ -62,6 +62,7 @@ mod returned_write;
 pub mod scope;
 pub mod sizing_table;
 pub mod ssh_config;
+pub mod stall;
 pub mod sync;
 pub mod telemetry;
 pub mod transport;
