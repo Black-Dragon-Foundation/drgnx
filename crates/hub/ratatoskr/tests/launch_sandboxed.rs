@@ -375,10 +375,10 @@ send() { printf '%s\n' "$1" >&"${B[1]}"; }
 send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
 read -r l <&"${B[0]}" || exit 13
 send '{"jsonrpc":"2.0","method":"notifications/initialized"}'
-send '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hello","arguments":{}}}'
+send '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work","arguments":{"op":"hello","args":{}}}}'
 read -r l <&"${B[0]}" || exit 14
 echo "hello: $l"
-send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hello","arguments":{"session":"S2"}}}'
+send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work","arguments":{"op":"hello","args":{"session":"S2"}}}}'
 read -r l <&"${B[0]}" || exit 15
 echo "as-other: $l"
 eval "exec ${B[1]}>&-"
@@ -476,14 +476,16 @@ fn hub_socket_identifies_its_session() {
             serde_json::from_str(l).unwrap()
         };
         let hello = line("hello: ");
-        let text = hello["result"]["content"][0]["text"].as_str().unwrap();
-        let answer: serde_json::Value = serde_json::from_str(text).unwrap();
-        assert_eq!(answer["agent"], "agent-one", "{hello}");
+        let said = |v: &serde_json::Value| -> String {
+            let content = v["result"]["content"].as_array().into_iter().flatten();
+            content.filter_map(|c| c["text"].as_str()).collect()
+        };
+        assert!(said(&hello).contains("agent-one"), "{hello}");
         let other = line("as-other: ");
         assert_eq!(other["result"]["isError"], true, "{other}");
-        assert_eq!(
-            other["result"]["content"][0]["text"],
-            "session: tools never take an identity"
+        assert!(
+            said(&other).contains("tools never take an identity"),
+            "{other}"
         );
     })
     .unwrap();
