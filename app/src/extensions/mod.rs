@@ -35,6 +35,8 @@ pub(crate) struct Extensions {
     source: String,
     /// The hub said that the newer list is gone from this computer.
     gone: bool,
+    /// The list is being fetched.
+    getting: bool,
     tab: Tab,
     picked: String,
     folded: BTreeSet<String>,
@@ -351,8 +353,9 @@ impl App {
                 x.all
                     .sort_by_cached_key(|l| (l.name.to_lowercase(), l.id.clone()));
                 x.gone = shelf.gone;
+                x.getting = false;
                 x.source = match &shelf.list {
-                    None if shelf.gone => "The list is gone from here: get it again.".to_owned(),
+                    None if shelf.gone => "No list here".to_owned(),
                     Some(l) if l.from_release => {
                         let day = live::list_day(&l.date, crate::edit::now_ms());
                         format!("List of {day}, came with drgnx")
@@ -403,10 +406,13 @@ impl App {
                 x.off.remove(root);
             }
             ExtMsg::OffSet(Ok(_)) => self.read_off(),
-            ExtMsg::Shelf(Err(e))
-            | ExtMsg::Missing(_, Err(e))
-            | ExtMsg::Card(Err(e))
-            | ExtMsg::OffSet(Err(e)) => x.error.clone_from(&e.1),
+            ExtMsg::Shelf(Err(e)) => {
+                x.getting = false;
+                x.error.clone_from(&e.1);
+            }
+            ExtMsg::Missing(_, Err(e)) | ExtMsg::Card(Err(e)) | ExtMsg::OffSet(Err(e)) => {
+                x.error.clone_from(&e.1);
+            }
         }
         let x = &self.extensions;
         if matches!(told, ExtMsg::Shelf(Ok(_))) && !x.picked.is_empty() && !x.pages.is_empty() {
@@ -568,6 +574,9 @@ impl App {
             if x.gone && x.asked.is_empty() {
                 for row in rows.iter_mut().filter(|r| r.kind == "none") {
                     "The list is gone: get it again.".clone_into(&mut row.name);
+                }
+                if rows.iter().any(|r| r.kind == "none") {
+                    rows.push(rows::get_row(x.getting, &x.error));
                 }
             }
             x.keys.extend(rows.iter().map(|r| (r.id, r.key.clone())));
@@ -814,7 +823,10 @@ impl App {
                 self.shelf_call("extensions/remove", json!({ "id": id, "confirmed": true }))?;
             }
             "extensions.stop" => self.shelf_call("extensions/stop", json!({}))?,
-            "extensions.refresh" => self.shelf_call("extensions/refresh", json!({}))?,
+            "extensions.refresh" => {
+                self.shelf_call("extensions/refresh", json!({}))?;
+                self.extensions.getting = true;
+            }
             _ => return Ok(Changed::Nothing),
         }
         self.draw_extensions();

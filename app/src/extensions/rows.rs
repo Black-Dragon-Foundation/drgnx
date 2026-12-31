@@ -124,6 +124,22 @@ pub(crate) fn mark_of(name: &str) -> String {
     first.chain(second).collect()
 }
 
+/// The row under "the list is gone": the button that gets it, and why it did not come, at the same place.
+pub(super) fn get_row(getting: bool, error: &str) -> ExtensionRow {
+    let button = if getting {
+        "Getting\u{2026}"
+    } else {
+        "Get the list"
+    };
+    ExtensionRow {
+        id: id_of("get", ""),
+        kind: "get".to_owned(),
+        about: error.to_owned(),
+        button: button.to_owned(),
+        ..ExtensionRow::default()
+    }
+}
+
 fn matches(l: &Language, query: &str) -> bool {
     query.is_empty() || l.name.to_lowercase().contains(query) || l.id.contains(query)
 }
