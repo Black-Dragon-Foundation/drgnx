@@ -437,6 +437,10 @@ struct Held {
     documents: (usize, BTreeMap<PathBuf, Doc>),
     /// What the files that make the server read the project again said when the server last heard of them.
     reload: Option<u64>,
+    /// The documents whose text of now the server reported on by itself, and whether the report can be of no other
+    /// text: it named the version, or the text never changed. A report with no version can be one that was on its way
+    /// when the text changed.
+    reported: BTreeMap<PathBuf, bool>,
     turns: Turns,
 }
 
@@ -744,15 +748,28 @@ impl<H: Host> World for Live<H> {
         };
         let problems = answers::problems(&notice.params["diagnostics"], &path, &over);
         let entry = diagnostic_entry(key, &path);
-        if problems.is_empty() {
-            self.forget(&entry);
-            return;
-        }
-        let said =
-            json!({"root": key.root, "server": key.server, "path": path, "problems": problems});
-        let before = saman::lock(&self.problems).insert(entry.clone(), said.clone());
-        // the same report again says nothing: the windows ask, and some servers then send it once more
-        if before != Some(said) {
+        let changed = {
+            // held until the report is kept: a new text takes it away only after it is here
+            let mut held = saman::lock(&self.held);
+            let Some(held) = held.get_mut(key) else {
+                return;
+            };
+            if held.documents.1.get(&path).map(|d| d.version) != Some(document.version) {
+                return;
+            }
+            let sure = !version.is_null() || document.version == 1;
+            // the windows that wait for this text hear of its first report, also of one with nothing in it
+            let first = held.reported.insert(path.clone(), sure).is_none();
+            let mut kept = saman::lock(&self.problems);
+            if problems.is_empty() {
+                kept.remove(&entry).is_some() || first
+            } else {
+                let said = json!({"root": key.root, "server": key.server, "path": path, "problems": problems});
+                // the same report again says nothing: the windows ask, and some servers then send it once more
+                kept.insert(entry.clone(), said.clone()) != Some(said) || first
+            }
+        };
+        if changed {
             self.changed(DIAGNOSTICS, entry);
         }
     }
@@ -1003,6 +1020,7 @@ impl<H: Host> Service<H> {
             // a server that started again has no document
             if held.documents.0 != connection {
                 held.documents = (connection, BTreeMap::new());
+                held.reported.clear();
                 held.reload = None;
                 self.live.forget_server(key);
             }
@@ -1069,15 +1087,15 @@ impl<H: Host> Service<H> {
                 let mut held = saman::lock(&self.live.held);
                 let held = held.entry(key.clone()).or_default();
                 view::note(&mut held.documents.1, &open, step.path());
+                held.reported.remove(step.path());
             }
+            // what the server said of the text before is of another text
+            self.live.forget(&diagnostic_entry(key, step.path()));
             let (method, params) = match step {
-                view::Send::Close { path } => {
-                    self.live.forget(&diagnostic_entry(key, &path));
-                    (
-                        "textDocument/didClose",
-                        json!({"textDocument": {"uri": answers::uri_of(&path)}}),
-                    )
-                }
+                view::Send::Close { path } => (
+                    "textDocument/didClose",
+                    json!({"textDocument": {"uri": answers::uri_of(&path)}}),
+                ),
                 view::Send::Open {
                     path,
                     version,
@@ -1207,10 +1225,24 @@ impl<H: Host> Service<H> {
         }
         if matches!(ask.what, What::Diagnostics) {
             let entry = diagnostic_entry(key, &ask.path);
-            let pushed = saman::lock(&self.live.problems)
-                .get(&entry)
+            let sure = saman::lock(&self.live.held)
+                .get(key)
+                .and_then(|h| h.reported.get(&ask.path).copied());
+            // a person is shown a report that can be of the text before; an agent never is
+            let pushed = match sure {
+                Some(true) => true,
+                Some(false) => ask.caller == Caller::Person,
+                None => false,
+            };
+            let pushed = pushed
+                .then(|| saman::lock(&self.live.problems).get(&entry).cloned())
+                .flatten()
                 .and_then(|said| said["problems"].as_array().cloned())
                 .unwrap_or_default();
+            // nothing is known yet of this text: the window keeps the marks that it has
+            if silent && sure.is_none() {
+                answer["pending"] = json!(true);
+            }
             // for an agent, silence is no pass
             if join_pushed(&mut answer, &pushed) == 0 && silent && ask.caller == Caller::Agent {
                 return Err(villa::Error::unavailable(

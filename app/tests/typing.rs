@@ -583,6 +583,35 @@ run!(
     }
 );
 
+/// A server that sends its problems by itself has none of a new text for a moment: the marks stay meanwhile.
+#[test]
+fn the_problems_stay_while_the_server_has_none_of_the_new_text() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app, file) = started(b, &rt, dir.path(), ("main.rs", b"one", false));
+        stub.hold("lsp/diagnostics");
+        read_done(b, &rt, &mut app, &file);
+        let asked = rt.drive(crate::code::requested(&mut stub, "lsp/diagnostics"));
+        let problem = json!({"path": file, "line": 0, "column": 0, "end_line": 0, "end_column": 1,
+            "severity": "error", "message": "made", "source": null});
+        stub.push(&json!({"id": asked["id"], "result":
+            {"server": "s", "view": 1, "problems": [problem]}}));
+        until_app(b, &rt, &mut app, |app| {
+            app.problem_counts_for_test(1) == (1, 0)
+        });
+        common::type_keys(&mut app, b, 1, "x");
+        save(b, &rt, &mut app);
+        let asked = rt.drive(crate::code::requested(&mut stub, "lsp/diagnostics"));
+        stub.push(&json!({"id": asked["id"], "result":
+            {"server": "s", "view": 2, "problems": [], "pending": true}}));
+        until_app(b, &rt, &mut app, |app| app.problems_asked_for_test() == 0);
+        assert_eq!(app.problem_counts_for_test(1), (1, 0));
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 #[test]
 fn typing_makes_no_hub_call() {
     saman::entry(|b| {

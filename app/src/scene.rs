@@ -76,7 +76,7 @@ use std::sync::{Arc, mpsc};
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
 /// An `extensions` scene is the Extensions view with a made list, or one of its questions.
-pub static SCENES: [(&str, &str); 666] = [
+pub static SCENES: [(&str, &str); 669] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -334,6 +334,7 @@ pub static SCENES: [(&str, &str); 666] = [
     ("scm-narrow-refused-dark", "dark"),
     ("scm-narrow-dark", "dark"),
     ("rundebug-stop-dark", "dark"),
+    ("rundebug-stop-light", "light"),
     ("terminal-tile-dark", "dark"),
     ("extensions-list-dark", "dark"),
     ("extensions-available-dark", "dark"),
@@ -451,6 +452,7 @@ pub static SCENES: [(&str, &str); 666] = [
     ("history-undone-dark", "dark"),
     ("history-menu-dark", "dark"),
     ("agents-need-dark", "dark"),
+    ("agents-need-light", "light"),
     ("agents-quiet-dark", "dark"),
     ("agents-states-dark", "dark"),
     ("agents-ask-dark", "dark"),
@@ -551,6 +553,7 @@ pub static SCENES: [(&str, &str); 666] = [
     ("agents-tell-dark", "dark"),
     ("agents-told-dark", "dark"),
     ("review-all-dark", "dark"),
+    ("review-all-light", "light"),
     ("review-more-half-dark", "dark"),
     ("review-cardstays-half-dark", "dark"),
     ("review-special-dark", "dark"),
