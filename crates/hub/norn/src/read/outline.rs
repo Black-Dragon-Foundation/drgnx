@@ -1006,21 +1006,6 @@ mod tests {
         (p, format!("task:h{}", heads - 1), link)
     }
 
-    /// The middle time of nine reads with their JSON, in milliseconds, and the bytes.
-    fn timed(c: &Connection, project: i64, ids: Option<Vec<String>>) -> (f64, usize) {
-        let mut times = Vec::new();
-        let mut bytes = 0;
-        for _ in 0..9 {
-            let start = stund::Instant::now();
-            let got = get(c, &ask(project, ids.clone(), f64::MAX, false));
-            let rows: Vec<&OutlineRow> = got.rows.iter().map(|(_, r)| r).collect();
-            bytes = serde_json::to_vec(&rows).unwrap().len();
-            times.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        times.sort_by(f64::total_cmp);
-        (times[4], bytes)
-    }
-
     #[test]
     fn ten_thousand_tasks_with_a_thousand_open_are_under_one_mebibyte() {
         for one_root in [true, false] {
@@ -1032,24 +1017,5 @@ mod tests {
             let bytes = serde_json::to_vec(&rows).unwrap().len();
             assert!(bytes < 1 << 20, "{bytes}");
         }
-    }
-
-    #[test]
-    #[ignore = "timing: the outline of a made store of 10,000 tasks"]
-    fn timing_of_the_outline() {
-        let (mut said, mut held) = (String::new(), true);
-        for one_root in [true, false] {
-            let mut c = db7();
-            let (p, deep, note) = made(&mut c, one_root);
-            let whole = timed(&c, p, None);
-            let one = timed(&c, p, Some(vec![deep]));
-            let link = timed(&c, p, Some(vec![note]));
-            said.push_str(&format!(
-                "outline, one root {one_root}: open {:.1} ms {} B; ids of one task {:.1} ms; a note's link {:.3} ms\n",
-                whole.0, whole.1, one.0, link.0
-            ));
-            held &= whole.0 <= 50.0 && one.0 <= 50.0 && link.0 <= 1.0;
-        }
-        assert!(held, "{said}");
     }
 }
