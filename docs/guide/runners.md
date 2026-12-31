@@ -503,6 +503,9 @@ project's identity is its root commits: a copy whose first commit differs (other
 history, even under the same name. `drgnx jobs project remove ID` forgets one. Only you register or remove
 projects; an agent's connection is refused.
 
+A check on your own runner takes your changed files and the new files that git does not ignore, also those on your
+private list.
+
 **`fuse`** gives a job the device `/dev/fuse` and no other right, for tests that mount a file system of their own (with
 `sandbox`, which lets the job make the namespace for the mount). It is off until you turn it on for one project on one
 `mine` runner: `drgnx runner feature NAME fuse on --project P`. The risk: the job reaches the kernel's FUSE code.
