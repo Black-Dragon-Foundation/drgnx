@@ -109,6 +109,7 @@ pub const LANGS: &[&str] = &[
     "csv",
     "tsv",
     "wit",
+    "dart",
 ];
 
 /// Grammar language names a built-in pack owns (design B1: one owner per name; a fetched pack references these).
@@ -166,6 +167,7 @@ pub const GRAMMARS: &[&str] = &[
     "tsv",
     "wit",
     "terraform",
+    "dart",
 ];
 
 pub fn is_pack(name: &str) -> bool {

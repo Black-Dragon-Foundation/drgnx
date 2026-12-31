@@ -94,8 +94,8 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
 ## The highlight queries of the built-in packs (`packs/*/queries/highlights.scm`)
 
 - URL: the grammar repositories below, each file taken from its `queries/highlights.scm` at the commit that the pack's
-  grammar is pinned to (so a query meets the grammar it was written for). Kotlin, SQL, Swift and Zig had their files
-  before (nvim-treesitter's, with their own `LICENSE-queries`).
+  grammar is pinned to (so a query meets the grammar it was written for). Kotlin's file (of its parser repository,
+  MIT) says that it is based on the highlighting of nvim-treesitter (Apache-2.0); both are named.
 - Licence: MIT, but Apache-2.0 for tree-sitter-elixir, nvim-treesitter, tree-sitter-query, tree-sitter-ini,
   tree-sitter-just and tree-sitter-wit. Each pack keeps
   the licence text of its source as `queries/LICENSE-queries`.
@@ -108,8 +108,7 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
   - cpp: tree-sitter-c (as above) and tree-sitter/tree-sitter-cpp@f41b4f66a42100be405f96bdc4ebc4a61095d3e8
   - csharp: tree-sitter/tree-sitter-c-sharp@362a8a41b265056592a0c3771664a21d23a71392
   - css: tree-sitter/tree-sitter-css@6a442a3cf461b0ce275339e5afa178693484c927
-  - dart: UserNobody14/tree-sitter-dart@0038280b774b65c1b89ba7fec50624d8baed9fe1 (the pack pins no grammar; the
-    repository's head when the file was taken)
+  - dart: UserNobody14/tree-sitter-dart@0038280b774b65c1b89ba7fec50624d8baed9fe1 (also `queries/tags.scm`)
   - dockerfile: wharflab/tree-sitter-containerfile@1df9124b22a72dde8683aab6f762ff4857acfeab (MIT, with the notice of
     tree-sitter-dockerfile, which it builds on); property names have the colour of a type
   - markdown: tree-sitter-grammars/tree-sitter-markdown@a17750cc77a990ed1995a148dc1fc32acc6929eb (`highlights.scm` of
@@ -122,6 +121,11 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
   - java: tree-sitter/tree-sitter-java@94703d5a6bed02b98e438d7cad1136c01a60ba2c
   - javascript: tree-sitter/tree-sitter-javascript@108b2d4d17a04356a340aea809e4dd5b801eb40d
   - json: tree-sitter/tree-sitter-json@4d770d31f732d50d3ec373865822fbe659e47c75
+  - kotlin: fwcd/tree-sitter-kotlin@d6af96d2e23ef0a8ff5ab512864378cf08fba311, which says it is based on
+    nvim-treesitter/nvim-treesitter
+  - sql: DerekStride/tree-sitter-sql@2d088525f3f986108d969dab526a0d7129281e24
+  - swift: alex-pinkus/tree-sitter-swift@82bb3a533e0801fd2bbaa11dc49676e10bf41948
+  - zig: tree-sitter-grammars/tree-sitter-zig@6479aa13f32f701c383083d8b28360ebd682fb7d
   - lua: tree-sitter-grammars/tree-sitter-lua@db16e76558122e834ee214c8dc755b4a3edc82a9
   - luau: tree-sitter-grammars/tree-sitter-luau@8c7009de9cec5db2327ec70317104c3048027d2e
   - php: tree-sitter/tree-sitter-php@5b5627faaa290d89eb3d01b9bf47c3bb9e797dea
