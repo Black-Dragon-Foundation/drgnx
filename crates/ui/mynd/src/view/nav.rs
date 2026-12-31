@@ -312,7 +312,7 @@ impl Documents {
     }
 
     /// The char of the user's main cursor in view V.
-    fn main_head(&self, v: Obj<ViewModel>) -> Option<usize> {
+    pub(super) fn main_head(&self, v: Obj<ViewModel>) -> Option<usize> {
         let n = self.text.panes.get(&v.key())?.n;
         let st = self.text.store.state();
         let view = st.view(n).ok()?;
