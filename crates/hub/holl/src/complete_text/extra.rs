@@ -77,7 +77,8 @@ async fn definitions(f: &Front, root: &AbsPath, path: &Path, before: &str) -> Ve
     if names.is_empty() {
         return Vec::new();
     }
-    let params = Params::SearchSymbols(SymbolsParams {
+    let index = f.search.index();
+    let answer = index.ask(Params::SearchSymbols(SymbolsParams {
         root: root.clone(),
         name: None,
         names: Some(names),
@@ -88,8 +89,8 @@ async fn definitions(f: &Front, root: &AbsPath, path: &Path, before: &str) -> Ve
         k: Some(2),
         base: None,
         session: None,
-    });
-    let answer = f.search.index().ask(params).await.ok().and_then(Result::ok);
+    }));
+    let answer = answer.await.ok().and_then(Result::ok);
     let answer = answer.and_then(|v| serde_json::from_value::<SymbolsAnswer>(v).ok());
     let own = path.strip_prefix(root.as_str()).unwrap_or(path);
     let hits = answer.map(|a| a.symbols).unwrap_or_default();
