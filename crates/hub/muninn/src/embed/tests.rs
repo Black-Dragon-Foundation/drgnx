@@ -1051,7 +1051,8 @@ fn default_embed_role_is_llama() {
     );
     let llama = d.presets.iter().find(|p| p.id == "llama").unwrap();
     assert_eq!(llama.url, None, "the engine has no URL");
-    assert_eq!(llama.caps, ["embed"]);
+    // the one engine of this machine also completes text at a cursor (`complete/text`)
+    assert_eq!(llama.caps, ["embed", "fim"]);
 }
 
 /// MP-17: the entity chain is the local engine, the built-in model and servers on this machine; a server elsewhere
