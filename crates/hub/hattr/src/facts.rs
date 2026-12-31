@@ -224,6 +224,7 @@ pub const ROWS: &[Row] = &[
     row("retention.step-days", "Keep the steps of an agent for", "Storage", "days", false),
     row("retention.spend-days", "Keep each spend row for", "Storage", "days", false),
     row("retention.message-days", "Keep messages in the store for", "Storage", "days", false),
+    row("retention.answer-days", "Keep the command of an answered question for", "Storage", "days", false),
     row("servers.here", "Language servers may run here", "Editor", "", false),
     row("servers.idle-stop", "Stop an idle language server after", "Editor", "minutes", false),
     row("servers.restarts", "Restarts of a language server", "Editor", "", false),
