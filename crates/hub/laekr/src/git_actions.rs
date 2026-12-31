@@ -258,6 +258,7 @@ async fn commit_quiet(shell: &ShellEnv, root: &Path, p: &Commit) -> Result<Commi
     let notice = env.notice();
     if p.all {
         refuse_conflicts(root).await?;
+        refuse_staged(root).await?;
     }
     // what the user staged by hand comes back when the commit of all is refused
     let mut staged = None;
@@ -325,6 +326,23 @@ async fn refuse_conflicts(root: &Path) -> Result<(), Error> {
     Err(failed(format!(
         "nothing is committed: these files have a conflict: {names}. Repair each one, mark it as resolved, then commit"
     )))
+}
+
+/// A commit of every change is refused while something is staged: a client asks for it because its user saw nothing
+/// staged, and a list that is old or cut short must not turn a commit of a part into a commit of all. Git is asked here,
+/// at the commit.
+async fn refuse_staged(root: &Path) -> Result<(), Error> {
+    let args = ["diff", "--cached", "--name-only", "-z"]
+        .map(String::from)
+        .to_vec();
+    let out = git_quiet(root, As::Reader, args, None, Some(LOCAL)).await?;
+    if out.is_empty() {
+        return Ok(());
+    }
+    Err(failed(
+        "nothing is committed: some changes are staged now. Commit what is staged, or stage the rest first"
+            .to_owned(),
+    ))
 }
 
 /// `git/undo-commit`. A merge commit stays: one parent only would be left, and the merge would be lost.

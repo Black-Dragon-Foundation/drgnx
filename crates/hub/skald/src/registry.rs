@@ -184,11 +184,16 @@ impl Grammars {
         lock_file: &Path,
         grammars: &Path,
     ) -> villa::Result<Grammars> {
-        let (entries, refused) = match eitri::fs::read(b2, lock_file) {
+        let (mut entries, mut refused) = match eitri::fs::read(b2, lock_file) {
             Ok(b) => rows(&b, grammars)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
             Err(e) => return Err(villa::Error::io(format!("{}: {e}", lock_file.display()))),
         };
+        for parser in of_record(b2, lock_file, grammars) {
+            entries.retain(|e| e.name != parser.name);
+            refused.retain(|m| m.name != parser.name);
+            entries.push(parser);
+        }
         let mut set = Grammars::load(b2, entries);
         for m in refused {
             set.loaded.insert(m.name.clone(), Err(m));
@@ -284,6 +289,32 @@ fn rows(lock: &[u8], grammars: &Path) -> villa::Result<(Vec<Entry>, Vec<Missing>
             })
             .collect(),
     ))
+}
+
+/// The parsers that the record of extensions beside LOCK_FILE names, which an install from Extensions writes: they
+/// come before the rows of the older lock. Only a shipped pin, as for the lock. A record that does not read names none.
+fn of_record(b: &saman::Blocking, lock_file: &Path, grammars: &Path) -> Vec<Entry> {
+    let Some(config) = lock_file.parent() else {
+        return Vec::new();
+    };
+    let record = match crate::store::read(b, config) {
+        Ok(record) => record,
+        Err(e) => {
+            tracing::warn!("the parsers of the extensions: {e}");
+            return Vec::new();
+        }
+    };
+    record
+        .extensions
+        .into_iter()
+        .flat_map(|e| e.parsers)
+        .filter(|p| crate::builtin::ships(&p.name, &p.commit))
+        .map(|p| Entry {
+            lib: lib_path(grammars, &p.name, &p.commit),
+            name: p.name,
+            sha256: p.lib_sha256,
+        })
+        .collect()
 }
 
 /// The entries of the lock LOCK that this binary may open. A lock with no grammars names none.

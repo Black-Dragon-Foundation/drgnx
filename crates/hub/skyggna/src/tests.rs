@@ -215,6 +215,59 @@ fn stop_ends_a_session_whose_evaluate_never_answers() {
     })
 }
 
+/// Catches: a Pause that the adapter never answers, which holds the session's loop, so Stop waits behind it and the
+/// program stays.
+#[test]
+fn stop_ends_a_session_whose_pause_never_answers() {
+    saman::block_on_paused(async move {
+        let mut steps = launch_steps(json!({"supportsTerminateRequest": true}));
+        steps.push(json!({"expect": "pause", "silent": true}));
+        steps.extend(polite_end());
+        let mut r = run(start_of(Request::Launch, json!({})), steps, Exit::Itself);
+        r.running().await;
+        let t0 = crate::clock::now();
+        let asking = r.h.clone();
+        let pause = crate::clock::spawn("test:pause", async move {
+            asking.op(Op::Pause { thread: None }).await
+        });
+        // on paused time: the pause has been sent when this passes
+        crate::clock::sleep(Duration::from_millis(1)).await;
+        r.h.op(Op::Stop {
+            kill_debuggee: None,
+        })
+        .await
+        .unwrap();
+        let (_, log, _) = r.finish().await;
+        assert!(log.commands().contains(&"pause"));
+        assert!(pause.await.unwrap().is_err(), "the pause is told");
+        let took = crate::clock::now().duration_since(t0);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    })
+}
+
+/// Catches: an adapter that never answers its start, whose session the user cannot stop.
+#[test]
+fn stop_ends_a_session_whose_adapter_never_starts() {
+    saman::block_on_paused(async move {
+        let steps = vec![
+            json!({"expect": INIT, "silent": true}),
+            json!({"expect": "disconnect", "ok": {}}),
+            json!({"die": true}),
+        ];
+        let r = run(start_of(Request::Launch, json!({})), steps, Exit::Itself);
+        let t0 = crate::clock::now();
+        crate::clock::sleep(Duration::from_millis(1)).await;
+        r.h.op(Op::Stop {
+            kill_debuggee: None,
+        })
+        .await
+        .unwrap();
+        r.finish().await;
+        let took = crate::clock::now().duration_since(t0);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    })
+}
+
 /// Catches: a scope with a very large list that comes whole into the stop and each copy of it.
 #[test]
 fn a_scope_with_very_many_variables_gives_one_page() {

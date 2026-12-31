@@ -2173,6 +2173,12 @@ impl App {
                 })
                 .map(|doc| Answer::Text(Box::new(named(doc)))),
             };
+            let read = read.map(|mut got| {
+                if let Answer::Text(doc) = &mut got {
+                    doc.declare(skjal::Declared::of(b, &at));
+                }
+                got
+            });
             if !stop.is_cancelled() {
                 answer(read, false, made);
             }

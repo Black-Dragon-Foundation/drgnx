@@ -152,6 +152,7 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
         // no state that has a button
         Stands::Available | Stands::Failed if l.not_here => "",
         Stands::Available => "available",
+        Stands::Installed if l.no_parser && !l.not_here => "no-parser",
         Stands::Installed => "installed",
         Stands::Update => "update",
         Stands::AsksMore => "asks-more",

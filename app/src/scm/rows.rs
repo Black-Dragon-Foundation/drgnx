@@ -37,6 +37,8 @@ pub struct Data {
     pub changes: Vec<ChangeRow>,
     /// How many files changed, also the ones not loaded.
     pub total: u64,
+    /// How many of them have a staged side, as the hub counted over all of them.
+    pub staged: u64,
     /// There is a page of changes that is not loaded.
     pub more_changes: bool,
     pub log: Vec<LogRow>,

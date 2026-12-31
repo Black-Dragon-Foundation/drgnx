@@ -23,8 +23,10 @@ A format and a fix are one undo step. They work on a saved file, because the ser
 nothing when the text changed after the question. A fix that changes other files too is not done. `enter` on a fix that
 the server or drgnx refuses says why in the status bar.
 
-The server formats with the indent of the file: what its lines use (tabs, or so many spaces), else spaces to its tab
-width (`.editorconfig`, else the setting `editor.tab-size`). `tab` puts in the same.
+The server formats with the indent of the file: what its lines use (tabs, or so many spaces), else what
+`.editorconfig` says (`indent_style`, `indent_size`), else spaces to the tab width. The tab width is `tab_width` of
+`.editorconfig`, else its `indent_size`, else the setting `editor.tab-size`. `tab` and a new line use the same. A
+change of `.editorconfig` holds for a file from the next time that it is read.
 
 ## Format on save
 

@@ -335,6 +335,9 @@ fn buttons(ui: &mut Ui, h: Obj<Head>) {
                         ui.command_button("extensions.install").primary();
                         return;
                     }
+                    "no-parser" => {
+                        ui.command_button("extensions.install").primary();
+                    }
                     "update" if updates_run => {
                         ui.command_button("extensions.update").primary();
                     }

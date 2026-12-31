@@ -107,6 +107,10 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         }
         m if m.starts_with("notebook/") => turn("notebook", &["id", "path"]),
         "debug/run/stop" | "debug/bisect/cancel" => None,
+        // a stop passes a control of the same session that waits for an adapter
+        "debug/control" if matches!(params["op"].as_str(), Some("stop" | "disconnect")) => {
+            Some(Lane::Free)
+        }
         // these go to a running program, and pass a start that waits
         "debug/control"
         | "debug/select"
@@ -378,5 +382,12 @@ mod tests {
         }
         assert_eq!(lane("git/branches", &params), Some(Lane::Free));
         assert_eq!(lane("term/open", &params), Some(Lane::Free));
+        // a stop passes the control of its session that runs
+        for op in ["stop", "disconnect"] {
+            let call = json!({ "session": "s", "op": op });
+            assert_eq!(lane("debug/control", &call), Some(Lane::Free), "{op}");
+        }
+        let pause = json!({ "session": "s", "op": "pause" });
+        assert_eq!(lane("debug/control", &pause), Some(key("debug-control:s")));
     }
 }

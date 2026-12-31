@@ -30,7 +30,8 @@ pub enum Indent {
     Spaces(usize),
 }
 
-/// How a document is indented, with the width of its tab. A text that has no indent yet gets spaces to that width.
+/// How a document is indented, with the width of its tab. A text that has no indent yet gets what its project declares
+/// (`.editorconfig`), else spaces to that width.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Unit {
     pub indent: Indent,
@@ -40,7 +41,11 @@ pub(super) struct Unit {
 impl Unit {
     pub fn of(d: &Document) -> Unit {
         let tab = d.tab() as usize;
-        let indent = indent_of(d.buffer()).unwrap_or(Indent::Spaces(tab));
+        let declared = d.declared();
+        let indent = indent_of(d.buffer()).unwrap_or(match (declared.tabs, declared.size) {
+            (Some(true), _) => Indent::Tabs,
+            (_, size) => Indent::Spaces(size.map_or(tab, |n| n as usize)),
+        });
         Unit { indent, tab }
     }
 
@@ -72,7 +77,8 @@ impl Unit {
     }
 }
 
-/// The indent that Tab puts in D and the width of its tab: what its lines use, else spaces to the tab width.
+/// The indent that Tab puts in D and the width of its tab: what its lines use, else what its project declares, else
+/// spaces to the tab width.
 pub fn tab_unit(d: &Document) -> (Indent, usize) {
     let unit = Unit::of(d);
     (unit.indent, unit.tab)

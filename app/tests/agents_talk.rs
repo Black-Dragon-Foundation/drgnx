@@ -367,7 +367,7 @@ fn delete_a_text_finds_a_message_that_is_not_sent(b) {
     t.app.run_id(b, 1, "history.forget-text", Value::Null);
     let message = |app: &App| {
         let rows = app.forget_rows(1).filter(|(rests, _)| *rests);
-        rows.map(|(_, rows)| rows.iter().any(|r| r.contains("A message to an agent")))
+        rows.map(|(_, rows)| rows.iter().any(|r| r.contains("A message that is not sent")))
     };
     t.until("the row of the message", |app| message(app) == Some(true));
     crate::cursor::keys(&mut t.app, b, &["space", "ctrl+enter"]);

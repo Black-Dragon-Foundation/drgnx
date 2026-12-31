@@ -118,6 +118,86 @@ fn used(b: &saman::Blocking, rt: &saman::Executor, at: &mut Bench) {
     save(b, rt, app);
 }
 
+/// The editor shows Source Control, which has one changed file.
+fn source_control(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
+    command(app, b, "scm.focus");
+    common::draw(app, b, 1);
+    until_app(b, rt, app, |app| {
+        app.window_text(1).contains("Commit all 1")
+    });
+}
+
+/// "Delete a text" for the first line of the open file: the rows of its page.
+fn look_for_first_line(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) -> Vec<String> {
+    common::draw(app, b, 1);
+    let view = views(app)[0];
+    common::click(app, b, 1, start_of(view, 0));
+    keys(app, b, &["shift+end"]);
+    command(app, b, "history.forget-text");
+    rows(b, rt, app)
+}
+
+// Proves: "Delete a text" finds a commit message that has the text, takes it out of the field and of its journal, and it
+// does not come back after a restart.
+#[test]
+fn a_commit_message_is_deleted_and_does_not_come_back() {
+    saman::entry(|b| {
+        let rt = pool();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut at = bench(b, &rt, dir, &format!("{GOES}\nend"));
+        let changes = json!({ "branch": "main", "changes": [{ "path": "a.txt", "unstaged": "M" }], "total": 1 });
+        at.stub.answer("git/changes", changes.clone());
+        at.app.keep_unsaved(b).unwrap();
+        source_control(b, &rt, &mut at.app);
+        let boxes = at.app.window_boxes(1);
+        let field = boxes.iter().find(|x| x.kind == "input").expect("the field").rect;
+        let middle = (field.x.0 + field.w.0 / 2.0, field.y.0 + field.h.0 / 2.0);
+        common::click(&mut at.app, b, 1, middle);
+        common::type_keys(&mut at.app, b, 1, GOES);
+        common::turn(&mut at.app, b, 1);
+        assert_eq!(at.app.scm_message(1).as_deref(), Some(GOES));
+
+        let of_message = |all: &[String]| all.iter().any(|r| r.contains("A message that is not sent"));
+        let all = look_for_first_line(b, &rt, &mut at.app);
+        assert!(of_message(&all), "{all:#?}");
+        keys(&mut at.app, b, &["ctrl+enter"]);
+        let left = rows(b, &rt, &mut at.app);
+        assert!(!of_message(&left), "{left:#?}");
+        at.app.flush_io();
+        common::turn(&mut at.app, b, 1);
+        assert_eq!(at.app.scm_message(1).as_deref(), Some(""));
+
+        at.app.keep_unsaved(b).unwrap();
+        let Bench { stub, app, file } = at;
+        drop(app);
+        let files = Files {
+            pieces: Some(dir.join("pieces")),
+            backups: Some(dir.join("backup")),
+            ..Files::in_dir(dir)
+        };
+        let pool = rt.handle();
+        let hub = erindi::Hub::open_at(stub.socket(), erindi::Opts::default(), &pool);
+        let mut app = App::open(b, &files, hub, pool).unwrap();
+        app.add_window(1, (1024, 768), 120);
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, &file).unwrap();
+        app.open_named_file(1).unwrap();
+        common::draw(&mut app, b, 1);
+        read_done(b, &rt, &mut app, &file);
+        app.keep_unsaved(b).unwrap();
+        source_control(b, &rt, &mut app);
+        app.flush_io();
+        common::turn(&mut app, b, 1);
+        assert_eq!(app.scm_message(1).as_deref(), Some(""));
+        // the places are looked at again, from the disk
+        let all = look_for_first_line(b, &rt, &mut app);
+        assert!(!of_message(&all), "{all:#?}");
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 // Proves: each place of the table is cleaned, or the page names it and says why the text stays there. After the delete no
 // file of drgnx has the text, but the ones that are named.
 #[test]
