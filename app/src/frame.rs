@@ -315,6 +315,8 @@ pub struct App {
     /// The look through a large file that runs (`app::matches`).
     pub(crate) matches: crate::matches::Matches,
     pub(crate) completion: crate::complete::Completion,
+    /// The model of the AI text (`app::ai_model`).
+    pub(crate) ai_model: crate::ai_model::AiModel,
     /// The questions about the code, their list and the problems (`code`).
     pub(crate) code: crate::code::Code,
     /// The cards of Find in file (`app::find`).
@@ -669,6 +671,7 @@ impl App {
             later: Default::default(),
             matches: Default::default(),
             completion: Default::default(),
+            ai_model: Default::default(),
             code: Default::default(),
             finds: Default::default(),
             pieces,
@@ -1062,6 +1065,7 @@ impl App {
                 Msg::AiText(number) => {
                     shown |= self.ai_came(*number) != Changed::Nothing;
                 }
+                Msg::AiModel(got) => shown |= self.ai_model_told(got.as_ref().as_ref()),
                 Msg::ServerSignature(number) => {
                     shown |= self.signature_came(b, *number) != Changed::Nothing;
                 }

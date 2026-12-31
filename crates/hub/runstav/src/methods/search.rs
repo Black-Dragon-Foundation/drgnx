@@ -975,6 +975,38 @@ pub struct TextEngineAnswer {
     pub off: Option<String>,
 }
 
+/// `search/text-model`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextModelParams {
+    /// The percent of the download that the caller shows: the answer comes when the download is at another one, or has
+    /// ended. None: the answer comes at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u32>,
+}
+
+/// The model of the AI text, what a download of it fetches and how far it is.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextModelAnswer {
+    /// The id that `search/model-download` takes.
+    pub model: String,
+    /// As the user reads it.
+    pub name: String,
+    pub licence: String,
+    /// The host that the model comes from.
+    pub source: String,
+    /// What a download fetches now, and so the `consent.bytes` of it: the model and the engine that this machine lacks.
+    pub bytes: u64,
+    pub installed: bool,
+    /// The bytes that are here, while a download runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub have: Option<u64>,
+    /// Why the last download failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Which files a text search and the ranked file query look in (the setting `search.ignore-rules`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -2643,6 +2675,12 @@ fn of_the_search() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false, program: Free,
             doc: "the built-in model's state and device, the servers that can embed and which answer, and the model a query prefers",
+        ),
+        method!(
+            "search/text-model", SearchTextModel(TextModelParams) -> TextModelAnswer,
+            size: Small,
+            classes: [User], writes: false, program: Never,
+            doc: "the model of the AI text: its licence, source and size, and whether it is here or being downloaded",
         ),
         method!(
             "search/model-download", SearchModelDownload(DownloadParams) -> Started,

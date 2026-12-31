@@ -70,9 +70,14 @@ fn word_of(text: &str) -> &str {
 }
 
 impl App {
-    fn ai_on(&self) -> bool {
+    pub(crate) fn ai_on(&self) -> bool {
         let got = self.settings.skipan().get::<bool>("completion.ai");
         got.unwrap_or_default()
+    }
+
+    /// Why the last question gave no text, as the hub said it.
+    pub(crate) fn ai_off(&self) -> Option<&str> {
+        self.completion.off.as_deref()
     }
 
     fn ai_battery_stop(&self) -> bool {
@@ -184,6 +189,7 @@ impl App {
         let (Some(at), Some(path)) = (self.offer_place(os, view), self.file_of_view(view)) else {
             return;
         };
+        self.ai_model_know();
         self.completion.last += 1;
         let seq = self.completion.last;
         let params = json!({

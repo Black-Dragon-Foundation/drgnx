@@ -132,6 +132,8 @@ pub struct Hub {
     /// Each open project's watch state, for `status.watch` (a closed project's entry dies with its watcher).
     watches: Mutex<Vec<(PathBuf, Weak<Mutex<hrafn::WatchState>>)>>,
     download: Downloads,
+    /// Sent after each change of a download of the text model: `search/text-model` waits on it.
+    moved: Arc<tokio::sync::watch::Sender<()>>,
     /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`Err` inside: why it did not answer).
     probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
@@ -518,6 +520,7 @@ impl Hub {
             projects: Arc::new(slots::Slots::new(tree)),
             watches: Mutex::default(),
             download: Downloads::default(),
+            moved: Arc::default(),
             probes: Probes::default(),
             serve: Mutex::new(None),
             shots: clock::Shots::new(tree, "search:shots"),
@@ -2880,6 +2883,7 @@ pub(crate) async fn answer(
             arm!(hub.model_download(host, d).await.map(|s| json!(s)))
         }
         Params::SearchModelImport(i) => arm!(hub.model_import(host, i).await.map(|s| json!(s))),
+        Params::SearchTextModel(p) => arm!(hub.text_model(host, p).await.map(|s| json!(s))),
         Params::SearchTextEngine(t) => {
             arm!(hub.text_engine_port(host, t).await.map(|s| json!(s)))
         }

@@ -1674,6 +1674,7 @@ impl Front {
             | Params::SearchModelDownload(_)
             | Params::SearchModelImport(_)
             | Params::SearchTextEngine(_)
+            | Params::SearchTextModel(_)
             | Params::SearchSymbolAt(_)
             | Params::SearchSymbols(_)
             | Params::SearchOutline(_)
