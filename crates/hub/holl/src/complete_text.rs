@@ -125,11 +125,12 @@ fn server(f: &Front) -> Result<Server, &'static str> {
 
 /// The port of drgnx's own engine, or why there is none.
 async fn our_port(f: &Front, stop_on_battery: bool) -> Result<u16, String> {
-    let ask = Params::SearchTextEngine(TextEngineParams { stop_on_battery });
     let answer = f
         .search
         .index()
-        .ask(ask)
+        .ask(Params::SearchTextEngine(TextEngineParams {
+            stop_on_battery,
+        }))
         .await
         .map_err(|_| "the search does not serve the engine".to_owned())?
         .map_err(|e| e.message)?;
