@@ -199,6 +199,64 @@ fn read_source(
     })
 }
 
+/// The query files that the check of an extension folder compiles, against the first grammar of the pack.
+const CHECKED: [&str; 6] = [
+    HIGHLIGHTS,
+    "queries/folds.scm",
+    "queries/tags.scm",
+    "queries/chunks.scm",
+    "queries/edits.scm",
+    "queries/inline.scm",
+];
+
+/// The parser test of the extension folder DIR: each grammar that MANIFEST pins is built with OPTS (fetched, or read
+/// from its sources) in the sandbox, the pack's queries are compiled against it, and it parses the rows of
+/// [`job::STRESS_ROWS`]. Nothing is installed: the staging folder of OPTS is removed. The answer is the number of
+/// grammars.
+pub fn check_grammars(
+    b: &saman::Blocking,
+    dir: &Path,
+    manifest: &crate::Manifest,
+    opts: &Options,
+) -> villa::Result<usize> {
+    let failed = |e: String| villa::Error::invalid(e);
+    let units: Vec<Unit> = manifest
+        .grammars
+        .iter()
+        .filter_map(|g| {
+            Some(Unit {
+                name: g.name.clone(),
+                repo: g.repo.clone()?,
+                commit: g.commit.clone()?,
+                tree_sha256: g.tree_sha256.clone()?,
+                src: g.src.clone().unwrap_or_else(|| "src".into()),
+            })
+        })
+        .collect();
+    let Some(main) = units.first().map(|u| u.name.clone()) else {
+        return Ok(0);
+    };
+    let inline = format!("{main}-inline");
+    let mut queries = Vec::new();
+    let second = [(inline.as_str(), "queries/highlights-inline.scm")];
+    for (grammar, file) in CHECKED.iter().map(|f| (main.as_str(), *f)).chain(second) {
+        let at = dir.join(file);
+        if !eitri::fs::present(b, &at) {
+            continue;
+        }
+        queries.push(Query {
+            grammar: grammar.to_owned(),
+            file: file.to_owned(),
+            text: eitri::read_string(b, &at, MAX_QUERY).map_err(|e| failed(e.to_string()))?,
+        });
+    }
+    let mut opts = opts.clone();
+    opts.stress = true;
+    let built = job::run(b, &units, &queries, &opts).map_err(|e| failed(e.to_string()));
+    discard(b, &opts.staging);
+    built.map(|staged| staged.len())
+}
+
 /// Builds OFFER with OPTS (their staging folder is this call's) and puts the version under PACKS. The record is written
 /// last, so a failure changes nothing of what is installed. A tree that is installed already is left as it is.
 pub fn build(

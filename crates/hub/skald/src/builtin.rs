@@ -36,6 +36,7 @@ pub const FOLDERS: &[(&str, Folder)] = &[
     pack!("json": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("kotlin": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
     pack!("lua": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("luau": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("markdown": "extension.toml", "pack.toml", "queries/highlights-inline.scm", "queries/highlights.scm"),
     pack!("php": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("python": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
@@ -126,7 +127,7 @@ pub fn units(pack: &str) -> Option<Vec<ShippedUnit>> {
 }
 
 /// The languages that a file name says and that no pack claims: the id, the name the user reads, the extensions.
-const NO_PACK: &[(&str, &str, &[&str])] = &[("luau", "Luau", &["luau"])];
+const NO_PACK: &[(&str, &str, &[&str])] = &[];
 
 /// Which language the file PATH is: by its exact name, then its extension (a pack's), then the part of its name before
 /// the first dot as a pack's name of a file (`Dockerfile.dev`), then a language of no pack. The one answer to this

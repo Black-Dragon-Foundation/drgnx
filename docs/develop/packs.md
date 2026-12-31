@@ -120,13 +120,22 @@ the registry does not open it), so a new pin is offered again in the editor.
 ## Checking a pack
 
 ```
-drgnx packs check DIR [--builtin] [--other DIR]…
+drgnx packs check DIR [--builtin] [--other DIR]… [--sources DIR]
 ```
 
 Reads `pack.toml`, every file it names,
 `queries/highlights.scm` (required for a generic mode), and refuses a symlink leaving the folder. `--builtin` runs only
 the schema rules; `--other` adds the packs whose claims count. Exit 0 when it passes, 1 with a line per problem, 2 for
-bad arguments. Fetching, building and loading grammars, and compiling the queries against them, belong to the pack job.
+bad arguments.
+
+**The parser test.** When the schema rules pass, each grammar that the pack pins is built by the pack job (below), in
+the sandbox: fetched, or read from `--sources DIR` as `sync` reads it. The pack's query files are compiled against its
+first grammar (`highlights-inline.scm` against `NAME-inline`). Then each grammar parses the rows of
+`skald::job::STRESS_ROWS`: a broken text, its cuts, and 200 KB of each mark that is opened and never closed. Each row
+has a child of its own with the load check's deadline, so a grammar that crashes or loops fails the check with its row;
+a parse that only takes long is cancelled, as the editor cancels it. A grammar that cannot be fetched or built is a
+failure, never a skipped test. Nothing is installed. The same check holds for the built-in folders and for an
+extension of another person.
 
 ## The pack job's grammar half
 

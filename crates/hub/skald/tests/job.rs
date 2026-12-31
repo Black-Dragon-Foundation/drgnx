@@ -352,6 +352,43 @@ fn a_launcher_that_refuses_fails_the_job_and_loads_nothing() {
     .unwrap();
 }
 
+// Proves: the parser test runs its rows with a real grammar, a child each, and the grammar that passes them is staged.
+#[test]
+fn a_grammar_parses_every_row_of_the_parser_test() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let mut o = opts(d.path(), 14);
+        o.stress = true;
+        let staged = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap();
+        assert_eq!(staged.len(), 1);
+    })
+    .unwrap();
+}
+
+// Proves: a grammar that dies on one text fails the job with the name of that row, and nothing is staged.
+#[test]
+fn a_grammar_that_crashes_in_the_parser_test_is_named_with_its_row() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let mut o = opts(d.path(), 14);
+        o.stress = true;
+        o.check_launch = plain_launch_for_tests(checker(
+            b,
+            d.path(),
+            "case \"$*\" in *stress=cut*) prlimit --core=1 --pid $$ 2>/dev/null || ulimit -c 0; kill -SEGV $$;; esac; echo ok 14",
+        ));
+        let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
+        assert!(
+            matches!(&e, JobError::Load(m) if m.contains("row cut") && m.contains("crashed")),
+            "{e}"
+        );
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_checker_that_never_returns_is_killed_at_the_deadline() {
     saman::entry(|b| {

@@ -122,6 +122,7 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
   - javascript: tree-sitter/tree-sitter-javascript@108b2d4d17a04356a340aea809e4dd5b801eb40d
   - json: tree-sitter/tree-sitter-json@4d770d31f732d50d3ec373865822fbe659e47c75
   - lua: tree-sitter-grammars/tree-sitter-lua@db16e76558122e834ee214c8dc755b4a3edc82a9
+  - luau: tree-sitter-grammars/tree-sitter-luau@8c7009de9cec5db2327ec70317104c3048027d2e
   - php: tree-sitter/tree-sitter-php@5b5627faaa290d89eb3d01b9bf47c3bb9e797dea
   - python: tree-sitter/tree-sitter-python@bffb65a8cfe4e46290331dfef0dbf0ef3679de11
   - ruby: tree-sitter/tree-sitter-ruby@71bd32fb7607035768799732addba884a37a6210

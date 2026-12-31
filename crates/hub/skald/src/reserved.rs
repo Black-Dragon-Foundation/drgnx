@@ -33,6 +33,7 @@ pub const PACKS: &[&str] = &[
     "zig",
     "sql",
     "dockerfile",
+    "luau",
 ];
 
 /// The names Hrafn stores for a file's language (`hrafn::files::Lang::as_str`, plus `jsx`, N3, and the languages the
@@ -69,6 +70,7 @@ pub const LANGS: &[&str] = &[
     "zig",
     "sql",
     "dockerfile",
+    "luau",
 ];
 
 /// Grammar language names a built-in pack owns (design B1: one owner per name; a fetched pack references these).
@@ -105,6 +107,7 @@ pub const GRAMMARS: &[&str] = &[
     "zig",
     "sql",
     "containerfile",
+    "luau",
 ];
 
 pub fn is_pack(name: &str) -> bool {
