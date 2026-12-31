@@ -136,7 +136,7 @@ impl App {
                 // what Tab puts in: a text with no indent gets the editor's own, and one that takes no edit has none
                 indent: match (mynd::indent_of(d.buffer()), d.state()) {
                     (None, skjal::DocState::ReadOnly { .. }) => String::new(),
-                    (found, _) => match found.unwrap_or(mynd::Indent::Spaces(d.tab() as usize)) {
+                    _ => match mynd::tab_unit(d).0 {
                         mynd::Indent::Tabs => "Tabs".to_owned(),
                         mynd::Indent::Spaces(n) => format!("Spaces {n}"),
                     },

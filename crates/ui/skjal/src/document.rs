@@ -155,6 +155,8 @@ pub struct Document {
     pub language: LanguageId,
     /// The columns of a tab.
     tab: u32,
+    /// What the project's `.editorconfig` says of this file's indent ([`Document::declare`]).
+    declared: crate::Declared,
     /// The one state; only [`Document::transition`] moves it (a constructor gives the first one).
     state: DocState,
     buffer: Buffer,
@@ -783,9 +785,19 @@ impl Document {
         Ok(doc)
     }
 
-    /// The columns of a tab of this text ([`Docs::set_tab`]).
+    /// The columns of a tab of this text: what its project declares, else [`Docs::set_tab`]'s.
     pub fn tab(&self) -> u32 {
-        self.tab
+        self.declared.tab_width.unwrap_or(self.tab)
+    }
+
+    /// The file's project says D of its indent.
+    pub fn declare(&mut self, d: crate::Declared) {
+        self.declared = d;
+    }
+
+    /// What the file's project says of its indent.
+    pub fn declared(&self) -> crate::Declared {
+        self.declared
     }
 
     /// Where in its file the text begins.
@@ -836,6 +848,7 @@ impl Document {
             // whoever opens a file knows which language it is (the packs' manifests); it sets it
             language: LanguageId("text".to_string()),
             tab: TAB,
+            declared: crate::Declared::default(),
             state: DocState::loaded(read_only),
             base: base.map(|hash| (hash, buffer.rope().clone())),
             disk,
