@@ -146,7 +146,8 @@ impl App {
         self.unsaved.kept.clear();
         self.unsaved.waiting.clear();
         self.unsaved.starts = self.first_project();
-        let (Some(journals), Some(project)) = (self.unsaved.journals.clone(), &self.project) else {
+        let (journals, shown) = (self.unsaved.journals.clone(), self.open_projects.shown());
+        let (Some(journals), Some(project)) = (journals, shown) else {
             return;
         };
         let root = project.root().to_path_buf();
@@ -169,7 +170,7 @@ impl App {
     /// notice says so, and their tabs come. A journal that cannot be read has a notice of its own. Whether something shows.
     pub(crate) fn unsaved_found(&mut self, root: &Path, found: &Kept) -> bool {
         self.journals_left(found.saved.iter().cloned());
-        if self.project.as_ref().map(|p| p.root()) != Some(root) {
+        if self.open_projects.shown().map(|p| p.root()) != Some(root) {
             return false;
         }
         for u in &found.unread {

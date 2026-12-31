@@ -50,6 +50,7 @@ mod palette;
 mod pane;
 mod pasting;
 mod perf;
+mod pictures;
 mod pieces;
 mod pointer_edges;
 mod pointer_scale;

@@ -167,7 +167,7 @@ impl App {
             return Err(villa::Error::unavailable(NONE_KEPT));
         }
         let Some((tab, file, view)) = self.current_file(os) else {
-            return match self.project {
+            return match self.project_at(os) {
                 Some(_) => self.open_past_page(os, ""),
                 None => Err(villa::Error::invalid(NO_FILE)),
             };
@@ -186,7 +186,7 @@ impl App {
         if !self.has_history() {
             return Err(villa::Error::unavailable(NONE_KEPT));
         }
-        if self.project.is_none() {
+        if self.project_at(os).is_none() {
             return Err(villa::Error::invalid(NO_PROJECT));
         }
         let before = self.current_tab(os);
@@ -670,7 +670,7 @@ impl App {
         let here = self.past_at(os);
         let of_view = here.and_then(|tab| self.past.open.get(&tab)?.file.clone());
         let (tab, path) = if whole {
-            let root = self.project.as_ref().map(|p| p.root().to_path_buf());
+            let root = self.project_at(os).map(|p| p.root().to_path_buf());
             let root = root.ok_or_else(|| villa::Error::invalid(NO_PROJECT))?;
             if here.is_none() {
                 self.open_past_page(os, "")?;

@@ -409,7 +409,7 @@ fn card_of(
 impl App {
     /// The tasks of the project that is open now are read; those of the one before it go.
     pub(crate) fn open_work(&mut self) {
-        let root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
         if self.work.root == root {
             return;
         }
@@ -437,7 +437,7 @@ impl App {
         board: bool,
     ) -> villa::Result<()> {
         self.work.pictured = true;
-        self.work.root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        self.work.root = self.open_projects.shown().map(|p| p.root().to_path_buf());
         let mut feed = Feed::new("project:made".to_owned(), 0);
         for row in rows {
             let row = serde_json::from_value(row).map_err(|e| {

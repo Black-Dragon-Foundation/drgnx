@@ -313,7 +313,7 @@ impl App {
         self.team.told.clear();
         self.team.counted = None;
         self.team.revision += 1;
-        let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
+        let Some(root) = self.open_projects.shown().map(|p| p.root().to_path_buf()) else {
             return;
         };
         let Some(link) = self.link.clone() else {

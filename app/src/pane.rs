@@ -650,7 +650,7 @@ fn keeps(d: &skjal::Document) -> bool {
 /// branch for it. The folder is watched and not the file, so that a file a program writes beside and renames over is heard
 /// too. When the folder is not there, the nearest one above it is watched for the next part of the path, so that a folder
 /// that is made again is heard. A watch ends with its folder, so each read makes them again.
-fn watches(
+pub(crate) fn watches(
     b: &saman::Blocking,
     path: &Path,
     changed: &(impl Fn() + Clone + Send + Sync + 'static),
@@ -1233,7 +1233,7 @@ impl App {
     /// with no remembered places.
     #[doc(hidden)]
     pub fn open_named_file(&mut self, os: u64) -> villa::Result<Changed> {
-        match self.project.as_ref().and_then(|p| p.file()) {
+        match self.project_at(os).and_then(|p| p.file()) {
             Some(file) => {
                 let file = file.to_path_buf();
                 self.open_tab(os, &file, smidja::How::Pin)
@@ -2375,6 +2375,13 @@ impl App {
             buf.rope().is_pending() && !(from..from + buf.lines()).contains(&top)
         };
         self.docs.docs().text_doc(doc, outside).unwrap_or(false)
+    }
+
+    /// WATCHES, which nothing needs any more, are dropped off this thread.
+    pub(crate) fn drop_watches(&self, watches: Vec<eitri::watch::Watch>) {
+        if !watches.is_empty() {
+            (self.panes.closer)(Box::new(watches));
+        }
     }
 
     /// The file at PATH changed on disk: it is read again, after the read that runs when one does.

@@ -305,24 +305,42 @@ impl ShippedUnit {
     }
 }
 
-/// The pinned grammars of the built-in pack PACK (none for a pack that pins none), or `None` when no pack has the name.
+/// The pinned grammars of the language PACK (none for a pack that pins none), or `None` when no pack has the name.
 pub fn units(pack: &str) -> Option<Vec<ShippedUnit>> {
-    let m = get(pack)?;
-    Some(
-        m.grammars
-            .iter()
-            .filter_map(|g| {
-                Some(ShippedUnit(crate::job::Unit {
-                    name: g.name.clone(),
-                    repo: g.repo.clone()?,
-                    commit: g.commit.clone()?,
-                    tree_sha256: g.tree_sha256.clone()?,
-                    src: g.src.clone().unwrap_or_else(|| "src".into()),
-                    part_bytes_most: g.part_bytes_most,
-                }))
-            })
-            .collect(),
-    )
+    get(pack).map(units_of)
+}
+
+/// The pinned grammars of M. A library built from them is loaded only where a text of the release pins the same
+/// commit ([`ships`]).
+pub fn units_of(m: &Manifest) -> Vec<ShippedUnit> {
+    m.grammars
+        .iter()
+        .filter_map(|g| {
+            Some(ShippedUnit(crate::job::Unit {
+                name: g.name.clone(),
+                repo: g.repo.clone()?,
+                commit: g.commit.clone()?,
+                tree_sha256: g.tree_sha256.clone()?,
+                src: g.src.clone().unwrap_or_else(|| "src".into()),
+                part_bytes_most: g.part_bytes_most,
+            }))
+        })
+        .collect()
+}
+
+/// The manifests of the language folders in DIR (a source tree's `packs/`), by name: what a program that has no
+/// language of its own builds grammars from (`packs sync --builtin OUT --packs DIR`).
+pub fn manifests_in(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<Manifest>> {
+    let unread = |why: String| villa::Error::invalid(format!("{}: {why}", dir.display()));
+    let mut found = Vec::new();
+    for entry in eitri::fs::read_dir(b, dir).map_err(|e| unread(e.to_string()))? {
+        let path = entry.map_err(|e| unread(e.to_string()))?.path();
+        if eitri::fs::is_dir(b, &path) {
+            found.push(dir::manifest_of(b, &path).map_err(|e| unread(e.message))?);
+        }
+    }
+    found.sort_by(|a, b| a.pack.cmp(&b.pack));
+    Ok(found)
 }
 
 /// The languages that a file name says and that no pack claims: the id, the name the user reads, the extensions.

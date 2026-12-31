@@ -99,7 +99,7 @@ fn press(b: &saman::Blocking, app: &mut App, key: Named) {
 
 /// The project ROOT with its Explorer and its agents.
 fn project(app: &mut App, root: &Path, agents: &str) -> villa::Result<()> {
-    app.project = Some(Project::unread(root.to_path_buf()));
+    app.open_projects.show(Project::unread(root.to_path_buf()));
     app.open_explorer();
     let folders = [
         (

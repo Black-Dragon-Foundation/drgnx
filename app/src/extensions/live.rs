@@ -292,7 +292,7 @@ impl App {
     /// Read what is turned off in the open project.
     pub(super) fn read_off(&mut self) {
         let mut params = json!({ "key": OFF });
-        if let Some(project) = &self.project {
+        if let Some(project) = self.open_projects.shown() {
             params["project"] = json!(project.root().to_string_lossy());
         }
         ask!(self, Value, "settings/get", params, |got: Result<
@@ -314,7 +314,7 @@ impl App {
 
     /// Turn ID off in the open project, or on again.
     pub(super) fn turn_off_here(&mut self, id: &str) -> villa::Result<()> {
-        let project = self.project.as_ref();
+        let project = self.open_projects.shown();
         let project = project.ok_or_else(|| villa::Error::refused("No project is open."))?;
         let project = project.root().to_string_lossy().into_owned();
         let mut off = self.extensions.off.clone().unwrap_or_default();
@@ -354,7 +354,7 @@ impl App {
 
     /// Read what the open project lacks: once for each project.
     pub(crate) fn ask_missing(&mut self) {
-        let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
+        let Some(root) = self.open_projects.shown().map(|p| p.root().to_path_buf()) else {
             return;
         };
         if self.extensions.asked_of.as_ref() == Some(&root) {

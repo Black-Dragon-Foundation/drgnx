@@ -199,7 +199,7 @@ impl App {
                 POSITION => return Some(Target::Position),
                 EXPLORER | MORE => return Some(Target::Explorer),
                 NAME => {
-                    let project = self.project.as_ref()?;
+                    let project = self.project_at(os)?;
                     return Some(Target::Project(project.root().to_path_buf()));
                 }
                 _ => {}

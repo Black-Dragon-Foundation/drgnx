@@ -100,7 +100,7 @@ impl App {
         {
             return;
         }
-        let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
+        let Some(root) = self.open_projects.shown().map(|p| p.root().to_path_buf()) else {
             self.quick_held("No project is open.".to_owned());
             return;
         };
@@ -167,7 +167,7 @@ impl App {
             return;
         }
         self.quick.held = Some(note.clone());
-        let root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
         let files = self
             .explorer
             .as_ref()
@@ -228,7 +228,7 @@ impl App {
         }
         // the answer for what is typed now, in this card and this project: no other runs
         let query = self.palette_query();
-        let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
+        let Some(root) = self.open_projects.shown().map(|p| p.root().to_path_buf()) else {
             return filled;
         };
         let Some(result) = self.quick.current(&root, &query) else {

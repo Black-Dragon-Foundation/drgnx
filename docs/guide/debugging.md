@@ -36,7 +36,7 @@ The file opens at the stopped line.
 ### Values in the text
 
 The lines of the function, up to the stopped line, show in grey at their ends the values of the variables that they
-name. Each variable shows one time, at the nearest such line. The values are those of the frame that is selected in the
+name; a word in a comment or a string does not count. Each variable shows one time, at the nearest such line. The values are those of the frame that is selected in the
 Call Stack. They are no part of the file: a copy, a search and a save do not have them. The setting
 `debug.inline-values` turns them off.
 

@@ -135,7 +135,7 @@ fn host_of(address: &str) -> Option<String> {
 
 /// Where a link of a page goes.
 #[derive(Debug, PartialEq, Eq)]
-enum Goes {
+pub(super) enum Goes {
     /// An address for the browser or the mail program.
     Web(String),
     /// A heading of the same page.
@@ -146,7 +146,7 @@ enum Goes {
     No,
 }
 
-fn goes(target: &str) -> Goes {
+pub(super) fn goes(target: &str) -> Goes {
     let t = target.trim();
     if t.is_empty() || t.chars().any(char::is_control) {
         return Goes::No;
@@ -210,7 +210,7 @@ fn slug(heading: &str) -> String {
 }
 
 /// PATH with its `.` and `..` done, without a look at the disk.
-fn tidy(path: &Path) -> PathBuf {
+pub(super) fn tidy(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -376,10 +376,11 @@ impl App {
             return;
         }
         self.io.run("app:open-address", move |b| {
+            // by its name: the start finds it in the folders of `PATH`
             let program = if cfg!(target_os = "macos") {
-                "/usr/bin/open"
+                "open"
             } else {
-                "/usr/bin/xdg-open"
+                "xdg-open"
             };
             let env = draugr::env::build(
                 &[
