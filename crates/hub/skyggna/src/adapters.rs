@@ -139,8 +139,13 @@ impl Table {
 
     /// drgnx's own table: the adapters of the built-in extensions.
     pub fn builtin() -> Table {
+        Table::of(&skald::builtin::opened())
+    }
+
+    /// The adapters that the extensions of the snapshot LANGUAGES name.
+    pub fn of(languages: &skald::builtin::Languages) -> Table {
         let mut t = Table(Vec::new());
-        for m in skald::builtin::manifests() {
+        for m in languages.manifests() {
             t = t.with(m, true);
         }
         t

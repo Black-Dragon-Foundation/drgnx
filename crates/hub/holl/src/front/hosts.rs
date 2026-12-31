@@ -582,6 +582,10 @@ impl JobEnds for ServiceEnds {
 
 /// The language servers' port ([`tulkr::host::Host`]).
 impl tulkr::host::Host for Front {
+    fn languages(&self) -> Arc<skald::builtin::Languages> {
+        self.search.parsers().current().kinds().languages().clone()
+    }
+
     fn sandbox(&self) -> Boxed<'_, Result<Arc<tulkr::host::Sandboxing>, String>> {
         Box::pin(async move {
             if let Some(found) = self.language_servers.sandbox.get() {

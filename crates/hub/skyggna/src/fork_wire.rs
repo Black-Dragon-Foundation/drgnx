@@ -7,7 +7,7 @@ use super::fork_hub::{Ask, Forks, Made, TraceTree};
 use super::fork_seal::{DirTrees, Sealed, forks_root, slots_root};
 use super::launch::{self, Os};
 use super::record::RunInfo;
-use super::wire::{config_of, need_json, read_disk, table, tools_dir, vars};
+use super::wire::{config_of, languages, need_json, read_disk, table, tools_dir, vars};
 use crate::host::Host;
 use runstav::methods::Params;
 use runstav::methods::debug::{DebugAnswer, DebugStart};
@@ -115,7 +115,7 @@ async fn resolve(
             needs: Some(serde_json::json!("trust")),
         }));
     }
-    let table = table(&start.adapters)?;
+    let table = table(&languages(front), &start.adapters)?;
     let disk = read_disk(&start.root).await?;
     let (config, inputs) = config_of(&start, &table, disk.launch)?;
     let config = launch::for_platform(&config, Os::this());
