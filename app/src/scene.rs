@@ -74,7 +74,7 @@ use std::sync::{Arc, mpsc};
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
 /// An `extensions` scene is the Extensions view with a made list, or one of its questions.
-pub static SCENES: [(&str, &str); 646] = [
+pub static SCENES: [(&str, &str); 655] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -707,6 +707,15 @@ pub static SCENES: [(&str, &str); 646] = [
     ("settings-none-dark", "dark"),
     ("settings-nohub-dark", "dark"),
     ("settings-nohub-light", "light"),
+    ("settings-ai-offer-dark", "dark"),
+    ("settings-ai-offer-light", "light"),
+    ("settings-ai-offer-hc", "high-contrast"),
+    ("settings-ai-download-dark", "dark"),
+    ("settings-ai-download-light", "light"),
+    ("settings-ai-download-hc", "high-contrast"),
+    ("settings-ai-failed-dark", "dark"),
+    ("settings-ai-failed-light", "light"),
+    ("settings-ai-failed-hc", "high-contrast"),
     ("work-tree-dark", "dark"),
     ("work-tree-light", "light"),
     ("work-tree-narrow-dark", "dark"),
