@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use runstav::methods::search as w;
 
-use super::{Marks, caution, handle_tail, nothing, notice_line, source_mark};
+use super::{Marks, Types, caution, handle_tail, nothing, notice_line, source_mark};
 
 /// The most characters of a definition's doc line in a row.
 pub(super) const DOC_SHOWN: usize = 80;
@@ -63,16 +63,66 @@ pub(super) fn hit_row(e: &w::ExactHit) -> String {
     )
 }
 
+/// One name's head line and its using files.
+pub(super) fn usage_lines(
+    out: &mut String,
+    name: &str,
+    (defined, usages): (&[w::SymbolHit], &[w::Usage]),
+    fresh: &w::Fresh,
+    marks: Marks<'_>,
+    types: &Types,
+) {
+    let defined = if defined.is_empty() {
+        "no definition in the index".to_string()
+    } else {
+        let places: Vec<String> = defined
+            .iter()
+            .map(|d| format!("{}:{}-{}", d.path, d.line_start, d.line_end))
+            .collect();
+        format!("defined at {}", places.join(", "))
+    };
+    out.push_str(&format!("{name}: {defined}; {}\n", types.head()));
+    if usages.is_empty() {
+        out.push_str(&nothing(&fresh.view, "no usages"));
+    }
+    let mut last = "";
+    for u in usages {
+        if marks.is_none() && !u.text.is_empty() && u.text.len() == u.lines.len() {
+            usage_rows(out, &mut last, u, name, types);
+            continue;
+        }
+        let lines: Vec<String> = u.lines.iter().map(u32::to_string).collect();
+        out.push_str(&format!(
+            "{}:{}  in {}  ×{}  [lines {}]{}{}{}\n",
+            u.path,
+            u.line,
+            u.enclosing.as_deref().unwrap_or("(top level)"),
+            u.n,
+            lines.join(", "),
+            types.mark(&u.path, u.line),
+            source_mark(u.source),
+            handle_tail(marks, &u.path, None, u.line, u.line)
+        ));
+    }
+}
+
 /// The rows of the uses of NAME in one file under its path line: `LINE:text`, the definition around the first of them,
 /// and how many uses there are beyond the lines shown.
-pub(super) fn usage_rows<'a>(out: &mut String, last: &mut &'a str, u: &'a w::Usage, name: &str) {
+pub(super) fn usage_rows<'a>(
+    out: &mut String,
+    last: &mut &'a str,
+    u: &'a w::Usage,
+    name: &str,
+    types: &Types,
+) {
     heading(out, last, &u.path, None);
     let mut of = u.enclosing.as_deref();
     for (line, text) in u.lines.iter().zip(&u.text) {
         let col = text.find(name).unwrap_or(0) as u32;
         out.push_str(&format!(
-            "{line}:{}{}",
+            "{line}:{}{}{}",
             around(text, col),
+            types.mark(&u.path, *line),
             source_mark(u.source)
         ));
         if let Some(of) = of.take() {

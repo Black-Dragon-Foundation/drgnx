@@ -10,10 +10,10 @@ use std::sync::Arc;
 use hattr::host::Boxed;
 use hefill::ledger::Sent;
 use hrafn::chunk::ParserSet;
-use hrafn::resolve::{AmbiguousWhy, Site};
+use hrafn::resolve::{AmbiguousWhy, Site, defs_in};
 
 use super::Seat;
-use super::check::{Problem, Verdict, changed_lines};
+use super::check::{Changed, Problem, Verdict, changed_lines};
 use super::rename::{Answered, Rename, Renamed, answered, bad, def_line, def_names, words_at};
 use super::replace::{File, Hit, Place};
 use crate::host::{Host, Refusals, ServerAsk, ServerPlace, ServerSaid, ServerWhat};
@@ -59,6 +59,8 @@ struct Def {
     name: String,
     line: u32,
     col: u32,
+    /// The names that the file defines.
+    names: BTreeSet<String>,
 }
 
 /// What a call works over: the files of the def's language that the agent may read, with their texts as its session
@@ -97,22 +99,20 @@ async fn view<P: Prover + ?Sized>(
     }
     let same = |p: &str| alike.get(&ext(p)) == Some(&true);
     let allowed: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    if let Some(path) = server.and(deleted(&overlay, &same)) {
+        return Err(bad(format!(
+            "your overlay deletes {path}, and the language server still reads it from the disk: `tx commit` it or \
+             discard it first"
+        )));
+    }
     let mut over = BTreeMap::new();
     let mut laid: BTreeMap<&str, &str> = BTreeMap::new();
     for c in &overlay {
-        match &c.after {
-            None if server.is_some() && same(&c.path) => {
-                return Err(bad(format!(
-                    "your overlay deletes {}, and the language server still reads it from the disk: `tx commit` it \
-                     or discard it first",
-                    c.path
-                )));
-            }
-            Some(text) if allowed.contains(c.path.as_str()) => {
-                laid.insert(&c.path, text);
-                over.insert(seat.root.join(&c.path), text.clone());
-            }
-            _ => {}
+        if let Some(text) = &c.after
+            && allowed.contains(c.path.as_str())
+        {
+            laid.insert(&c.path, text);
+            over.insert(seat.root.join(&c.path), text.clone());
         }
     }
     let wanted: Vec<String> = files.iter().filter(|p| same(p)).cloned().collect();
@@ -141,6 +141,12 @@ async fn view<P: Prover + ?Sized>(
         texts,
         over: Arc::new(over),
     })
+}
+
+/// The first file of the server's language (SAME) that OVERLAY deletes.
+fn deleted<'a>(overlay: &'a [Changed], same: &impl Fn(&str) -> bool) -> Option<&'a str> {
+    let gone = overlay.iter().find(|c| c.after.is_none() && same(&c.path));
+    gone.map(|c| c.path.as_str())
 }
 
 /// The file REL of VIEW, for its lines.
@@ -172,9 +178,21 @@ async fn definition<P: Prover + ?Sized>(
         File::new(&def.path, &text, &checkout).definition(&def.lines, &seen)?;
         let (line, name, _) = def_line(b, &set, &text, &def, held.as_deref(), &checkout)?;
         let at = text.lines().nth(line.saturating_sub(1) as usize);
+        let names = if def.path.ends_with(".rs") {
+            def_names(&text)
+        } else {
+            let last = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
+            let all = defs_in(b, &set, &def.path, &text, 1, last)?;
+            all.into_iter().map(|d| d.name).collect()
+        };
         let found = name.and_then(|name| {
             let col = words_at(at?, &name).first().copied()?;
-            Some(Def { name, line, col })
+            Some(Def {
+                name,
+                line,
+                col,
+                names,
+            })
         });
         found.ok_or_else(|| {
             bad(format!(
@@ -411,9 +429,16 @@ pub(super) async fn problems<P: Prover + ?Sized>(
             continue;
         }
         let abs = seat.root.join(&c.path);
-        if f.here(&seat.root, &abs).await.is_err() {
-            continue;
-        }
+        let server = match f.here(&seat.root, &abs).await {
+            Ok(server) => server,
+            // silence is no pass: the line says which server, and what turns it on
+            Err(why) => {
+                if !why.is_empty() {
+                    verdict.no_types.push((c.path.clone(), why));
+                }
+                continue;
+            }
+        };
         let asked = f
             .said(ServerAsk {
                 root: seat.root.clone(),
@@ -437,9 +462,10 @@ pub(super) async fn problems<P: Prover + ?Sized>(
                     text: p.text,
                 }));
             }
-            Err(e) => verdict
-                .no_types
-                .push((c.path.clone(), e.message().to_owned())),
+            Err(e) => {
+                let why = format!("the language server {server}: {}", e.message());
+                verdict.no_types.push((c.path.clone(), why));
+            }
         }
     }
     Ok(())
@@ -467,11 +493,7 @@ pub(super) async fn rename<P: Prover + ?Sized>(
     if def.name == rename.to {
         return Err(bad("the definition has this name"));
     }
-    if view
-        .texts
-        .get(path)
-        .is_some_and(|t| def_names(t).contains(&rename.to))
-    {
+    if def.names.contains(&rename.to) {
         return Err(bad(format!("{path} has a definition of `{}`", rename.to)));
     }
     let said = match server {

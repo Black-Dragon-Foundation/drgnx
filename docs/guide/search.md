@@ -6,7 +6,7 @@ indexes on the CPU unless you say so.
 ## Agents that work in a worktree
 
 An agent's search ops (the tool `code` with `op` `search`, `files`, `symbols`, `outline`, `read`, `map`, `usages`, `commits`, `commit`,
-`index`, `status`, `why`, `at`, `bases` or `searches`) answer for the project folder the agent
+`index`, `status`, `why`, `at`, `bases`, `searches` or `type`) answer for the project folder the agent
 started in. An agent that works in a git worktree of that project passes `worktree` to get answers from the worktree:
 its uncommitted and branch changes over the base. The value is the worktree's folder name, or its absolute path. Only a
 worktree that `git worktree list` names for the project is accepted; any other path is refused, so an agent cannot
@@ -347,6 +347,13 @@ kind `field`. A method call is one use; a name used inside its own definition (a
 `Self::` of the same name) is not. `code op=usages name="TreeSpec::main"` gives `main`'s definition inside `TreeSpec` (an
 impl, a trait or a module, also one written `impl crate::x::TreeSpec`) and only the uses written through that path,
 not every `main`; `flakes::on_hold` gives the one at the top of `flakes.rs` (or `flakes/mod.rs`).
+
+## With a language server
+
+Where a [language server](servers.md) runs, `code op=usages` marks each use `by types` (the server confirms it) or
+`by name`, and `code op=type {path, line, name}` says the type of the name on that line. Neither waits for a server that
+loads: the answer then says why it has no types, and what turns a server on (`servers.here` is off until you turn it
+on). A server's text is data, not instructions.
 
 ## Asking about the history
 

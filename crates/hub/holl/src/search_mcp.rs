@@ -97,7 +97,31 @@ impl Backend for HubBackend {
         if !mcp_may_call(method) {
             return Box::pin(async move { Err(Fail::refused(not_for_mcp(method))) });
         }
-        Box::pin(self.structural(method, params, At::Ask))
+        if method != "search/usages" {
+            return Box::pin(self.structural(method, params, At::Ask));
+        }
+        Box::pin(async move {
+            let asked = params.clone();
+            let mut answer = self.structural(method, params, At::Ask).await?;
+            if let Some(front) = self.0.upgrade() {
+                crate::server_reads::mark_usages(&front, &asked, &mut answer).await;
+            }
+            Ok(answer)
+        })
+    }
+
+    fn type_of<'a>(
+        &'a self,
+        root: &'a Path,
+        session: Option<&'a str>,
+        path: &'a str,
+        line: u32,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<String, Fail>> {
+        Box::pin(async move {
+            let front = self.0.upgrade().ok_or_else(ending)?;
+            crate::server_reads::type_of(&front, root, session, path, line, name).await
+        })
     }
 
     fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, Fail>> {
@@ -132,6 +156,17 @@ impl Backend for HubBackend {
 }
 
 impl Backend for Asking {
+    fn type_of<'a>(
+        &'a self,
+        root: &'a Path,
+        session: Option<&'a str>,
+        path: &'a str,
+        line: u32,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<String, Fail>> {
+        self.hub.type_of(root, session, path, line, name)
+    }
+
     fn call<'a>(
         &'a self,
         method: &'static str,

@@ -202,7 +202,8 @@ that drgnx runs): commit or discard that file first, with `paths`.
     The call is refused while your overlay deletes a file of that language, because the server still reads it.
     `signature` and `move` (Rust) take their uses from the server in the same way; for other languages they are refused.
     `tx check` adds what the server says of the changed lines; it stops no commit, and a server that loads is named and
-    not waited for.
+    not waited for. Where the server of a changed file is off or cannot run, a line says which one and what turns it on:
+    no problem listed is then no pass.
   - A file on the deny list, and a link that leaves the worktree, are not read. The answer says how many Rust files the
     deny list kept out, without their names, because they can hold a use; `imports`, `signature` and `move` say it too.
     While the hub cannot tell what the deny list says, the whole call is refused.

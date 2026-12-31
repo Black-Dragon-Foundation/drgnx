@@ -388,6 +388,30 @@ fn no_format(why: &str) -> villa::Error {
     villa::Error::refused(format!("The format is not applied: {why}."))
 }
 
+/// Whether a question starts a server and does not wait for it: a list of completions comes while the user types, and
+/// an agent's reads and `tx check` wait for no server that loads.
+fn waits_not(what: &What, caller: Caller, kind: Kind) -> bool {
+    matches!(what, What::Completion(_))
+        || (caller == Caller::Agent && (kind == Kind::Reads || matches!(what, What::Diagnostics)))
+}
+
+/// Why the change of the file SHOWN is refused; none: it may be written. An agent does not learn the name of a file
+/// that the user keeps out.
+fn unwritable_why(
+    caller: Caller,
+    private: bool,
+    other: Option<String>,
+    shown: &Path,
+) -> Option<String> {
+    if caller == Caller::Agent && private {
+        return Some("it changes a file that is kept out".to_owned());
+    }
+    let why = private
+        .then(|| "the file is kept out".to_owned())
+        .or(other)?;
+    Some(format!("{}: {why}", shown.display()))
+}
+
 fn no_rename(why: &str) -> villa::Error {
     villa::Error::refused(format!("The rename is not done: {why}."))
 }
@@ -911,10 +935,7 @@ impl<H: Host> Service<H> {
         let key = self.key_of(&ask.root, &ask.path)?;
         let handle = self.owner(&key);
         let wait = Duration::from_secs(settings_of(&*self.live.host).wait);
-        // a list of completions comes while the user types: it starts a server and does not wait for it
-        // and `tx check` waits for none that loads
-        let listed = matches!(ask.what, What::Completion(_))
-            || (ask.caller == Caller::Agent && matches!(ask.what, What::Diagnostics));
+        let listed = waits_not(&ask.what, ask.caller, ask.kind);
         let start = if listed { Duration::ZERO } else { wait };
         let ready = tokio::select! {
             ready = handle.ready(start) => ready,
@@ -1243,14 +1264,9 @@ impl<H: Host> Service<H> {
         let private = self.live.host.refusals(paths.clone()).await?;
         let other = self.live.host.unwritable(root, paths.clone()).await?;
         for ((path, private), other) in paths.iter().zip(private).zip(other) {
-            // an agent does not learn the name of a file that the user keeps out
-            if caller == Caller::Agent && private.is_some() {
-                return Err(no_rename("it changes a file that is kept out"));
-            }
-            let why = private.map(|_| "the file is kept out".to_owned()).or(other);
-            if let Some(why) = why {
-                let shown = path.strip_prefix(root).unwrap_or(path).display();
-                return Err(no_rename(&format!("{shown}: {why}")));
+            let shown = path.strip_prefix(root).unwrap_or(path);
+            if let Some(why) = unwritable_why(caller, private.is_some(), other, shown) {
+                return Err(no_rename(&why));
             }
         }
         Ok(())
@@ -1487,6 +1503,27 @@ mod tests {
         assert_eq!(answer["actions"][0]["edits"], json!([]));
         assert!(answer["actions"][0]["refused"].is_string());
         assert!(refuse_denied(&mut json!({"edits": edits}), &denied).is_err());
+    }
+
+    // Proves: `tx check` and an agent's read wait for no server that loads; a change and a person do.
+    #[test]
+    fn a_check_and_a_read_of_an_agent_do_not_wait_for_a_server() {
+        let at = What::Definition(At { line: 0, column: 0 });
+        assert!(waits_not(&What::Diagnostics, Caller::Agent, Kind::Changes));
+        assert!(waits_not(&at, Caller::Agent, Kind::Reads));
+        assert!(!waits_not(&at, Caller::Agent, Kind::Changes));
+        assert!(!waits_not(&at, Caller::Person, Kind::Reads));
+    }
+
+    // Proves: an agent does not learn the name of a kept out file from a refused change; a person does.
+    #[test]
+    fn a_refused_change_names_no_kept_out_file_to_an_agent() {
+        let shown = Path::new("secret/key.py");
+        let agent = unwritable_why(Caller::Agent, true, None, shown).unwrap();
+        assert!(!agent.contains("secret"), "{agent}");
+        let person = unwritable_why(Caller::Person, true, None, shown).unwrap();
+        assert!(person.contains("secret/key.py"), "{person}");
+        assert_eq!(unwritable_why(Caller::Agent, false, None, shown), None);
     }
 
     #[test]
