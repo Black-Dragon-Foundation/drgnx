@@ -1506,6 +1506,8 @@ fn a_search_says_what_it_left_out_and_ranks_inside_a_path() {
                 // the one that matches no file is named, under what the others answered
                 let named = got.contains("no file of the index matches `nothing");
                 assert_eq!(named, path.contains("nothing"), "{path}: {got}");
+                // one that matches is never named, not as a name and not as a folder
+                assert!(!got.contains("`core") && !got.contains("`noise"), "{path}: {got}");
             }
             for tool in ["symbols", "find_usages"] {
                 let ask = json!({"name": "hold-wait", "path": "{core,nothing}/**"});
