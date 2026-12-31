@@ -422,6 +422,7 @@ step-detail-days = 90
 step-days = 180
 spend-days = 90
 message-days = 180
+answer-days = 30
 
 # the language servers (docs/guide/servers.md): none starts until `here` is true
 [servers]
