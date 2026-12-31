@@ -146,6 +146,8 @@ pub(crate) struct Scm {
     loading: bool,
     stale: bool,
     busy: bool,
+    /// Its project is not held any more: it stays only until its command has ended.
+    left: bool,
     /// The remote command that runs: its id and its words.
     remote: Option<(u64, String)>,
     head: Obj<Head>,
@@ -256,7 +258,8 @@ impl App {
         let held = &self.open_projects;
         // one whose commit still runs stays for the answer: the message goes only when git took it
         self.scm.retain(|r, s| {
-            s.busy || root.as_ref() == Some(r) || held.holding(r).is_some_and(|p| p.root() == r)
+            s.left = !(root.as_ref() == Some(r) || held.holding(r).is_some_and(|p| p.root() == r));
+            s.busy || !s.left
         });
         let Some(root) = root.filter(|r| !self.scm.contains_key(r)) else {
             self.install_scm();
@@ -284,6 +287,7 @@ impl App {
             loading: false,
             stale: false,
             busy: false,
+            left: false,
             remote: None,
             head,
             message,
@@ -328,8 +332,17 @@ impl App {
             } else if typed != held {
                 self.put_draft(b, doc, &typed);
             }
+            // its command has ended, and the draft has what the field had
+            if self.scm.get(&root).is_some_and(|s| s.left && !s.busy) {
+                self.scm.remove(&root);
+            }
         }
         came
+    }
+
+    /// How many projects have a Source Control, for a test.
+    pub fn scm_held(&self) -> usize {
+        self.scm.len()
     }
 
     /// The commit message in the field of window OS, for a test.
@@ -577,8 +590,10 @@ impl App {
                     }
                     Err(e) => {
                         s.error.clone_from(&e.1);
-                        // said once: in the view while it shows, else in a notice
-                        if self.views.left_view(*os) != Some(self.side_doc(*os, DOC)) {
+                        // said once: in the view while it shows this project, else in a notice
+                        if self.views.left_view(*os) != Some(self.side_doc(*os, DOC))
+                            || self.scm_root(*os).as_deref() != Some(root)
+                        {
                             let why = villa::Error::new(e.0, sentence(&e.1));
                             self.command_failed_in(*os, id, &why);
                         }
