@@ -62,7 +62,9 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
         json!({"path": "src/orbit/tables.rs", "staged": "A"}),
         json!({"path": "notes/next.md", "unstaged": "?"}),
     ];
-    if name.starts_with("scm-conflict") {
+    // a file in conflict: `scm-marks-*` also asks about the marks that are left in it
+    let marks = name.starts_with("scm-marks");
+    if name.starts_with("scm-conflict") || marks {
         changes.insert(
             0,
             json!({"path": "Cargo.toml", "unstaged": "M", "conflict": true}),
@@ -85,6 +87,16 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
             got: Box::new(Ok(got)),
         },
     );
+    if marks {
+        app.scm_told(
+            Path::new(ROOT),
+            &ScmMsg::Marks {
+                os: WINDOW,
+                ask: ("merge".to_owned(), "Cargo.toml".to_owned()),
+                marked: true,
+            },
+        );
+    }
     let commit = |sha: &str, subject: &str, time: i64, refs: &str| json!({"sha": sha, "parents": [], "author": "Ada", "time": time, "subject": subject, "refs": refs});
     let got = serde_json::from_value(json!({"commits": [
         commit("4f2a91c", "Keep a tab's place when it moves", 1_760_000_000, "HEAD -> feature/windows"),
