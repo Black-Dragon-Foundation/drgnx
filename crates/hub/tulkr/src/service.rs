@@ -752,6 +752,17 @@ impl<H: Host> World for Live<H> {
             let running = make();
             return Box::pin(async move { Ok(running) });
         }
+        // a test hub: what refuses a server holds, only the program is not started
+        #[cfg(feature = "test-hooks")]
+        if let Some(file) = stig::var(crate::stand_in::VAR) {
+            return Box::pin(async move {
+                if let Some(refusal) = self.refused(key).await {
+                    return Err(refusal);
+                }
+                let failed = |why| Refusal::Failed { why };
+                crate::stand_in::from_file(file).await.map_err(failed)
+            });
+        }
         Box::pin(self.started(key))
     }
 

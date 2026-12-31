@@ -734,6 +734,13 @@ impl Shelf {
             record.remove(id);
             store::write(b, &dirs.config, &record).map_err(internal)?;
             store::clear(b, &dirs.data, &record);
+            // the folder that the extension's agent program had as its home, with what it kept there
+            let home = dirs.data.join(las::AGENT_HOMES).join(id);
+            if let Err(e) = eitri::fs::remove_dir_all(b, &home)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("extensions: the agent folder of {id} was not deleted: {e}");
+            }
         }
         (self.told)(BTreeSet::from([id.to_owned()]));
         self.shelf(b)

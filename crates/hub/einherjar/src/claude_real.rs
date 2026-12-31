@@ -154,6 +154,7 @@ impl World {
             doc: None,
             provider: None,
             job_safe: false,
+            extension: None,
             acp_v2: None,
             login: None,
         };

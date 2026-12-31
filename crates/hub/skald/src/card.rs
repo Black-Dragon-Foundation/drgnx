@@ -197,6 +197,29 @@ pub fn reach(manifest: &Manifest) -> Vec<Reach> {
             add(&mut out, "parser", &grammar.name, repo.clone());
         }
     }
+    if let Some(why) = &manifest.agent_refused {
+        add(&mut out, "agent-refused", &manifest.pack, why.clone());
+    }
+    // what the agent program is, takes and reaches; a new line of them asks again at an update
+    if let Some(agent) = &manifest.agent {
+        let words = std::iter::once(&agent.program).chain(&agent.args);
+        let words: Vec<String> = words.cloned().collect();
+        add(&mut out, "agent", &manifest.pack, command(&words));
+        for (name, value) in &agent.env {
+            add(
+                &mut out,
+                "environment",
+                &manifest.pack,
+                format!("{name}={value}"),
+            );
+        }
+        if let Some(install) = &agent.install {
+            add(&mut out, "install", &manifest.pack, install.clone());
+        }
+        for host in &agent.hosts {
+            add(&mut out, "host", &manifest.pack, host.clone());
+        }
+    }
     for end in &manifest.files.extensions {
         add(&mut out, "files", &manifest.pack, format!(".{end}"));
     }
@@ -216,7 +239,14 @@ pub fn added(old: &Manifest, new: &Manifest) -> Vec<Reach> {
 }
 
 /// The kinds of parts that this drgnx names, in the order of [`parts`].
-pub const KINDS: [&str; 5] = ["colours", "definitions", "server", "formatter", "debugger"];
+pub const KINDS: [&str; 6] = [
+    "colours",
+    "definitions",
+    "server",
+    "formatter",
+    "debugger",
+    "agent",
+];
 
 /// What MANIFEST gives: the kinds of its parts, each one time, in the order of [`KINDS`].
 pub fn kinds(manifest: &Manifest) -> Vec<String> {
@@ -261,6 +291,9 @@ pub fn parts(manifest: &Manifest) -> Vec<Part> {
     }
     for adapter in &manifest.adapters {
         add("debugger", &adapter.name);
+    }
+    if let Some(agent) = &manifest.agent {
+        add("agent", &agent.program);
     }
     out
 }

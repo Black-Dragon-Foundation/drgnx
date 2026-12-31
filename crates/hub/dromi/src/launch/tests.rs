@@ -64,6 +64,7 @@ impl Fx {
             gateway_url_env: Vec::new(),
             secrets_bus: false,
             starts_apart: false,
+            own_home: None,
         }
     }
 
