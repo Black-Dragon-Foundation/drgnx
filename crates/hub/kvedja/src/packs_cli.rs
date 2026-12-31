@@ -40,6 +40,7 @@
 //! `--other`). Needs no hub. Exit 0 when the pack passes, 1 when it does not (a line per problem on stderr), 2 for
 //! arguments that do not parse.
 
+use crate::update::from_cwd;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -312,7 +313,23 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
             builtin,
             others,
             sources,
-        } => (dir, builtin, others, sources),
+        } => {
+            let cwd = match std::env::current_dir() {
+                Ok(cwd) => cwd,
+                Err(e) => {
+                    annall::err_line(&format!("packs check: the folder the command runs in: {e}"));
+                    return 1;
+                }
+            };
+            // the readers of a folder's files take absolute paths only
+            let absolute = |p: PathBuf| from_cwd(&cwd, &p);
+            (
+                absolute(dir),
+                builtin,
+                others.into_iter().map(absolute).collect::<Vec<_>>(),
+                sources.map(absolute),
+            )
+        }
         PacksCommand::SyncBuiltin {
             out,
             packs,
@@ -1243,6 +1260,20 @@ mod tests {
             )
             .unwrap();
             assert_eq!(run(b, cmd(&d)), 0);
+            // a folder that is named from the current one, with a query file to read
+            eitri::fs::create_dir_all(b, d.join("queries")).unwrap();
+            eitri::fs::write(b, d.join("queries/highlights.scm"), "; none\n").unwrap();
+            let here = std::env::current_dir().unwrap();
+            let mut relative: std::path::PathBuf =
+                here.components().skip(1).map(|_| "..").collect();
+            relative.push(d.strip_prefix("/").unwrap());
+            assert_eq!(run(b, cmd(&relative)), 0);
+            // and the folder the command runs in, as each README says: `packs check .`
+            assert_eq!(run(b, cmd(&from_cwd(&d, std::path::Path::new(".")))), 0);
+            assert_eq!(
+                from_cwd(&d, std::path::Path::new(".")).join("pack.toml"),
+                d.join("pack.toml")
+            );
             eitri::fs::remove_dir_all(b, &d).unwrap();
         })
         .unwrap();
