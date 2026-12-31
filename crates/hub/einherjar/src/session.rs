@@ -147,8 +147,8 @@ struct Pending {
     pass: Option<verk::pair::PairWrite>,
     /// What the card says besides the request.
     note: Option<&'static str>,
-    /// The values of the input that the card does not show ([`hub_call::unshown`]).
-    unshown: Vec<String>,
+    /// What the card does not show of the input ([`hub_call::unshown`]).
+    unshown: NotShown,
 }
 
 impl Pending {
@@ -228,8 +228,16 @@ pub(crate) struct RequestFacts {
     /// The change that it asks for, line by line.
     pub change: Vec<String>,
     pub note: Option<String>,
-    /// The values of the input that the card does not show, secrets masked.
-    pub unshown: Vec<String>,
+    pub unshown: NotShown,
+}
+
+/// What a card does not show of the input of a request, secrets masked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct NotShown {
+    /// The values that a click on the card shows, each as `name: value`.
+    pub values: Vec<String>,
+    /// The request asks to run outside its sandbox: what the card says of that at once, besides its own words.
+    pub outside_sandbox: Option<Vec<String>>,
 }
 
 /// The files a tool call's `locations` name.

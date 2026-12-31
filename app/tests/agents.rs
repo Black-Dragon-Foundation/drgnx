@@ -528,27 +528,32 @@ fn a_card_opens_the_values_that_it_does_not_show(b) {
     let ask = |id: u64| {
         json!({"id": id, "title": format!("cargo test -p {id}"), "kind": "execute",
             "unshown": ["description: Run the tests", "timeout: 600000"],
+            "outside_sandbox": [r#"permissions: {"network":true}"#],
             "options": [{"id": "yes", "name": "Yes", "kind": "allow_once"}]})
     };
     let row = |id| agent("a", "Claude", &json!({"needs_you": true, "requests": [ask(id)]}));
     let mut t = Bench::start(b, WIDE, &[row(1)]);
-    let line = "2 more values that this card does not show";
+    let line = "2 more values";
     t.says(line);
-    assert!(!says(&t.app, 1, "description: Run the tests"));
+    // what takes a protection away is there at once
+    assert!(says(&t.app, 1, "It asks to run outside its sandbox"));
+    assert!(says(&t.app, 1, r#"{"network":true}"#));
+    assert!(!says(&t.app, 1, "Run the tests"));
     t.click(1, line);
     t.turn();
-    assert!(says(&t.app, 1, "description: Run the tests"));
-    assert!(says(&t.app, 1, "timeout: 600000"));
+    assert!(says(&t.app, 1, "Run the tests"));
+    assert!(says(&t.app, 1, "600000"));
+    assert!(says(&t.app, 1, line));
     t.click(1, line);
     t.turn();
-    assert!(!says(&t.app, 1, "description: Run the tests"));
+    assert!(!says(&t.app, 1, "Run the tests"));
     t.click(1, line);
     t.turn();
     t.answers(&[row(2)], &[]);
     t.event(&["a"]);
     t.says("cargo test -p 2");
     t.says(line);
-    assert!(!says(&t.app, 1, "description: Run the tests"));
+    assert!(!says(&t.app, 1, "Run the tests"));
     assert_eq!(t.sent("agents/permission"), 0);
     t
 }

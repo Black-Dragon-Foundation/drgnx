@@ -91,6 +91,7 @@ pub(super) fn asks(name: &str, minutes: u32, commands: &[&str]) -> villa::Result
 fn asks_values(name: &str) -> villa::Result<AgentRow> {
     let own = json!({
         "id": 1, "title": MIGRATE, "kind": "execute", "options": options(),
+        "outside_sandbox": [],
         "unshown": [
             "description: Move the store to version 14",
             "run_in_background: true",

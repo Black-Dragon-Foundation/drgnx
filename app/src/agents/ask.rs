@@ -17,6 +17,14 @@ const ABOVE: Pad = Pad {
     bottom: 0.0,
 };
 
+/// What stands below a line with an icon starts where the words of that line start.
+const UNDER_ICON: Pad = Pad {
+    left: size::CHEVRON + size::TREE_GAP,
+    top: 0.0,
+    right: 0.0,
+    bottom: 0.0,
+};
+
 /// The card of the question that is asked now. It is drawn again when a word of it changes, and never for another
 /// reason: the keys stay in it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -29,6 +37,10 @@ pub(crate) struct Card {
     pub reason: String,
     /// The line about the values that the card does not show; empty when it shows all.
     pub more: String,
+    /// Those values show below that line.
+    pub open: bool,
+    /// The request asks to run outside its sandbox: what it says of that (none: it does not ask).
+    pub outside_sandbox: Option<Vec<(String, String)>>,
     /// The question after it.
     pub then: String,
     /// What Ctrl Enter and Esc do, with their keys; empty when the agent has no such option.
@@ -88,9 +100,37 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                 move |r| p.ask_keys(r),
                 list::code_line,
             );
-            if !c.more.is_empty() {
+            if let Some(said) = &c.outside_sandbox {
                 ui.row(|ui| {
-                    ui.icon(|_| mynd::Icon("chevron-right"))
+                    ui.icon(|_| mynd::Icon("shield"))
+                        .width(Lp(size::CHEVRON))
+                        .height(Lp(size::KEY))
+                        .colour(T::Attention);
+                    ui.label("It asks to run outside its sandbox")
+                        .style(Style::LabelStrong)
+                        .width(Size::Fill(1.0))
+                        .wrap();
+                })
+                .gap(Lp(size::TREE_GAP));
+                if !said.is_empty() {
+                    ui.column(|ui| {
+                        for (name, text) in said {
+                            list::value_row(ui, name, text);
+                        }
+                    })
+                    .pad(UNDER_ICON)
+                    .width(Size::Fill(1.0));
+                }
+            }
+            if !c.more.is_empty() {
+                let state = if c.open { "open" } else { "closed" };
+                let icon = if c.open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                };
+                ui.row(|ui| {
+                    ui.icon(move |_| mynd::Icon(icon))
                         .width(Lp(size::CHEVRON))
                         .height(Lp(size::KEY))
                         .colour(T::Muted);
@@ -102,7 +142,23 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                 })
                 .gap(Lp(size::TREE_GAP))
                 .width(Size::Fill(1.0))
+                .label(&format!("{}, {state}", c.more))
                 .press("agent.ask-values", None);
+                if c.open {
+                    let values = list::card_values(os);
+                    ui.column(|ui| {
+                        ui.code_reader(
+                            core.values,
+                            size::CODE_MOST / 2.0,
+                            ("The other values of the request", &values),
+                            ("agent.values-more", ""),
+                            |_| false,
+                            list::value_line,
+                        );
+                    })
+                    .pad(UNDER_ICON)
+                    .width(Size::Fill(1.0));
+                }
             }
             if !c.reason.is_empty() {
                 ui.row(|ui| {

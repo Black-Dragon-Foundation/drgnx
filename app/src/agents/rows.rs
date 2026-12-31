@@ -675,15 +675,23 @@ pub(crate) fn ask_lines(ask: &RowRequest) -> Vec<(String, bool)> {
 pub(crate) fn more_values(ask: &RowRequest) -> String {
     match ask.unshown.len() {
         0 => String::new(),
-        1 => "1 more value that this card does not show".to_owned(),
-        n => format!("{n} more values that this card does not show"),
+        1 => "1 more value".to_owned(),
+        n => format!("{n} more values"),
     }
 }
 
-/// The lines of those values, for a card that the user opened them in.
-pub(crate) fn value_lines(ask: &RowRequest) -> Vec<(String, bool)> {
-    let lines = ask.unshown.iter().flat_map(|v| v.lines());
-    lines.map(|l| (super::words::shown(l), false)).collect()
+/// The lines of VALUES, each `name: value`: its name, on its first line alone, and the text of the line.
+pub(crate) fn value_lines(values: &[String]) -> Vec<(String, String)> {
+    let shown = super::words::shown;
+    let mut out = Vec::new();
+    for value in values {
+        let (name, text) = value.split_once(": ").unwrap_or(("", value));
+        let mut name = shown(name);
+        for line in text.split('\n') {
+            out.push((std::mem::take(&mut name), shown(line)));
+        }
+    }
+    out
 }
 
 /// An answer that the user can give: the option's id, the words of its button, and its command.

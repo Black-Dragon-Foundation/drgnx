@@ -164,6 +164,12 @@ impl App {
                 }
             }
             "agent.ask-values" => self.toggle_ask_values(os)?,
+            "agent.values-more" => {
+                let docs = self.docs.documents();
+                if docs.read_on(&mut self.engine, os, &list::card_values(os)) {
+                    docs.want_list(os, &list::card_values(os));
+                }
+            }
             "agent.dialog-no" => {
                 self.close_question(os);
             }
@@ -531,7 +537,7 @@ impl App {
         let row = self.agent_of(os, None)?;
         let key = self.team.asked(&row).next().map(|a| super::key_of(&row, a));
         if let Some(v) = self.team.views.get_mut(&os) {
-            v.values = if v.values == key { None } else { key };
+            v.opened = if v.opened == key { None } else { key };
             v.dirty = true;
         }
         Ok(())
@@ -1326,6 +1332,12 @@ agent_command!(
     "agent.ask-values",
     "Show the values that the card leaves out",
     "Add to the card of the question the values of the request that it does not show, or hide them again.",
+    KeyOnly
+);
+agent_command!(
+    "agent.values-more",
+    "Show more of the other values",
+    "Go on in the values that the card of the question left out, when they are longer than their room.",
     KeyOnly
 );
 agent_command!(

@@ -395,10 +395,9 @@ impl Session {
     }
 
     /// A request the user answers: it waits in the snapshot, under CARD's id when the matrix asked through one.  When
-    /// TURN, the turn it came in, was cancelled or is over by now, nobody would answer it: it is answered cancelled.
     /// [`unshown`] of the tool call CALL of a request. A request can name a call with no input of its own (Codex, for
     /// a tool of a server): then the input is the one of the call as it was reported.
-    fn values_not_shown(&self, call: &Value) -> Vec<String> {
+    fn values_not_shown(&self, call: &Value) -> NotShown {
         let raw = call.get("rawInput").cloned().or_else(|| {
             let id = call.get("toolCallId").and_then(Value::as_str)?;
             let st = lock(&self.state);
@@ -414,6 +413,7 @@ impl Session {
         unshown(raw.as_ref(), title, &paths, &change)
     }
 
+    /// TURN, the turn it came in, was cancelled or is over by now, nobody would answer it: it is answered cancelled.
     pub(super) fn hold_permission(
         self: &Arc<Self>,
         req: &Value,

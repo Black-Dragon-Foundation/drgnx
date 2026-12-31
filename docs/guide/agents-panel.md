@@ -103,9 +103,13 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
 "All lines shown".
 
 An agent can send values with its request that the card does not show, for example the description of a command or
-the folder that it runs in. Then the card has a line such as "2 more values that this card does not show". Click it
-to add them below the command, and click it again to hide them. drgnx masks a value that looks like a secret, and
-shows no value of a request that names a private file. One yes answers the whole request, also these values.
+the folder that it runs in. Then the card has a line such as "2 more values". Click it to show them below that line,
+each with its name, and click it again to hide them. drgnx masks a value that looks like a secret, and shows no value
+of a request that names a private file. One yes answers the whole request, also these values.
+
+A request that takes a protection of the agent's program away says so at once: "It asks to run outside its sandbox".
+So does a command of Claude with `dangerouslyDisableSandbox`, and a request of Codex for more rights, which the card
+shows below that line.
 
 - **Allow once** allows it this time. `Ctrl Enter` does the same.
 - **Allow in this chat** also allows the same again in this chat, without a question:

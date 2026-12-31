@@ -252,6 +252,9 @@ pub struct RowRequest {
     /// The values of the request that title, detail and change do not show, each as `name: value`, secrets masked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unshown: Vec<String>,
+    /// The request asks to run outside its sandbox (none: it does not). The card says so at once, with these values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_sandbox: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

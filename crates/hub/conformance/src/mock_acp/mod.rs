@@ -27,6 +27,7 @@
 //! | `ask:tool JSON` | `session/request_permission` for the tool call JSON (`kind`, `title`, `rawInput`, `locations`, `_meta` …; its id is added); says `permission: OPTION` |
 //! | `ask:burst N JSON` | N `session/request_permission` requests for the tool call JSON, all sent before the first answer is read (Claude's parallel tool calls; a JSON array: the calls in turn); says `burst: A/N allowed` |
 //! | `ask:announced JSON` | as `ask:tool`, after a pending `tool_call` of that shape (the request keeps its `kind`: Claude) |
+//! | `ask:id JSON` | as `ask:tool`, after a pending `tool_call` of that shape, and the request has the call's id only (Codex, for a tool of a server) |
 //! | `ask:folded JSON` | as `ask:tool`, after a pending `tool_call` of that shape, and the request itself has no `kind` (Kimi Code, DeepSeek Harness) |
 //! | `call:TOOL op=OP args=JSON`, `call:TOOL args=JSON`, `call:TOOL` | calls the hub's MCP tool TOOL in the text an agent sees (`runstav::call`'s grammar, the surface's own): a tool of ops gets `{op, args}`, a tool without an op gets JSON as its arguments. It goes through the first stdio server of `mcpServers`, after `tools op=load` for a rare tool; says `call: TEXT`, and shows as a tool step of `mcp__drgnx__TOOL` with `rawInput` as sent, so the hub can stamp the step. The mock has no table: the hub's surface resolves or refuses |
 //! | `callbg:TOOL …` | as `call:`, but the agent does not wait for the answer (a thread of the mock waits for it); says `call: started, not waited for`. The word of an agent that goes on while the hub holds its tool call (a `job_start` the hub answers late) |
@@ -1459,9 +1460,10 @@ impl Agent {
                 let answer = self.permission(b2, sid, turn, kind, &format!("{kind} request"));
                 self.say(sid, turn, &format!("permission: {answer}"));
             }
-            "ask:tool" | "ask:folded" | "ask:announced" => {
+            "ask:tool" | "ask:folded" | "ask:announced" | "ask:id" => {
                 let call = serde_json::from_str(rest).unwrap_or_else(|_| json!({}));
                 let fold = match head {
+                    "ask:id" => Fold::IdOnly,
                     "ask:folded" => Fold::NoKind,
                     "ask:announced" => Fold::Announced,
                     _ => Fold::No,
