@@ -1752,7 +1752,7 @@ fn strs(c: &forseti::Canon, key: &str) -> Vec<String> {
 }
 
 /// [D] pure (proof run 2026-12-13: a runner's container refuses the parse worker's sandbox unless the job asked for the
-/// `sandbox` feature): only the `hub-grammars` artifact, the `packs-check` stage, the `fsmatrix` stage (with `fs-matrix`) and the `agent-sandbox`
+/// `sandbox` feature): only the `hub-grammars` artifact, the `packs-check` and `ready-parsers` stages, the `fsmatrix` stage (with `fs-matrix`) and the `agent-sandbox`
 /// stage (real sandboxes and mounts; no pipeline and no gate starts it) of the pack ask for it.
 /// The `install-gate` stage asks only for the runner's own `installed-bundle` (the runner faults of 2026-12-20), and the
 /// `debug` stage, which no pipeline and no gate starts, for `ptrace`.
@@ -1762,7 +1762,7 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
     for e in p.artifacts.iter().chain(p.stages.iter()) {
         let asked = strs(&p.resolve(&e.name).unwrap(), "features");
         let want: &[&str] = match e.name.as_str() {
-            "hub-grammars" | "packs-check" => &["sandbox"],
+            "hub-grammars" | "packs-check" | "ready-parsers" => &["sandbox"],
             "fsmatrix" => &["sandbox", "fs-matrix"],
             "agent-sandbox" => &["sandbox", "fuse"],
             "debug" => &["ptrace"],
@@ -1844,7 +1844,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
     let p = pack();
-    assert_eq!(p.stages.len(), 39);
+    assert_eq!(p.stages.len(), 40);
     let without_preset = |c: forseti::Canon| match c {
         forseti::Canon::Plist(mut kv) => {
             kv.retain(|(k, _)| k != "preset");

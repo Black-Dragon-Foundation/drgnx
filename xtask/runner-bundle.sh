@@ -132,8 +132,10 @@ if [ -n "$install" ]; then
       fi
     done
   done
-  if [ -n "${DRGNX_LIST:-}" ]; then
-    cp "$DRGNX_LIST/list.toml" "$DRGNX_LIST/list.toml.sig" "$install/share/extensions/"
+  # (the editor's --self-check below refuses a list that is not signed by our keys or does not name these texts)
+  list=${DRGNX_LIST:-etc/extensions-list}
+  if [ -f "$list/list.toml" ]; then
+    cp "$list/list.toml" "$list/list.toml.sig" "$install/share/extensions/"
   fi
   if [ -n "$editor" ]; then
     cp "$target/release/drgnx-editor" "$install/bin/drgnx-editor"

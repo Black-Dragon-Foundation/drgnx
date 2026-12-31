@@ -149,6 +149,8 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
     };
     head.trust = trust_words(l.signed);
     head.stands = match l.stands {
+        // no state that has a button
+        Stands::Available | Stands::Failed if l.not_here => "",
         Stands::Available => "available",
         Stands::Installed => "installed",
         Stands::Update => "update",

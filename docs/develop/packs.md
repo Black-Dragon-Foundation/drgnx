@@ -309,6 +309,23 @@ commit = "89ab..."           # a commit with one file, on a ref of the repositor
 sha256 = "cdef..."
 ```
 
+**Making it.** `etc/extensions-repos.sh OUT` makes one local repository for each folder of `packs/` and the list
+repository; nothing is pushed. `--previous DIR` goes on from the last publication. The ready parsers come from the stage
+`ready-parsers` (`etc/extensions-ready.sh`): it builds each grammar two times from the pinned source with no network (the pack job
+maps the build folder out of the library, so the bytes do not depend on it) and
+keeps only equal bytes; `--ready linux-x64=DIR` puts each into its repository as a commit with one file on a ref
+`ready/...` and writes the rows. Rows of a platform that a run does not name stay while the grammars are the same, and
+the run stops when they are not. Only `linux-x64` has ready parsers now; on another platform an extension with a grammar
+is "not for this computer yet", unless its parser is on the computer already.
+
+**Signing.** The list to sign is `etc/extensions-list/list.toml`. The user runs `bash etc/extensions-sign.sh KEY` in a
+terminal (`ssh-keygen` asks for the key's password). The two public keys are `etc/extensions-list/keys.pub` and
+`RELEASE_KEYS` of `skald/src/signature.rs`; a test holds them equal. A release takes the signed list from that folder
+into `share/extensions/`, and the same two files are the list repository that **Refresh** reads. A list whose signature
+is not of the two keys, or whose hashes are not those of `packs/`, fails the tests and the editor's `--self-check`,
+and so does a text of the download with no row. A release with no list says "no signed list in this build" in the log
+of its bundle.
+
 The name of a repository says nothing: drgnx reads no id and no trust from it. Our repositories are
 `drgnx-ext-NAME`; other people name theirs as they want.
 
@@ -322,6 +339,10 @@ a key.
 (`skald/src/store.rs`). The hub is the only writer (`holl/src/shelf.rs`). The files are copied, the hash of the copy
 must be the hash of the list, and only then the folder is put in place. A ready parser is read one time; the bytes
 with the hash of the list are the bytes that are written.
+
+**What is on the computer comes first.** When the download's text of an extension has the hash of its row, the files
+are taken from the download; a parser on the disk is taken when its hash is the list's, or is the one that the older
+install's `drgnx.lock.toml` names. So a removed language comes back with no network (`skald::store::Kept`).
 
 **Install from a folder** takes a folder with the list (`drgnx-extensions/`, or the two files), one checkout for each
 repository under the last part of its address, and each ready parser as `ready/SHA256`. The signature check is the

@@ -770,6 +770,26 @@ caches = ["sccache"]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_DEV_STRIP = "symbols", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The ready parsers of the extensions (etc/extensions-ready.sh, docs/develop/packs.md): each grammar of packs/ built two
+# times from the pinned source with no network; only equal bytes come back. In no pipeline and not in `[gate]`:
+# `drgnx jobs check WORKTREE ready-parsers --fresh --wait --out DIR` gives `DIR/ready-parsers/ready-parsers/`.
+[[stage]]
+name = "ready-parsers"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+features = ["sandbox"]
+run = ["bash", "etc/extensions-ready.sh", "ready-parsers", "{art:extensions}/grammars", "{jobs}"]
+parser = "exit"
+outputs = ["ready-parsers/"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+uses = [
+  { artifact = "extensions", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The stage of a debug job on a runner (docs/guide/debug-on-a-runner.md): it builds the workspace with full debug
 # information, then lldb-dap starts in the same container. `ptrace` is a `mine` runner's opt-in that the user turns on
 # for this project. In no pipeline and not in `[gate]`: only `drgnx jobs debug WORKTREE debug` starts it.

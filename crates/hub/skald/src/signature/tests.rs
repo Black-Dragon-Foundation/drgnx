@@ -120,9 +120,20 @@ fn a_list_with_a_wrong_signature_is_refused() {
 }
 
 #[test]
-fn a_release_takes_no_list_before_the_users_keys_exist() {
+fn a_release_takes_only_our_two_keys() {
     assert_eq!(
         check(MESSAGE, GOOD.as_bytes(), RELEASE_KEYS),
         Err(Refused::Key)
     );
+    let ours: Vec<PublicKey> = include_str!("../../../../../etc/extensions-list/keys.pub")
+        .lines()
+        .map(|line| {
+            let blob = unbase64(line.split(' ').nth(1).unwrap()).unwrap();
+            PublicKey(blob[blob.len() - 32..].try_into().unwrap())
+        })
+        .collect();
+    assert_eq!(RELEASE_KEYS, ours);
+    assert_eq!(RELEASE_KEYS.len(), 2);
+    assert_ne!(RELEASE_KEYS[0], RELEASE_KEYS[1]);
+    assert!(!RELEASE_KEYS.contains(&testkey::key()));
 }

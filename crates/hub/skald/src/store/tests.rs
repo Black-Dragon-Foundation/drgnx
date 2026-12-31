@@ -59,6 +59,27 @@ fn a_signed_list_is_taken_from_a_folder_and_a_changed_one_is_not() {
     .unwrap();
 }
 
+/// The list that comes with the download (etc/extensions-list), when the tree has it: signed by one of our two keys,
+/// and each row of ours names the files that packs/ has.
+#[test]
+fn the_list_in_the_tree_is_ours_and_names_the_files_of_the_tree() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    saman::entry(|b| {
+        let at = root.join("etc/extensions-list");
+        if !eitri::fs::is_file(b, at.join(LIST)) {
+            return;
+        }
+        let taken = open_list(b, &at, signature::RELEASE_KEYS, Seen::default()).unwrap();
+        for row in taken.list.rows.iter().filter(|r| r.withdrawn.is_none()) {
+            let folder = root.join("packs").join(&row.id);
+            if eitri::fs::is_dir(b, &folder) {
+                assert_eq!(row.hash, job::tree_hash(b, &folder).unwrap(), "{}", row.id);
+            }
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_install_puts_the_named_files_in_place_and_nothing_else() {
     let tmp = tempfile::tempdir().unwrap();

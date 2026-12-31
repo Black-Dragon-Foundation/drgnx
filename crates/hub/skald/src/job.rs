@@ -788,6 +788,9 @@ fn build(
             .out_dir(&objdir)
             .include(src)
             .cpp(cpp);
+        // a scanner's `assert` writes its file's path into the library: the same source gives the same bytes
+        // in each folder, and no path of this computer is in them
+        c.flag_if_supported(format!("-ffile-prefix-map={}=grammar", src.display()));
         c
     };
     let mut c_build = base(false);
@@ -1189,6 +1192,25 @@ fn run_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A list names a ready parser by its sha256: the folder of the build must not be in it.
+    #[test]
+    fn the_same_source_in_two_folders_builds_the_same_library() {
+        saman::entry(|b| {
+            let built = || {
+                let d = tempfile::tempdir().unwrap();
+                let src = d.path().join("src");
+                eitri::fs::create_dir_all(b, &src).unwrap();
+                let text = "const char *tree_sitter_made_up(void) { return __FILE__; }\n";
+                eitri::fs::write(b, src.join("parser.c"), text).unwrap();
+                let out = d.path().join("made-up.so");
+                build(b, "made-up", &src, d.path(), &out).unwrap();
+                eitri::fs::read(b, &out).unwrap()
+            };
+            assert_eq!(built(), built());
+        })
+        .unwrap();
+    }
 
     /// test-pattern: example rows.
     #[test]

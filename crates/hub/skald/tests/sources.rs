@@ -20,7 +20,7 @@ fn program() -> PathBuf {
 }
 
 /// The job's options, git's child with HOME as the user's home.
-fn options(staging: &Path, home: &Path) -> Options {
+pub(super) fn options(staging: &Path, home: &Path) -> Options {
     let home = home.to_path_buf();
     let fetch: FetchLaunch = Arc::new(move |_, job| {
         Ok(JobStart {

@@ -11,11 +11,14 @@ use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
 use skald::list::{LIST_ADDRESS, List, Row};
 use skald::signature::PublicKey;
-use skald::store::{self, Folder, Git, Source, Store};
+use skald::store::{self, Folder, Git, Kept, Source, Store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// Why an extension cannot be installed: the list has no ready parser for this computer.
+const NOT_HERE: &str = "not for this computer yet";
 
 /// The installs that run at the same time: each can fetch and build.
 const AT_ONCE: usize = 4;
@@ -164,6 +167,23 @@ impl Shelf {
         }
     }
 
+    /// The texts of the download and the parsers on this computer, before what OR gives.
+    fn with_disk<'a>(&self, b: &saman::Blocking, dirs: &Dirs, or: &'a dyn Source) -> Kept<'a> {
+        let texts = self.release.as_deref().map(skald::builtin::download_texts);
+        Kept::new(b, texts, &dirs.data, &dirs.config, or)
+    }
+
+    /// Whether ROW cannot be installed on this computer: the list has ready parsers, none for it, and its parsers are
+    /// not on the disk either.
+    fn not_here(&self, b: &saman::Blocking, row: &Row) -> bool {
+        if row.ready.is_empty() || store::platform().is_some_and(|p| row.ready.contains_key(p)) {
+            return false;
+        }
+        let Ok(dirs) = self.dirs() else { return false };
+        let folder = Folder(PathBuf::new());
+        !self.with_disk(b, dirs, &folder).holds(b, row)
+    }
+
     /// The list of the folder FROM is checked, kept, and remembered in the record.
     fn take(&self, b: &saman::Blocking, from: &Path) -> Result<(), Error> {
         let dirs = self.dirs()?;
@@ -193,9 +213,15 @@ impl Shelf {
     pub fn shelf(&self, b: &saman::Blocking) -> Result<Rows, Error> {
         let record = self.record(b)?;
         let current = self.current(b, &record);
-        let platform = store::platform();
-        let held = saman::lock(&self.held);
+        let from_release = current.as_ref().is_some_and(|(_, r)| *r);
         let listed: &[Row] = current.as_ref().map_or(&[], |(list, _)| &list.rows);
+        // the disk is read before the lock of what is under way
+        let not_here: BTreeSet<&str> = listed
+            .iter()
+            .filter(|r| record.get(&r.id).is_none() && self.not_here(b, r))
+            .map(|r| r.id.as_str())
+            .collect();
+        let held = saman::lock(&self.held);
         let mut ids: BTreeSet<&str> = listed.iter().map(|r| r.id.as_str()).collect();
         ids.extend(record.extensions.iter().map(|e| e.id.as_str()));
         let rows = ids
@@ -219,9 +245,11 @@ impl Shelf {
                 } else {
                     ShelfState::Absent
                 };
+                // a release's list is made from the texts of that release: it brings nothing newer to them
                 let update = row
                     .zip(installed)
                     .filter(|(r, e)| r.hash != e.hash && r.withdrawn.is_none())
+                    .filter(|(_, e)| !(from_release && e.address.is_empty()))
                     .map(|(r, _)| r.version.clone());
                 ShelfRow {
                     id: id.to_owned(),
@@ -234,9 +262,9 @@ impl Shelf {
                     step: working.map(|(_, step)| (*step).to_owned()),
                     version: installed.map(|e| e.version.clone()),
                     update,
+                    listed: row.map(|r| r.version.clone()),
                     size: row.map_or(0, |r| r.size),
-                    needs_compiler: row
-                        .is_some_and(|r| platform.is_none_or(|p| !r.ready.contains_key(p))),
+                    needs_compiler: not_here.contains(id),
                     reason: withdrawn.or_else(|| failed.cloned()),
                     address: installed
                         .filter(|_| row.is_none())
@@ -269,11 +297,12 @@ impl Shelf {
                 languages: Vec::new(),
             });
         };
-        let platform = store::platform();
         let languages = list
             .rows
             .iter()
             .filter(|r| record.get(&r.id).is_none() && r.withdrawn.is_none())
+            // nothing is offered that cannot be installed here
+            .filter(|r| !self.not_here(b, r))
             .filter_map(|r| {
                 let count = files.iter().filter(|f| is_of(r, f)).count();
                 (count > 0).then(|| MissingLanguage {
@@ -281,7 +310,7 @@ impl Shelf {
                     name: r.name.clone(),
                     files: u32::try_from(count).unwrap_or(u32::MAX),
                     size: r.size,
-                    needs_compiler: platform.is_none_or(|p| !r.ready.contains_key(p)),
+                    needs_compiler: false,
                     servers: Vec::new(),
                     uses: r
                         .uses
@@ -388,9 +417,19 @@ impl Shelf {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // refused before anything is fetched; the others go on
+        let not_here: BTreeSet<String> = rows
+            .iter()
+            .filter(|r| self.not_here(b, r))
+            .map(|r| r.id.clone())
+            .collect();
         let started: Vec<(Row, u64)> = {
             let mut held = saman::lock(&self.held);
+            for id in &not_here {
+                held.failed.insert(id.clone(), NOT_HERE.to_owned());
+            }
             rows.into_iter()
+                .filter(|row| !not_here.contains(&row.id))
                 .filter_map(|row| {
                     if held.working.contains_key(&row.id) {
                         return None;
@@ -403,7 +442,13 @@ impl Shelf {
                 })
                 .collect()
         };
-        (self.told)(started.iter().map(|(r, _)| r.id.clone()).collect());
+        (self.told)(
+            started
+                .iter()
+                .map(|(r, _)| r.id.clone())
+                .chain(not_here)
+                .collect(),
+        );
         Ok(started)
     }
 
@@ -486,10 +531,11 @@ impl Shelf {
                 &from_git
             }
         };
+        let source = self.with_disk(b, dirs, source);
         let placed =
-            store::place(b, &dirs.data, row, source, &staging).map_err(|e| e.to_string())?;
+            store::place(b, &dirs.data, row, &source, &staging).map_err(|e| e.to_string())?;
         if !placed.unbuilt.is_empty() {
-            return Err("the list has no ready parser for this computer".to_owned());
+            return Err(NOT_HERE.to_owned());
         }
         let _turn = self.record.enter(b);
         let mut record = store::read(b, &dirs.config).map_err(|e| e.to_string())?;

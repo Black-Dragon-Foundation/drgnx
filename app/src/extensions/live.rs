@@ -111,7 +111,7 @@ pub(super) fn language(row: &ShelfRow) -> Language {
     let about = if row.newer {
         "A newer one comes with the download. Yours stays.".to_owned()
     } else if row.needs_compiler {
-        format!("Needs a C compiler to install. {size}")
+        "Not for this computer yet.".to_owned()
     } else if stands == Stands::Available && !size.is_empty() {
         format!("A download of {size}.")
     } else {
@@ -126,7 +126,8 @@ pub(super) fn language(row: &ShelfRow) -> Language {
             .then(|| row.update.clone())
             .flatten()
             .unwrap_or_default(),
-        version: held.or_else(|| row.update.clone()).unwrap_or_default(),
+        version: held.or_else(|| row.listed.clone()).unwrap_or_default(),
+        not_here: row.needs_compiler,
         about,
         address: row.address.clone().unwrap_or_default(),
         signed: row.ours,
@@ -400,6 +401,7 @@ mod tests {
             step: (state == ShelfState::Working).then(|| "build".to_owned()),
             version: (state == ShelfState::Installed).then(|| "1.0".to_owned()),
             update: update.map(str::to_owned),
+            listed: None,
             size: 2_900_000,
             needs_compiler: false,
             reason: (state == ShelfState::Failed).then(|| "no answer".to_owned()),
@@ -408,6 +410,42 @@ mod tests {
             got: None,
             newer: false,
         }
+    }
+
+    /// Catches: a language of the list that the user cannot find, or one with no version while it is not installed.
+    #[test]
+    fn each_extension_of_the_list_is_found_with_its_version() {
+        use super::super::rows::{Tab, list};
+        let listed = |id: &str, state| {
+            let mut r = row(id, state, None);
+            r.listed = Some("1.0".to_owned());
+            language(&r)
+        };
+        let all = [
+            listed("made-up-here", ShelfState::Installed),
+            listed("made-up-one", ShelfState::Absent),
+            listed("made-up-two", ShelfState::Absent),
+        ];
+        let none = BTreeSet::new();
+        let found = |tab, query: &str| -> Vec<(String, String, String)> {
+            list(&all, tab, query, "", &none)
+                .into_iter()
+                .filter(|r| r.kind == "language")
+                .map(|r| (r.key, r.version, r.button))
+                .collect()
+        };
+        let of = |id: &str, button: &str| (id.to_owned(), "1.0".to_owned(), button.to_owned());
+        assert_eq!(found(Tab::Installed, "made"), [of("made-up-here", "")]);
+        assert_eq!(
+            found(Tab::Available, "made"),
+            [of("made-up-one", "Install"), of("made-up-two", "Install")]
+        );
+        assert_eq!(found(Tab::Available, "two"), [of("made-up-two", "Install")]);
+        let mut r = row("made-up-far", ShelfState::Absent, None);
+        r.needs_compiler = true;
+        let far = language(&r);
+        assert_eq!(far.about, "Not for this computer yet.");
+        assert_eq!(list(&[far], Tab::Available, "", "", &none)[1].button, "");
     }
 
     /// Catches: a yes that shows no progress, or a failed download that closes the question as if all were there.

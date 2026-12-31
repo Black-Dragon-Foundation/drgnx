@@ -74,6 +74,7 @@ raun.workspace = true
 tempfile.workspace = true
 vag = { path = "../crates/std/vag", version = "0.1.0" }
 laekr = { path = "../crates/hub/laekr", version = "0.1.0", features = ["test-support"] }  # the hub's reader of the unsaved texts
+skald = { path = "../crates/hub/skald", version = "0.1.0", features = ["test-support"] }  # the test key of the list of extensions
 
 # every tests/*.rs as a module of one program: `cargo nextest run -p drgnx --test it -E 'test(/^<file>::/)'`
 [[test]]

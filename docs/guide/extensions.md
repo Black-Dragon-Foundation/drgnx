@@ -17,5 +17,9 @@ Run **Extensions** from the command palette. It opens a page in a tab.
   lists and pages, without this button.
 - In a narrow tile one of the list and the page shows. **Back to the list** goes back.
 
+The list comes with the download, so **Available** works with no network; the button that gets the list again brings
+the newer one. A language that you removed comes back with no network. An extension for which there is no parser for
+your computer says "Not for this computer yet".
+
 The list comes from the hub. **Install**, **Update**, **Remove**, **Stop** and the button that gets the list again
 change what is on this machine.

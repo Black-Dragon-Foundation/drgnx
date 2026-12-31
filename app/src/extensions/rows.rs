@@ -55,6 +55,8 @@ pub(crate) struct Language {
     pub doing: String,
     /// Why it failed or was withdrawn; empty: it did not.
     pub reason: String,
+    /// It cannot be installed on this computer: there is no parser for it.
+    pub not_here: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,6 +143,7 @@ fn language_row(l: &Language, picked: &str) -> Row {
         format!("{} \u{2192} {}", l.version, l.next)
     };
     let button = match l.stands {
+        Stands::Available | Stands::Failed if l.not_here => "",
         Stands::Available => "Install",
         Stands::Update if l.asks == Some(false) => "Update",
         Stands::Update => "Review\u{2026}",
