@@ -135,6 +135,10 @@ impl Registry for Regs {
 pub struct WorkLedger(pub CoordDb, pub Option<stjorn::budget::Budgets>);
 
 impl Ledger for WorkLedger {
+    fn cap(&self, job: &str) -> Option<(f64, f64)> {
+        self.1.as_ref()?.usd_cap(job)
+    }
+
     fn spent(&self, job: &str) -> BoxFuture<'_, Result<f64, String>> {
         let job = job.to_owned();
         Box::pin(async move {

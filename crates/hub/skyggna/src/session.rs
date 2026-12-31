@@ -34,8 +34,11 @@ pub const VARIABLES_PAGE: usize = 100;
 /// How long the adapter has to answer a request. The session's loop must never wait without an end: Stop and Pause
 /// stand behind what it waits for.
 const REQUEST_LIMIT: Duration = Duration::from_secs(10);
-/// The limit of an `evaluate`: the user's own expression may take long, and the session does not wait for it.
+/// The limit of an `evaluate`: the user's own expression may take long, and the session does not wait for it. A
+/// restart in place has the same: an adapter may build in it.
 const EVALUATE_LIMIT: Duration = Duration::from_secs(60);
+/// How long an adapter has to answer `initialize`, its start.
+const START_LIMIT: Duration = Duration::from_secs(60);
 
 /// A signal for the adapter's process (its process group).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +279,8 @@ enum Cmd {
 #[derive(Clone)]
 pub struct Handle {
     tx: mpsc::UnboundedSender<Cmd>,
+    /// Stop and Disconnect: they do not stand behind what the session's loop waits for.
+    urgent: mpsc::UnboundedSender<Cmd>,
 }
 
 /// What a request to a session that has ended gets.
@@ -286,17 +291,31 @@ impl Handle {
         &self,
         make: impl FnOnce(oneshot::Sender<villa::Result<T>>) -> Cmd,
     ) -> villa::Result<T> {
+        self.ask_on(&self.tx, make).await
+    }
+
+    async fn ask_on<T>(
+        &self,
+        line: &mpsc::UnboundedSender<Cmd>,
+        make: impl FnOnce(oneshot::Sender<villa::Result<T>>) -> Cmd,
+    ) -> villa::Result<T> {
         let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(make(tx))
+        line.send(make(tx))
             .map_err(|_| villa::Error::cancelled(ENDED))?;
         rx.await
             .unwrap_or_else(|_| Err(villa::Error::cancelled(ENDED)))
     }
 
     /// Carry out OP; resolves when the adapter answered (a stop: when the session has ended).
+    /// A stop and a disconnect end the session wherever its loop waits: an adapter that does not answer cannot hold
+    /// them.
     pub async fn op(&self, op: Op) -> villa::Result<()> {
-        self.ask(|r| Cmd::Op(op, r)).await
+        let line = if matches!(op, Op::Stop { .. } | Op::Disconnect) {
+            &self.urgent
+        } else {
+            &self.tx
+        };
+        self.ask_on(line, |r| Cmd::Op(op, r)).await
     }
 
     /// The variables of REFERENCE, from the stop EPOCH (refused unless it is the current one).
@@ -347,6 +366,7 @@ pub fn spawn(
     updates: mpsc::UnboundedSender<Update>,
 ) -> Handle {
     let (tx, rx) = mpsc::unbounded_channel();
+    let (urgent, stops) = mpsc::unbounded_channel();
     let s = Session {
         start,
         client,
@@ -359,8 +379,8 @@ pub fn spawn(
         exit_code: None,
         stopped_thread: None,
     };
-    clock::spawn("debug:session", s.run(rx));
-    Handle { tx }
+    clock::spawn("debug:session", s.run(rx, stops));
+    Handle { tx, urgent }
 }
 
 struct Session {
@@ -416,8 +436,27 @@ impl Session {
         annall::done(self.up.send(u), "up send");
     }
 
-    async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
-        let ending = self.main(&mut cmds).await;
+    async fn run(
+        mut self,
+        mut cmds: mpsc::UnboundedReceiver<Cmd>,
+        mut stops: mpsc::UnboundedReceiver<Cmd>,
+    ) {
+        // a stop drops the loop where it waits (none: every handle is gone)
+        let first = tokio::select! {
+            biased;
+            stop = stops.recv() => Err(stop),
+            ending = self.main(&mut cmds) => Ok(ending),
+        };
+        let ending = match first {
+            Ok(ending) => ending,
+            Err(stop) => {
+                let asked = match stop {
+                    Some(c) => self.command(c).await,
+                    None => None,
+                };
+                asked.unwrap_or_else(|| self.stopping("the session was closed".into(), None))
+            }
+        };
         let mut restart = None;
         let (reason, failed) = match ending {
             Ending::Gone(why) => {
@@ -451,7 +490,11 @@ impl Session {
         };
         // every queued control is told
         cmds.close();
+        stops.close();
         while let Ok(c) = cmds.try_recv() {
+            refuse(c);
+        }
+        while let Ok(c) = stops.try_recv() {
             refuse(c);
         }
         let end = End {
@@ -485,10 +528,17 @@ impl Session {
         let pending = self.client.request("initialize", init);
         tokio::pin!(pending);
         let mut early = std::collections::VecDeque::new();
+        let limit = clock::sleep(START_LIMIT);
+        tokio::pin!(limit);
         let caps = loop {
             tokio::select! {
                 biased;
                 r = &mut pending => break r,
+                () = &mut limit => {
+                    let secs = START_LIMIT.as_secs();
+                    let why = format!("the adapter did not start: no answer to `initialize` in {secs} s");
+                    return self.fail(why);
+                }
                 m = self.incoming.recv() => match m {
                     None => return Ending::Gone("the debug adapter exited".into()),
                     Some(Incoming::Request(r)) => drop(r),
@@ -591,29 +641,30 @@ impl Session {
     async fn configure(&mut self) -> villa::Result<()> {
         for s in self.start.breakpoints.clone() {
             let r = self
-                .client
-                .request(
+                .limited(
                     "setBreakpoints",
                     json!({"source": {"path": s.path},
                            "breakpoints": super::breakpoints::fit(&s.breakpoints, &self.caps)}),
                 )
                 .await;
             match r {
-                Ok(body) => self.send(Update::Breakpoints {
+                Ok(Ok(body)) => self.send(Update::Breakpoints {
                     path: s.path,
                     breakpoints: arr(&body, "breakpoints"),
                 }),
-                Err(vor::Error::Closed(why)) => return Err(villa::Error::unavailable(why)),
-                Err(e) => {
+                Ok(Err(vor::Error::Closed(why))) => return Err(villa::Error::unavailable(why)),
+                Ok(Err(e)) => {
                     tracing::debug!(target: "drgnx::debug", "setBreakpoints {}: {}", s.path, msg(e))
+                }
+                Err(stund::Elapsed) => {
+                    tracing::debug!(target: "drgnx::debug", "setBreakpoints {}: no answer", s.path)
                 }
             }
         }
         if !self.start.functions.is_empty()
             && self.cap("supportsFunctionBreakpoints")
-            && let Err(vor::Error::Closed(why)) = self
-                .client
-                .request(
+            && let Ok(Err(vor::Error::Closed(why))) = self
+                .limited(
                     "setFunctionBreakpoints",
                     json!({"breakpoints": super::breakpoints::fit(&self.start.functions, &self.caps)}),
                 )
@@ -629,17 +680,16 @@ impl Session {
         if has_filters {
             let filters = (self.start.exception_filters.clone())
                 .unwrap_or_else(|| super::breakpoints::default_filters(&self.caps));
-            if let Err(vor::Error::Closed(why)) = self
-                .client
-                .request("setExceptionBreakpoints", json!({"filters": filters}))
+            if let Ok(Err(vor::Error::Closed(why))) = self
+                .limited("setExceptionBreakpoints", json!({"filters": filters}))
                 .await
             {
                 return Err(villa::Error::unavailable(why));
             }
         }
         if self.cap("supportsConfigurationDoneRequest")
-            && let Err(vor::Error::Closed(why)) =
-                self.client.request("configurationDone", Value::Null).await
+            && let Ok(Err(vor::Error::Closed(why))) =
+                self.limited("configurationDone", Value::Null).await
         {
             return Err(villa::Error::unavailable(why));
         }
@@ -729,8 +779,7 @@ impl Session {
                 self.fetch(true, true, true).await;
                 if exception
                     && let Ok(b) = self
-                        .client
-                        .request("exceptionInfo", json!({"threadId": thread}))
+                        .asked("exceptionInfo", json!({"threadId": thread}))
                         .await
                     && let Some(s) = self.stop.as_mut()
                 {
@@ -874,6 +923,16 @@ impl Session {
         out
     }
 
+    /// Ask the adapter COMMAND of the configuration, at most [`REQUEST_LIMIT`]; the time-out is the caller's.
+    async fn limited(
+        &self,
+        command: &str,
+        arguments: Value,
+    ) -> Result<Result<Value, vor::Error>, stund::Elapsed> {
+        let pending = self.client.request(command, arguments);
+        clock::timeout(REQUEST_LIMIT, pending).await
+    }
+
     /// Ask the adapter COMMAND and wait for its answer, at most [`REQUEST_LIMIT`].
     async fn asked(&self, command: &str, arguments: Value) -> villa::Result<Value> {
         let pending = self.client.request(command, arguments);
@@ -992,12 +1051,12 @@ impl Session {
             }
             Op::Restart => {
                 if self.cap("supportsRestartRequest") {
-                    let r = self
+                    let pending = self
                         .client
-                        .request("restart", json!({"arguments": self.start.arguments}))
-                        .await;
+                        .request("restart", json!({"arguments": self.start.arguments}));
+                    let r = within("restart", pending, EVALUATE_LIMIT).await;
                     self.stop = None;
-                    annall::done(reply.send(r.map(|_| ()).map_err(msg_err)), "reply send");
+                    annall::done(reply.send(r.map(|_| ())), "reply send");
                     return None;
                 }
                 let mut e = self.stopping("restarting".into(), None);
@@ -1043,8 +1102,7 @@ impl Session {
                 return None;
             }
         };
-        let r = self.client.request(&command, args.clone()).await;
-        match r {
+        match self.asked(&command, args.clone()).await {
             Ok(b) => {
                 if command != "pause" {
                     let t = args["threadId"].as_i64();
@@ -1057,7 +1115,7 @@ impl Session {
                 annall::done(reply.send(Ok(())), "reply send");
             }
             Err(e) => {
-                annall::done(reply.send(Err(msg_err(e))), "reply send");
+                annall::done(reply.send(Err(e)), "reply send");
             }
         }
         None

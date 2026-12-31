@@ -24,6 +24,7 @@ use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
 use crate::keys::typed;
 use crate::link::Msg;
+use crate::scm::MESSAGE_DRAFT;
 
 /// A message on its way.
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +187,11 @@ fn not_kept(e: &villa::Error) -> Notice {
     }
 }
 
+/// Whether the draft SESSION is a message to one agent.
+fn of_an_agent(session: &str) -> bool {
+    !session.starts_with(NEW) && !session.starts_with(MESSAGE_DRAFT)
+}
+
 /// Whether the agent ROW takes a message at all.
 pub(super) fn takes_text(row: &AgentRow) -> bool {
     !row.outside && !matches!(row.life, RowLife::Ended { .. })
@@ -193,7 +199,7 @@ pub(super) fn takes_text(row: &AgentRow) -> bool {
 
 impl App {
     /// The document of the draft for SESSION; none while its journal is read.
-    pub(super) fn draft_doc(&mut self, session: &str) -> Option<DocId> {
+    pub(crate) fn draft_doc(&mut self, session: &str) -> Option<DocId> {
         // the conversation is gone: its journal is for the notice, and no field reads it
         if self
             .team
@@ -250,7 +256,8 @@ impl App {
         }
     }
 
-    /// The document of each message that is not sent, by its session. The text of the form "New agent" is no message to one.
+    /// The document of each message that is not sent, by its session. The text of the form "New agent" is no message to
+    /// one, and a commit message is of Source Control ([`MESSAGE_DRAFT`]).
     pub(super) fn drafts_kept(&self) -> Vec<(String, DocId)> {
         let docs = self.docs.docs();
         let has = |d: &Draft| match d.doc {
@@ -261,7 +268,7 @@ impl App {
         };
         let all = self.team.drafts.all.iter();
         let lost = self.team.drafts.lost.iter();
-        all.filter(|(session, d)| !session.starts_with(NEW) && has(d))
+        all.filter(|(session, d)| of_an_agent(session) && has(d))
             .map(|(session, _)| session)
             // a message whose notice stands is read again after a restart
             .chain(lost.filter(|(_, l)| l.journal).map(|(session, _)| session))
@@ -397,7 +404,7 @@ impl App {
         }
     }
 
-    pub(super) fn draft_text(&self, doc: DocId) -> String {
+    pub(crate) fn draft_text(&self, doc: DocId) -> String {
         let docs = self.docs.docs();
         let text = docs.text_doc(doc, |d| {
             let all = d.buffer();
@@ -678,7 +685,7 @@ impl App {
         }
     }
 
-    fn put_draft(&mut self, b: &saman::Blocking, doc: DocId, text: &str) {
+    pub(crate) fn put_draft(&mut self, b: &saman::Blocking, doc: DocId, text: &str) {
         let docs = self.docs.documents();
         if let Err(e) = docs.put_words(b, &mut self.engine, doc, text) {
             tracing::warn!("the text of a message field did not change: {e}");
@@ -709,9 +716,8 @@ impl App {
             return;
         }
         // the message for a new agent is of no conversation
-        let gone = |session: &str| {
-            !session.starts_with(NEW) && !self.team.row(session).is_some_and(takes_text)
-        };
+        let gone =
+            |session: &str| of_an_agent(session) && !self.team.row(session).is_some_and(takes_text);
         let drafts = self.team.drafts.all.iter();
         let gone: Vec<(String, DocId)> = drafts
             // one on its way is not lost yet
@@ -745,6 +751,7 @@ impl App {
     /// before their journals are forgotten.
     pub(crate) fn close_fields(&mut self, docs: &[DocId]) -> Vec<Box<dyn std::any::Any + Send>> {
         let mut closed: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
+        let mut messages = Vec::new();
         for (session, draft) in &mut self.team.drafts.all {
             if !docs.contains(&id_of(session)) {
                 continue;
@@ -754,6 +761,12 @@ impl App {
             if let Some(doc) = draft.doc.take() {
                 closed.push(Box::new(self.docs.documents().close_text(doc)));
             }
+            if session.starts_with(MESSAGE_DRAFT) {
+                messages.push(session.clone());
+            }
+        }
+        for session in messages {
+            self.drop_scm_message(&session);
         }
         // a lost message goes too, with its notice
         let lost = self.team.drafts.lost.keys();

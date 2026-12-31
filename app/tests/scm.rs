@@ -77,6 +77,95 @@ fn takes_until_asked(
     }
 }
 
+// Proves: with a staged file that is on a page of the list that is not loaded, the button says that one file is staged
+// and the commit does not ask for every change.
+#[test]
+fn a_staged_file_past_the_loaded_rows_is_not_a_commit_of_all() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let mut stub = Wire::start(&rt);
+        stub.hold("explorer/list");
+        stub.answer(
+            "git/changes",
+            json!({ "branch": "main", "changes": [{ "path": "a.txt", "unstaged": "M" }], "total": 2, "staged": 1 }),
+        );
+        let root = dir.path().join("proj");
+        eitri::fs::create_dir_all(b, &root).unwrap();
+        let root = eitri::fs::canonicalize(b, root).unwrap();
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, &root).unwrap();
+        app.run_id(b, 1, "scm.focus", Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("Commit 1 staged")
+        });
+        let boxes = app.window_boxes(1);
+        let field = boxes.iter().find(|x| x.kind == "input").expect("the field").rect;
+        let at = (field.x.0 + field.w.0 / 2.0, field.y.0 + field.h.0 / 2.0);
+        common::click(&mut app, b, 1, at);
+        common::type_keys(&mut app, b, 1, "part");
+        common::draw(&mut app, b, 1);
+        let at = common::middle(&mut app, 1, "Commit 1 staged");
+        common::click(&mut app, b, 1, at);
+        let sent = rt.drive(until(&mut stub, "git/commit"));
+        assert_eq!(sent["params"]["all"], json!(false));
+        assert_eq!(sent["params"]["message"], json!("part"));
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+// Proves: a commit message that was typed is in the field again after the editor ended and started.
+#[test]
+fn a_commit_message_is_there_after_a_restart() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let stub = Wire::start(&rt);
+        stub.hold("explorer/list");
+        stub.answer(
+            "git/changes",
+            json!({ "branch": "main", "changes": [{ "path": "a.txt", "unstaged": "M" }], "total": 1 }),
+        );
+        let root = dir.path().join("proj");
+        eitri::fs::create_dir_all(b, &root).unwrap();
+        let root = eitri::fs::canonicalize(b, root).unwrap();
+        let shown = |app: &mut App, b: &saman::Blocking| {
+            common::configure(app, 1, (1440, 900));
+            app.open_now(b, &root).unwrap();
+            app.run_id(b, 1, "scm.focus", Value::Null);
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+        };
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        // as the editor does at its start: a message has its journal
+        app.keep_unsaved(b).unwrap();
+        shown(&mut app, b);
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("Commit all 1")
+        });
+        let boxes = app.window_boxes(1);
+        let field = boxes.iter().find(|x| x.kind == "input").expect("the field").rect;
+        let at = (field.x.0 + field.w.0 / 2.0, field.y.0 + field.h.0 / 2.0);
+        common::click(&mut app, b, 1, at);
+        common::type_keys(&mut app, b, 1, "kept words");
+        common::turn(&mut app, b, 1);
+        app.keep_unsaved(b).unwrap();
+        drop(app);
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        app.keep_unsaved(b).unwrap();
+        shown(&mut app, b);
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("kept words")
+        });
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 // Proves: "stage all" with a file that still has git's marks asks first, and stages only after the user's word.
 #[test]
 fn a_file_with_conflict_marks_is_staged_only_after_a_question() {

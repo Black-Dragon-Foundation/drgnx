@@ -48,7 +48,12 @@ code that says what a change does, for the writer and for the reader.
 - **At a start** the highest number with a whole `Whole` counts, and its groups up to the first one that is not whole. When no
   file can be read, they get the ending `.damaged` and the editor says it.
 - **Another version.** The editor reads its own format and the one before. A file of a newer format is not read and not
-  changed. The last file of the format before stays until the first normal end, so an update that goes back finds the places.
+  changed. The last file of the format before stays, as it was at the update, so an update that goes back finds its windows and
+  tabs, also after many starts of the newer one. It has names of files and ids, never text. A forget of places (one
+  project, all, or those over the set count) takes it away too; "Delete a text" and the private files do not look into
+  it, as they do not look into the file of now. Forward again, the older version's newer file has the higher number and
+  is read. Text that was not saved does not depend on these files: it is in its journals, which are read when the
+  project opens.
 
 The Work view keeps the board, the open branches and the chosen task, as ids of tasks: in the view of its tab, and
 for the left panel in the window (`Inside::work`). Format 3 added it: a byte that no kind of view has stands before the

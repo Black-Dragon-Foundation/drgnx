@@ -1118,6 +1118,19 @@ impl Budgets {
             .find_map(|(u, a)| (u == Unit::Usd).then_some(a))
     }
 
+    /// The used-up `usd` limit above JOB's session, as it was set, and what was spent against it; none while each has
+    /// room left.
+    pub fn usd_cap(&self, job: &str) -> Option<(f64, f64)> {
+        let st = self.st();
+        let k = st.jobs.get(job)?;
+        chain(&st, k).iter().find_map(|k| {
+            let own = st.limits.get(k).into_iter().flatten();
+            own.filter(|l| l.unit == Unit::Usd)
+                .map(|l| (l.amount, spent_against(&st, k, l.unit)))
+                .find(|(cap, spent)| spent >= cap)
+        })
+    }
+
     /// The gateway jobs of the sessions at or below SCOPE's ancestors-of-JOB chain: every job whose remaining `usd`
     /// the spend of JOB may have changed.
     pub fn jobs_sharing(&self, job: &str) -> Vec<String> {

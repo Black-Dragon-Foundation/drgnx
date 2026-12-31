@@ -12,6 +12,7 @@
 
 mod context;
 mod cursors;
+mod declared;
 mod delta;
 mod document;
 mod excerpt;
@@ -29,6 +30,7 @@ mod view;
 
 pub use context::{ViewKind, context_of};
 pub use cursors::{CURSORS_MOST, Cursors, Sel, join, walked};
+pub use declared::Declared;
 pub use document::{
     AfterSave, Begins, CameLines, Docs, Document, FileText, Found, Given, Giving, How, JournalPlan,
     JournalSync, KEEP_MINE, Keeping, Kept, LANGUAGE_KEY, LanguageId, Merge, Merged, NewStep,

@@ -40,6 +40,7 @@ async fn changes(dirs: Dirs, p: ChangesParams) -> Result<Changes, Error> {
     .await
     .map_err(|e| failed(e.to_string()))?
     .map_err(|e| failed(e.message().to_owned()))?;
+    let staged = status.changes.iter().filter(|c| c.staged.is_some()).count() as u64;
     let (changes, info) = runstav::page::page_offset(status.changes.clone(), &page, &scope)?;
     Ok(Changes {
         branch: status.head.branch.clone(),
@@ -48,6 +49,7 @@ async fn changes(dirs: Dirs, p: ChangesParams) -> Result<Changes, Error> {
         upstream: status.upstream,
         changes,
         total: status.total,
+        staged,
         next: info.next,
         remaining: info.remaining,
     })

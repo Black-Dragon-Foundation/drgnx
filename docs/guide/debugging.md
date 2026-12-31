@@ -34,6 +34,10 @@ The editor has no hidden field yet, so it does not ask for a password.
 The file opens at the stopped line. While a session runs, its buttons are on a row under the title of the view:
 continue or pause, the three steps, restart and stop.
 
+A button that the adapter refuses says why in the view, or in a notice when the view does not show. An adapter has
+10 seconds for a step, a pause or a continue, and 60 seconds to start. Stop does not wait for the adapter: it ends
+the session also when the adapter does not answer.
+
 ### Values in the text
 
 The lines of the function, up to the stopped line, show in grey at their ends the values of the variables that they

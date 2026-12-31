@@ -135,6 +135,7 @@ impl App {
             | self.sync_rules()
             | self.sync_extensions()
             | self.sync_terms(b)
+            | self.keep_scm_messages(b)
             | self.sync_pasts(b)
             | self.sync_reviews()
             | self.sync_cards()

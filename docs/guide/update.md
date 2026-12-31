@@ -278,7 +278,8 @@ from the folder you run the command in, as `update --from DIR` does.
 ## Going back: `drgnx update --back`
 
 `--back` serves the version before again, with its own store folders. It copies and restores nothing: the older folders
-were not touched by the update. Before it asks, it says for each store that the update changed when its copy was made and
+were not touched by the update. The editor of the version before shows the windows and tabs as they were at the
+update; what you opened or closed since then is not in them. Before it asks, it says for each store that the update changed when its copy was made and
 that all writes to it since then are lost in the older version. It also names each kind of older permission or setting
 that comes back: the grants of the work graph, plugin approvals, consents and budgets, and search consents. It says that
 texts which you removed since then are there again, and where the newer folders are. It needs `--accept-loss` when no

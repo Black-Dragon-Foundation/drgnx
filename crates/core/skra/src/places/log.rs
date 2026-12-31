@@ -2,8 +2,8 @@
 //!
 //! The highest number whose `Whole` is whole counts. A new file is written beside the old ones as `NNNNNNNN.new`, synced,
 //! and named; then the older ones go. So a crash leaves the old file, or both, and never none. A file of a newer format is
-//! not read, not written and not removed. The last file of the format before stays until the first normal end, so that an
-//! update that goes back finds its places.
+//! not read, not written and not removed. The last file of the format before stays, as it was at the update, until the
+//! user asks to forget places: so an update that goes back finds its windows and tabs.
 
 use std::fs::{File, Permissions};
 use std::io::{ErrorKind, Write};
@@ -61,8 +61,6 @@ pub struct PlacesLog {
     /// The bytes of the head and the `Whole` of `file`, and of the groups behind them.
     whole: u64,
     groups: u64,
-    /// The last file of the format before.
-    older: Option<PathBuf>,
 }
 
 /// What a start reads.
@@ -90,7 +88,6 @@ impl PlacesLog {
             last: 0,
             whole: 0,
             groups: 0,
-            older: None,
         };
         let mut parts = log.parts(b)?;
         parts.reverse();
@@ -100,12 +97,9 @@ impl PlacesLog {
             match part.is {
                 Is::Newer => continue,
                 Is::Bad => {}
-                Is::Ours { format: of } => {
+                Is::Ours { .. } => {
                     let bytes = eitri::fs::read_capped(b, &part.path, MOST)?;
                     if let Some((now, left)) = read(&bytes) {
-                        if of != format {
-                            log.older = Some(part.path.clone());
-                        }
                         (found, cut) = (Found::Places(Box::new(now)), left);
                         break;
                     }
@@ -190,8 +184,13 @@ impl PlacesLog {
         Ok(())
     }
 
-    /// Write a new file with NOW, and take the older ones away.
+    /// Write a new file with NOW, and take the older ones away, but the last one of the format before.
     pub fn anew(&mut self, b: &saman::Blocking, now: &Whole) -> villa::Result<()> {
+        self.replace(b, now, true)
+    }
+
+    /// [`PlacesLog::anew`]; BACK: the last file of the format before stays.
+    fn replace(&mut self, b: &saman::Blocking, now: &Whole, back: bool) -> villa::Result<()> {
         self.file = None;
         refused(&self.dir)?;
         let no = self.last + 1;
@@ -209,8 +208,14 @@ impl PlacesLog {
         (self.whole, self.groups) = (bytes.len() as u64, 0);
         self.file = Some(file);
         // only now: the new file has all that they have
-        for part in self.parts(b)? {
-            let keep = matches!(part.is, Is::Newer) || self.older.as_ref() == Some(&part.path);
+        let parts = self.parts(b)?;
+        let older = parts
+            .iter()
+            .rev()
+            .find(|p| p.no < no && matches!(p.is, Is::Ours { format } if format < self.format));
+        let older = older.filter(|_| back).map(|p| p.no);
+        for part in &parts {
+            let keep = matches!(part.is, Is::Newer) || older == Some(part.no);
             if part.no < no && !keep {
                 eitri::fs::remove_file(b, &part.path)?;
             }
@@ -220,8 +225,7 @@ impl PlacesLog {
 
     /// What was remembered before NOW is on the disk no more, also not in a file of the format before, or in a damaged one.
     pub fn forget(&mut self, b: &saman::Blocking, now: &Whole) -> villa::Result<()> {
-        self.older = None;
-        self.anew(b, now)?;
+        self.replace(b, now, false)?;
         for entry in eitri::fs::read_dir(b, &self.dir)? {
             let path = entry?.path();
             if path.to_string_lossy().ends_with(DAMAGED) {
@@ -230,14 +234,6 @@ impl PlacesLog {
         }
         eitri::sync::dir(b, &self.dir)?;
         Ok(())
-    }
-
-    /// This version came to a normal end: the file of the format before is not needed any more.
-    pub fn ended(&mut self, b: &saman::Blocking) -> villa::Result<()> {
-        match self.older.take() {
-            Some(path) => remove(b, &path),
-            None => Ok(()),
-        }
     }
 
     fn path(&self, no: u64, ending: &str) -> PathBuf {

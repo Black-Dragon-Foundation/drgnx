@@ -520,7 +520,6 @@ fn a_file_of_a_newer_format_is_not_touched() {
         let mut now = all();
         now.next = 9_999;
         read.log.anew(b, &now).unwrap();
-        read.log.ended(b).unwrap();
         read.log.forget(b, &now).unwrap();
         assert_eq!(eitri::fs::read(b, &name).unwrap(), bytes);
         assert_eq!(places(b, &dir), found(&now), "it reads its own file");
@@ -556,10 +555,45 @@ fn an_update_and_the_way_back_keep_the_places() {
         let mut read = open(new);
         assert_eq!(read.found, found(&back));
         read.log.anew(b, &back).unwrap();
-        read.log.ended(b).unwrap();
-        // after its normal end no file of the old version is left
-        assert_eq!(open(old).found, Found::Never);
         assert_eq!(open(new).found, found(&back));
+    })
+    .unwrap();
+}
+
+// Proves: the file that the version before wrote (c78: the format before) is byte for byte there after many starts of
+// this one, so a way back finds its windows and tabs; forward again takes what was done there; and a forget leaves
+// nothing for a way back.
+#[test]
+fn a_way_back_after_many_starts_finds_the_places() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let dir = folder(&sb);
+        let before = FORMAT - 1;
+        let open_before = || PlacesLog::open_as(b, &dir, before).unwrap();
+        open_before().log.anew(b, &all()).unwrap();
+        let name = files(b, &dir).remove(0);
+        let bytes = eitri::fs::read(b, &name).unwrap();
+        let mut now = all();
+        for next in [2_000, 2_001, 2_002] {
+            now.next = next;
+            let mut read = PlacesLog::open(b, &dir).unwrap();
+            read.log.anew(b, &now).unwrap();
+        }
+        assert_eq!(eitri::fs::read(b, &name).unwrap(), bytes);
+        let mut read = open_before();
+        assert_eq!(read.found, found(&all()));
+        let mut back = all();
+        back.next = 3_000;
+        read.log.anew(b, &back).unwrap();
+        drop(read);
+        // forward again: the newer state, and the next way back finds it too
+        let mut read = PlacesLog::open(b, &dir).unwrap();
+        assert_eq!(read.found, found(&back));
+        read.log.anew(b, &back).unwrap();
+        assert_eq!(open_before().found, found(&back));
+        assert_eq!(files(b, &dir).len(), 2);
+        read.log.forget(b, &now).unwrap();
+        assert_eq!(open_before().found, Found::Never);
     })
     .unwrap();
 }

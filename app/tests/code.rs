@@ -125,6 +125,66 @@ fn a_format_asks_for_the_indent_that_the_file_uses() {
     .unwrap();
 }
 
+/// An empty file takes its indent from `.editorconfig`, for Tab, a new line and Format; a file with an indent of its own
+/// keeps it.
+#[test]
+fn editorconfig_gives_an_empty_file_its_indent() {
+    saman::entry(|b| {
+        for (style, text, wrote, size, spaces) in [
+            ("indent_style = tab", "", "\ta\n\t\tb", 4, false),
+            (
+                "indent_style = space\nindent_size = 2",
+                "",
+                "  a\n    b",
+                2,
+                true,
+            ),
+            (
+                "indent_style = tab",
+                "x\n   y\n",
+                "   ax\n      b\n   y\n",
+                3,
+                true,
+            ),
+        ] {
+            let rt = pool();
+            let dir = tempfile::tempdir().unwrap();
+            let config = format!("root = true\n[*]\n{style}\n");
+            eitri::fs::write(b, dir.path().join(".editorconfig"), config).unwrap();
+            let (mut stub, mut app, file) = file_of(b, &rt, dir.path(), text);
+            stub.hold("lsp/format");
+            at_the_word(&mut app, b);
+            press(&mut app, b, Named::Home);
+            press(&mut app, b, Named::Tab);
+            key(&mut app, b, KeyEvent::ch('a'));
+            if !text.is_empty() {
+                press(&mut app, b, Named::End);
+            }
+            press(&mut app, b, Named::Enter);
+            press(&mut app, b, Named::Tab);
+            key(&mut app, b, KeyEvent::ch('b'));
+            key(&mut app, b, KeyEvent::ctrl('s'));
+            app.settle_saves();
+            common::turn(&mut app, b, 1);
+            assert_eq!(
+                eitri::fs::read_to_string(b, &file).unwrap(),
+                wrote,
+                "{style}"
+            );
+            key(&mut app, b, lykill::parse_chord("shift+alt+f").unwrap()[0]);
+            let asked = rt.drive(requested(&mut stub, "lsp/format"));
+            let p = &asked["params"];
+            assert_eq!(
+                (&p["tab_size"], &p["spaces"]),
+                (&json!(size), &json!(spaces)),
+                "{style}"
+            );
+            drop((stub, app, rt));
+        }
+    })
+    .unwrap();
+}
+
 /// Enter on a refused fix says why; beside one that can be applied, the mark starts on that one.
 #[test]
 fn enter_on_a_refused_fix_says_why() {

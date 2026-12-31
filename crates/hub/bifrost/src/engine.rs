@@ -131,6 +131,11 @@ pub trait Ledger: Send + Sync {
     fn spent(&self, job: &str) -> BoxFuture<'_, Result<f64, String>>;
     /// Record one completed request. Failures are the ledger's to log; the gateway goes on.
     fn record(&self, row: SpendRow) -> BoxFuture<'_, ()>;
+    /// The USD limit that the user set over `job` and what was spent under it, when that limit is used up. A
+    /// registration's budget is what was left to it, so a refusal must not name that figure.
+    fn cap(&self, _job: &str) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 /// One attempt as it goes upstream, for a [`Tap`]. Every held key in `body` and `client` is already `$SECRET`
@@ -482,11 +487,16 @@ impl Gateway {
                         spent,
                         budget: limit,
                     });
-                    let r = Refusal::new(
-                        429,
-                        "budget_exceeded",
-                        format!("the job's budget ({limit} USD) is spent"),
-                    );
+                    let words = match self.ledger.cap(job) {
+                        // to six places: a sum of prices has a long tail
+                        Some((cap, used)) => format!(
+                            "the job's budget ({cap} USD) is spent: {} USD has been spent",
+                            (used * 1e6).round() / 1e6
+                        ),
+                        None if limit <= 0.0 => "the job's budget is spent".to_owned(),
+                        None => format!("the job's budget ({limit} USD) is spent"),
+                    };
+                    let r = Refusal::new(429, "budget_exceeded", words);
                     return refuse(&r, &parts, incoming);
                 }
                 Ok(_) => {}
