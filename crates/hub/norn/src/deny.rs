@@ -974,12 +974,23 @@ impl DenyList {
     /// Whether this list may deny a path under ROOT, canonical: false only when none can be. Links are not followed: for a
     /// reader that never reads through one. An entry for a file reaches the hidden files of its mirror ([`crate::hidden`]).
     pub fn reaches(&self, b: &saman::Blocking, root: &Path) -> bool {
-        overlap(&self.org, root)
-            || self.sessions.iter().any(|s| overlap(s, root))
-            || self.user.iter().any(|e| overlap(e.zone(), root))
-            // ROOT or an entry is in a linked worktree: the entry can hold in another checkout
-            || worktrees::crosses(b, root, &self.user.iter().collect::<Vec<_>>())
-            || hidden::file_of(root).is_some_and(|file| self.reaches(b, &file))
+        self.may_hold(root) || self.crosses(b, root)
+    }
+
+    /// [`DenyList::reaches`] of one path by its names alone, with no look at the disk. A reader of many paths of one root
+    /// asks [`DenyList::crosses`] of the root once, and this of each path.
+    pub fn may_hold(&self, path: &Path) -> bool {
+        overlap(&self.org, path)
+            || self.sessions.iter().any(|s| overlap(s, path))
+            || self.user.iter().any(|e| overlap(e.zone(), path))
+            || worktrees::named(&self.user, path)
+            || hidden::file_of(path).is_some_and(|file| self.may_hold(&file))
+    }
+
+    /// Whether ROOT or an entry is in a linked worktree, so an entry can hold under ROOT from another checkout with
+    /// no name of a path that says so.
+    pub fn crosses(&self, b: &saman::Blocking, root: &Path) -> bool {
+        worktrees::crosses(b, root, &self.user.iter().collect::<Vec<_>>())
     }
 
     /// Whether OLD and this list may differ about being [`Verdict::Allowed`] for a path under ROOT, canonical. The opt-ins
@@ -1559,12 +1570,16 @@ fn user_entry(
         let warning = format!("{raw}: cannot be resolved; kept as written");
         return Ok((UserEntry { kind, path }, Some(warning)));
     };
-    let warning = match (kind, eitri::fs::metadata(b, &real)) {
-        (EntryKind::File, Ok(meta)) if meta.is_dir() => {
-            Some(format!("{raw}: a folder, listed as a file"))
+    let (kind, warning) = match (kind, eitri::fs::metadata(b, &real)) {
+        // taken as the folder that it is: a folder can be a whole checkout, a file cannot
+        (EntryKind::File, Ok(meta)) if meta.is_dir() => (
+            EntryKind::Folder,
+            Some(format!("{raw}: a folder, listed as a file")),
+        ),
+        (EntryKind::Folder, Ok(meta)) if !meta.is_dir() => {
+            (kind, Some(format!("{raw}: not a folder")))
         }
-        (EntryKind::Folder, Ok(meta)) if !meta.is_dir() => Some(format!("{raw}: not a folder")),
-        _ => None,
+        _ => (kind, None),
     };
     Ok((UserEntry { kind, path: real }, warning))
 }

@@ -56,9 +56,16 @@ type Seen = (i64, String, bool);
 
 impl Inner {
     /// Whether LIST keeps REL under ROOT out; asks the disk only for a path that an entry of the list is near.
-    fn denied_by(list: &DenyList, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
+    /// CROSSES is [`DenyList::crosses`] of ROOT, asked once for all its paths.
+    fn denied_by(
+        list: &DenyList,
+        b: &saman::Blocking,
+        root: &Path,
+        rel: &str,
+        crosses: bool,
+    ) -> bool {
         let at = root.join(rel);
-        list.reaches(b, &at) && list.check(b, &at) != Verdict::Allowed
+        (crosses || list.may_hold(&at)) && list.check(b, &at) != Verdict::Allowed
     }
 
     /// Everything of the files that LIST denies or that the settings keep out, out of the project's stores.
@@ -104,9 +111,12 @@ impl Inner {
             let (names, words): (Vec<String>, Vec<String>) = saman::blocking::FS
                 .run("muninn-deny-history", move |b| {
                     let (mut names, mut words) = (Vec::new(), Vec::new());
+                    let crosses = list.crosses(b, &base);
                     for p in kept {
                         let treat = new_rules.as_ref().map(|r| r.treat(b, &p));
-                        if treat == Some(Treat::Names) || Inner::denied_by(&list, b, &base, &p) {
+                        if treat == Some(Treat::Names)
+                            || Inner::denied_by(&list, b, &base, &p, crosses)
+                        {
                             names.push(p);
                         } else if treat == Some(Treat::Keyword) {
                             words.push(p);
@@ -226,9 +236,14 @@ impl Inner {
         let (list, base, rules) = (list.clone(), self.base.clone(), rules.cloned());
         Ok(saman::blocking::FS
             .run("muninn-deny-rows", move |b| {
+                let linked: HashMap<&Path, bool> = std::iter::once(base.as_path())
+                    .chain(trees.iter().map(|(_, root)| root.as_path()))
+                    .map(|root| (root, list.crosses(b, root)))
+                    .collect();
                 changes_of(&rows, &base, &trees, |root, rel| {
+                    let crosses = linked.get(root).copied().unwrap_or(true);
                     rules.as_ref().is_some_and(|r| r.drops(b, rel))
-                        || Inner::denied_by(&list, b, root, rel)
+                        || Inner::denied_by(&list, b, root, rel, crosses)
                 })
             })
             .await?)

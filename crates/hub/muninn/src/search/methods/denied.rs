@@ -632,9 +632,15 @@ pub(super) fn may_give(list: &DenyList, b: &saman::Blocking, path: &Path) -> boo
 
 /// Whether REL under ROOT, canonical, may be named in an answer. Asks the disk only for a path that an entry of LIST is
 /// near, so a list of every file of a project can be asked.
-pub(super) fn may_name(list: &DenyList, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
+pub(super) fn may_name(
+    list: &DenyList,
+    b: &saman::Blocking,
+    root: &Path,
+    rel: &str,
+    crosses: bool,
+) -> bool {
     let at = root.join(rel);
-    !list.reaches(b, &at) || list.refusal(b, &at).is_none()
+    !(crosses || list.may_hold(&at)) || list.refusal(b, &at).is_none()
 }
 
 #[cfg(test)]

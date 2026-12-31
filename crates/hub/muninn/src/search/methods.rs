@@ -2759,7 +2759,8 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
         let mut list = hrafn::rank::names(b, &root, false, hrafn::files::Caller::Agent, &[])
             .map_err(internal)?;
         // out before the ranking, so a name that is kept out takes no place of another one
-        list.retain(|name| !out.has(b, name) && denied::may_name(&deny, b, &real, name));
+        let crosses = deny.crosses(b, &real);
+        list.retain(|name| !out.has(b, name) && denied::may_name(&deny, b, &real, name, crosses));
         let list = hrafn::rank::NameList::new(list);
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let top = if by_name {

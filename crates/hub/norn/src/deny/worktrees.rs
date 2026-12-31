@@ -7,7 +7,7 @@
 
 use super::{EntryKind, UserEntry, fold, wildcard};
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The reason of a denial for a path of another checkout.
 pub(super) const COVERED: &str = "personal notes (your deny list)";
@@ -116,10 +116,15 @@ fn listed(b: &saman::Blocking, common: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether TOP is a checkout of the repository with the common dir COMMON, by either side; none: it cannot be known.
+/// A folder whose `.git` is a folder is a main checkout of its own: no list of another one is read for it.
 fn same_repository(b: &saman::Blocking, top: &Path, common: &Path) -> Option<bool> {
     let says = checkout(b, top);
     if matches!(&says, Checkout::Of(c) if c == common) {
         return Some(true);
+    }
+    let own = || eitri::fs::symlink_metadata(b, top.join(".git")).is_ok_and(|m| m.is_dir());
+    if matches!(says, Checkout::Of(_)) && own() {
+        return Some(false);
     }
     if listed(b, common).iter().any(|t| *fold(t) == *fold(top)) {
         return Some(true);
@@ -141,6 +146,41 @@ fn pattern(entry: &UserEntry) -> Option<String> {
         .map(|n| n.to_string_lossy().into_owned())
 }
 
+/// The places where a tail of ENTRY's folder stands in the folded path PARTS, followed for a glob by a name that its
+/// pattern takes: for each, the folder above the tail in the entry and the one before it in the path. By name alone.
+fn places(entry: &UserEntry, parts: &[Component<'_>]) -> Vec<(PathBuf, PathBuf)> {
+    let zone = fold(entry.zone());
+    let zone: Vec<_> = zone.components().collect();
+    let pattern = pattern(entry);
+    let mut found = Vec::new();
+    // a file or a folder with no tail names a whole checkout: `covers` asks that apart
+    let least = usize::from(pattern.is_none());
+    for k in least..zone.len() {
+        let (above, tail) = zone.split_at(zone.len() - k);
+        for i in 1..=parts.len().saturating_sub(k) {
+            if parts[i..i + k] != *tail {
+                continue;
+            }
+            if let Some(pattern) = &pattern
+                && !parts
+                    .get(i + k)
+                    .is_some_and(|name| wildcard(pattern, &name.as_os_str().to_string_lossy()))
+            {
+                continue;
+            }
+            found.push((above.iter().collect(), parts[..i].iter().collect()));
+        }
+    }
+    found
+}
+
+/// Whether the names of PATH alone say that an entry of USER can cover it from another checkout.
+pub(super) fn named(user: &[UserEntry], path: &Path) -> bool {
+    let path = fold(path);
+    let parts: Vec<_> = path.components().collect();
+    user.iter().any(|entry| !places(entry, &parts).is_empty())
+}
+
 /// Why an entry of USER covers the real path PATH through another checkout of its repository; none when none does.
 pub(super) fn covers(
     b: &saman::Blocking,
@@ -156,40 +196,21 @@ pub(super) fn covers(
     let mut unknown = false;
     // by name: a tail of the entry's folder stands in PATH, followed for a glob by a name that its pattern takes
     for entry in user {
-        let zone = fold(entry.zone());
-        let zone: Vec<_> = zone.components().collect();
-        let pattern = pattern(entry);
-        // a file or a folder with no tail names a whole checkout: below
-        let least = usize::from(pattern.is_none());
-        for k in least..zone.len() {
-            let (above, tail) = zone.split_at(zone.len() - k);
-            for i in 1..=parts.len().saturating_sub(k) {
-                if parts[i..i + k] != *tail {
-                    continue;
-                }
-                if let Some(pattern) = &pattern
-                    && !parts
-                        .get(i + k)
-                        .is_some_and(|name| wildcard(pattern, &name.as_os_str().to_string_lossy()))
-                {
-                    continue;
-                }
-                let theirs: PathBuf = above.iter().collect();
-                let ours: PathBuf = parts[..i].iter().collect();
-                match checkout(b, &theirs) {
-                    Checkout::No => {}
-                    Checkout::Unknown => unknown = true,
-                    Checkout::Of(common) => match same_repository(b, &ours, &common) {
-                        Some(true) => return Some(COVERED),
-                        Some(false) => {}
-                        None => unknown = true,
-                    },
-                }
+        for (theirs, ours) in places(entry, &parts) {
+            match checkout(b, &theirs) {
+                Checkout::No => {}
+                Checkout::Unknown => unknown = true,
+                Checkout::Of(common) => match same_repository(b, &ours, &common) {
+                    Some(true) => return Some(COVERED),
+                    Some(false) => {}
+                    None => unknown = true,
+                },
             }
         }
     }
-    // an entry that is a whole checkout, or a folder above repositories
-    let folders = || user.iter().filter(|e| e.kind != EntryKind::Glob);
+    // a folder that is a whole checkout, or one above repositories: no name of the path says it, so its `.git` is looked
+    // for
+    let folders = || user.iter().filter(|e| e.kind == EntryKind::Folder);
     if folders().next().is_some()
         && let Some(top) = nearest(b, &path)
     {
