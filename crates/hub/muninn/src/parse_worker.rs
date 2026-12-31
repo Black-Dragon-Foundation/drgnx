@@ -354,6 +354,22 @@ impl Copies {
     }
 }
 
+/// KILL of a worker, and after it the end of its COPIES, once. A caller has no runtime of its own, so the blocking call
+/// is made inside ours: it is spawned where it is made.
+fn and_end(mut kill: Box<dyn FnMut() + Send>, copies: Copies) -> Box<dyn FnMut() + Send> {
+    let mut copies = Some(copies);
+    Box::new(move || {
+        kill();
+        if let Some(copies) = copies.take() {
+            annall::done(
+                runtime()
+                    .drive(async move { crate::clock::blocking(move |b| copies.end(b)).await }),
+                "the end of a grammar's copies",
+            );
+        }
+    })
+}
+
 /// A child that loads a fetched grammar, ready to start: its spawn spec, the status pipe's read end (to hold while the
 /// child runs) and its files (to end after it).
 struct Ready {
@@ -694,18 +710,7 @@ impl Sandboxed {
         dspec.stdin_null = false;
         match Self::spawned(dspec, status, colours) {
             Ok(mut started) => {
-                let mut kill = started.kill;
-                let mut copies = Some(copies);
-                started.kill = Box::new(move || {
-                    kill();
-                    // after the end of the worker, once
-                    if let Some(copies) = copies.take() {
-                        annall::done(
-                            runtime().drive(crate::clock::blocking(move |b| copies.end(b))),
-                            "the end of a grammar's copies",
-                        );
-                    }
-                });
+                started.kill = and_end(started.kill, copies);
                 Ok(started)
             }
             Err(e) => {
@@ -1344,6 +1349,25 @@ mod tests {
         for (cores, limit, at_once) in cases {
             assert_eq!(workers_at_once(cores, limit), at_once, "{cores} {limit:?}");
         }
+    }
+
+    /// test-pattern: example rows. Catches: the end of a parser's process panics on a thread with no runtime, and the
+    /// private copy of its library stays.
+    #[test]
+    fn a_worker_that_ends_on_a_thread_with_no_runtime_takes_its_copies_with_it() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let lib = dir.path().join("parser.so");
+            eitri::fs::write(b, &lib, b"a library").unwrap();
+            let copies = Copies::make(b, &dir.path().join("copies"), &[lib]).unwrap();
+            let own = copies.dir.clone();
+            assert!(eitri::fs::is_file(b, &copies.files[0]));
+            let mut kill = and_end(Box::new(|| {}), copies);
+            kill();
+            kill();
+            assert!(!eitri::fs::present(b, &own));
+        })
+        .unwrap();
     }
 
     /// test-pattern: example rows. git's child gets the address of the fetch's own proxy and no other word of a proxy.

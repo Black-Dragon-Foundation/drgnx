@@ -583,7 +583,10 @@ mod tests {
             .flat_map(|q| q.lines)
             .map(|l| l.state)
             .collect();
-        assert_eq!(states, ["ready", "building"]);
+        assert_eq!(
+            states,
+            ["ready", "building its parser: this can take some minutes"]
+        );
         let q = progress(&of(ShelfState::Failed, ShelfState::Installed), &ids, None);
         // only the failed one is listed
         assert_eq!(q.map(|q| (q.kind, q.lines.len())), Some(("offline", 1)));

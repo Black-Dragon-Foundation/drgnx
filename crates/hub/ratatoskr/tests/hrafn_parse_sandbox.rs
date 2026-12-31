@@ -883,8 +883,16 @@ fn a_language_added_by_address_has_its_definitions_found_until_it_is_removed() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let commit = "1".repeat(40);
-        let source = fx.p("sources").join("json").join(&commit);
+        // the JSON grammar's source under a name of the extension's own: the names of our grammars are ours alone
+        let source = fx.p("sources").join("made").join(&commit);
         json_source(b, &source.join("src"));
+        let parser = source.join("src").join("parser.c");
+        let mut c = eitri::read_string(b, &parser, 8 << 20).unwrap();
+        c.push_str(
+            "\n__attribute__((visibility(\"default\"))) const TSLanguage *tree_sitter_made(void) \
+             { return tree_sitter_json(); }\n",
+        );
+        eitri::replace_file(b, &parser, c.as_bytes()).unwrap();
         let tree_sha256 = skald::job::tree_hash(b, &source).unwrap();
         // the extension as it is at its address, in a copy of the repositories with a signed list
         let copy = fx.p("copy");
@@ -900,7 +908,7 @@ fn a_language_added_by_address_has_its_definitions_found_until_it_is_removed() {
             at.join("pack.toml"),
             &format!(
                 "schema = 1\nsummary = \"s\"\n[files]\nextensions = [\"made\"]\n[[grammars]]\n\
-                 name = \"json\"\nrepo = \"https://example.org/tree-sitter-json\"\ncommit = \"{commit}\"\n\
+                 name = \"made\"\nrepo = \"https://example.org/tree-sitter-made\"\ncommit = \"{commit}\"\n\
                  tree_sha256 = \"{tree_sha256}\"\n[hrafn]\nlang = \"made\"\n\
                  chunks = \"queries/chunks.scm\"\n"
             ),

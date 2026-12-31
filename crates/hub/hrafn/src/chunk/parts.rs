@@ -369,9 +369,8 @@ mod tests {
                 assert_eq!(has(name), (true, true), "{name}");
             }
             assert_eq!(has("elisp"), (true, false));
-            for name in ["shell", "json", "yaml", "toml", "markdown", "dockerfile"] {
-                assert_eq!(has(name), (false, false), "{name}");
-            }
+            // JSON, YAML, TOML, Markdown and Dockerfile have no `[hrafn]` language: this set holds no grammar of theirs
+            assert_eq!(has("shell"), (false, false));
         })
         .unwrap();
     }

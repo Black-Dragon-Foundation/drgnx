@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrafn::aside::Body;
-use laekr::host::{Host, ServerAsk, ServerSaid, ServerWhat};
+use laekr::host::{ServerAsk, ServerSaid, ServerWhat};
 use laekr::overlay::rename::words_at;
 use mimir::Fail;
 use serde_json::{Value, json};
@@ -20,6 +20,17 @@ const DEFINITIONS_MOST: usize = 5;
 /// The most of a file that is read for the place of a name.
 const TEXT_MOST: u64 = 2 << 20;
 
+/// Whether each of PATHS stays out of a server and of an answer: a file of the user's deny list, or one with the name of
+/// a secret.
+async fn kept_out(f: &Front, paths: &[PathBuf]) -> villa::Result<Vec<bool>> {
+    let mut kept = Vec::with_capacity(paths.len());
+    for path in paths {
+        let why = einherjar::host::Host::why_private(f, path.clone()).await?;
+        kept.push(why.is_some());
+    }
+    Ok(kept)
+}
+
 /// The texts of the overlay that SESSION has in ROOT, as a server gets them.
 async fn texts_of(
     f: &Front,
@@ -31,10 +42,10 @@ async fn texts_of(
         None => Vec::new(),
     };
     let paths: Vec<PathBuf> = overlay.iter().map(|(p, _)| root.join(p)).collect();
-    let kept = Host::refusals(f, paths.clone()).await?;
+    let kept = kept_out(f, &paths).await?;
     let mut over = BTreeMap::new();
-    for (((_, body), path), why) in overlay.into_iter().zip(paths).zip(kept) {
-        if let (Body::Text(text), None) = (body, why)
+    for (((_, body), path), kept) in overlay.into_iter().zip(paths).zip(kept) {
+        if let (Body::Text(text), false) = (body, kept)
             && let Ok(text) = std::str::from_utf8(&text)
         {
             over.insert(path, text.to_owned());
@@ -90,10 +101,10 @@ pub(crate) async fn type_of(
     name: &str,
 ) -> Result<String, Fail> {
     let abs = root.join(path);
-    let kept = Host::refusals(f, vec![abs.clone()])
+    let kept = kept_out(f, std::slice::from_ref(&abs))
         .await
         .map_err(Fail::from)?;
-    if kept.iter().any(Option::is_some) {
+    if kept.contains(&true) {
         return Err(Fail::refused("that file is kept out"));
     }
     let server = match crate::language_servers::here(f, root, &abs).await {

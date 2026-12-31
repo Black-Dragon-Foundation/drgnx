@@ -103,15 +103,13 @@ fn a_changed_language_of_the_download_says_that_a_newer_one_exists() {
     .unwrap();
 }
 
-/// `far` VERSION in COPY with the grammar `rust` at our commit, from another repository.
+/// `far` VERSION in COPY with a grammar of its own, `far`.
 fn write_parser(b: &saman::Blocking, copy: &Path, version: &str) -> String {
     write(b, copy, "far", version, "[\"serve\"]");
     let at = copy.join("far");
-    let commit = &skald::builtin::get("rust").unwrap().grammars[0].commit;
-    let commit = commit.as_deref().unwrap();
     let pack = format!(
-        "schema = 1\nsummary = \"s\"\n[files]\nextensions = [\"m1\", \"farx\"]\n[[grammars]]\nname = \"rust\"\n\
-         repo = \"https://example.org/their-rust\"\ncommit = \"{commit}\"\ntree_sha256 = \"{}\"\n\
+        "schema = 1\nsummary = \"s\"\n[files]\nextensions = [\"m1\", \"farx\"]\n[[grammars]]\nname = \"far\"\n\
+         repo = \"https://example.org/their-far\"\ncommit = \"{COMMIT}\"\ntree_sha256 = \"{}\"\n\
          [hrafn]\nlang = \"far\"\nchunks = \"queries/chunks.scm\"\n",
         "0".repeat(64)
     );
@@ -177,7 +175,7 @@ fn an_update_without_its_parser_keeps_the_one_before() {
             ],
             1,
         );
-        let first = skald::foreign::folder(&data, "far", &one).join("rust/parser.so");
+        let first = skald::foreign::folder(&data, "far", &one).join("far/parser.so");
         let serves = || {
             let fetched = crate::parse_worker::fetched(b, &env);
             fetched.into_iter().map(|f| f.spec.lib).collect::<Vec<_>>()
@@ -220,7 +218,7 @@ fn add_far(folder: &AbsPath, hash: &str) -> ShelfAdd {
     }
 }
 
-/// A stranger names our grammar and our commit: his library never comes where the editor opens one.
+/// A stranger's library never comes where the editor opens one, and he cannot give a grammar the name of ours.
 #[test]
 fn a_foreign_parser_has_its_own_folder() {
     saman::entry(|b| {
@@ -229,6 +227,13 @@ fn a_foreign_parser_has_its_own_folder() {
         let own = write(b, &copy, "own", "1", "[\"serve\"]");
         list(b, &copy, 1, "1", &own, "");
         let hash = write_parser(b, &copy, "1");
+        let pack = copy.join("far").join("pack.toml");
+        let text = eitri::fs::read_to_string(b, &pack).unwrap();
+        let ours = text.replace("name = \"far\"", "name = \"rust\"");
+        eitri::fs::write(b, &pack, ours).unwrap();
+        let refused = shelf.inspect(b, inspect(&folder, None, Some(FAR)));
+        assert!(refused.is_err() || refused.is_ok_and(|c| c.refused.is_some()));
+        eitri::fs::write(b, &pack, text).unwrap();
         let says = Arc::default();
         compiles(&shelf, Arc::clone(&says));
         shelf.add(b, add_far(&folder, &hash)).unwrap();
@@ -244,7 +249,7 @@ fn a_foreign_parser_has_its_own_folder() {
                 .parsers
                 .is_empty()
         );
-        let at = skald::foreign::folder(&data, "far", &hash).join("rust");
+        let at = skald::foreign::folder(&data, "far", &hash).join("far");
         assert!(eitri::fs::is_file(b, at.join("parser.so")));
         assert!(eitri::fs::is_file(b, at.join("built.toml")));
         let row = shelf
