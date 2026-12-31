@@ -79,6 +79,7 @@ const fn row(
 #[rustfmt::skip]
 pub const ROWS: &[Row] = &[
     row("agents.profiles", "Agent profiles", "Agents", "", false),
+    row("agents.programs", "What a program of an agent may call", "Agents", "", false),
     row("agents.default", "Default agent", "Agents", "", false),
     row("agents.mcp", "MCP servers for agents", "Agents", "", false),
     row("agents.routes", "Profiles for each job role", "Agents", "", false),
