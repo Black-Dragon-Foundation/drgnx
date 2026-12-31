@@ -1,4 +1,4 @@
-//! Work (docs/guide/work-space.md): the tasks of the open project as one tree, as a board, and one task with its acts.
+//! Work (docs/guide/work.md): the tasks of the open project as one tree, as a board, and one task with its acts.
 //! The hub is the one writer of the tasks. [`feed`] holds the one copy of its outline, [`state`] says what the copy
 //! means, [`page`] draws it, and this module is the one writer of what a surface shows: its open branches, its
 //! selection, its filter and the field that asks. An act shows only when the hub wrote it.
@@ -40,8 +40,10 @@ const UNDONE: usize = 20;
 const CARDS: usize = 200;
 
 /// What a call of the Work view told.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Told(Got);
 
+#[derive(Clone, Debug, PartialEq)]
 enum Got {
     Changed(Vec<String>),
     Resync,
@@ -122,6 +124,8 @@ struct Surface {
     cards: Vec<Card>,
     columns: [Vec<Card>; 5],
     read: DetailData,
+    words: Vec<Card>,
+    own_words: Vec<(u64, Obj<Line>)>,
     own: Vec<(u64, Obj<Line>)>,
     own_columns: [Vec<(u64, Obj<Line>)>; 5],
 }
@@ -178,6 +182,7 @@ impl Work {
             ],
             words: e.state(slab, String::new()),
             entry: e.state(slab, String::new()),
+            read: e.list::<Line>(),
         }
     }
 
@@ -199,6 +204,8 @@ impl Work {
             cards: Vec::new(),
             columns: Default::default(),
             read: DetailData::default(),
+            words: Vec::new(),
+            own_words: Vec::new(),
             own: Vec::new(),
             own_columns: Default::default(),
         }
@@ -552,7 +559,8 @@ impl App {
             })
             .unwrap_or_default();
         let read = s.selected.clone().filter(|_| s.detail);
-        let detail = read.as_ref().map(|id| self.detail_of(tree, id, asks));
+        let shown_task = read.as_ref().map(|id| self.detail_of(tree, id, asks));
+        let (detail, body) = shown_task.unzip();
         let need_read = read
             .clone()
             .filter(|id| self.work.entity.as_ref().is_none_or(|(e, _)| e != id));
@@ -608,6 +616,17 @@ impl App {
             });
             changed = true;
         }
+        if let Some(body) = body.filter(|b| *b != s.words) {
+            s.words.clone_from(&body);
+            s.own_words = write_cards(
+                &mut self.engine,
+                s.core.read,
+                &s.own_words,
+                body,
+                &mut self.work.spare_lines,
+            );
+            changed = true;
+        }
         if cards != s.cards {
             s.cards.clone_from(&cards);
             s.own = write_cards(
@@ -640,9 +659,9 @@ impl App {
     }
 
     /// What the page of task ID shows: the row of the outline, and what `graph/entity` said of it.
-    fn detail_of(&self, tree: &Tree, id: &str, asks: &BTreeSet<String>) -> DetailData {
+    fn detail_of(&self, tree: &Tree, id: &str, asks: &BTreeSet<String>) -> (DetailData, Vec<Card>) {
         let Some(r) = tree.get(id) else {
-            return DetailData::default();
+            return (DetailData::default(), Vec::new());
         };
         let mut meta = vec![state::state_of(r, asks).words().to_owned()];
         meta.push(status_words(&r.state).to_owned());
@@ -688,18 +707,35 @@ impl App {
         let parts: Vec<String> = parts
             .map(|c| format!("{} \u{b7} {}", c.title, state::state_of(c, asks).words()))
             .collect();
-        DetailData {
+        let mut body = Vec::new();
+        let words = |title: &str, level: u32| Card {
+            title: title.to_owned(),
+            level,
+            ..Card::default()
+        };
+        for (title, lines) in [
+            ("", vec![text]),
+            ("Acceptance", vec![accept]),
+            ("Parts", parts),
+            ("Links", links),
+            ("Notes", notes),
+        ] {
+            if lines.iter().all(String::is_empty) {
+                continue;
+            }
+            if !title.is_empty() {
+                body.push(words(title, 1));
+            }
+            body.extend(lines.iter().map(|l| words(l, 0)));
+        }
+        let head = DetailData {
             crumbs: state::path_words(tree, id),
             title: r.title.clone(),
             meta: meta.join(" \u{b7} "),
-            text,
-            accept,
-            parts,
-            links,
-            notes,
             acts: !r.from_file && r.kind == OutlineKind::Task,
             held: r.holder.as_ref().is_some_and(|h| h.kind != "user"),
-        }
+        };
+        (head, body)
     }
 
     /// Tab TAB of window OS has the view, in the document NAME.
@@ -721,7 +757,8 @@ impl App {
             return;
         };
         let core = s.core;
-        let lines: Vec<_> = std::iter::once((core.lines, s.own))
+        let lines: Vec<_> = [(core.lines, s.own), (core.read, s.own_words)]
+            .into_iter()
             .chain(core.columns.into_iter().zip(s.own_columns))
             .collect();
         self.engine.write(tafl::Origin::Model, |w| {

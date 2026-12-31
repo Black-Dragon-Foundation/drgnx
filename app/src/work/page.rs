@@ -12,9 +12,8 @@ use crate::models::Keep;
 
 /// The tab's width below which the task stands in the place of the list and not beside it.
 const BESIDE_FROM: f32 = 760.0;
-/// The width of the task beside the list, and of a column of the board at the least.
+/// The width of the task beside the list.
 const BESIDE: f32 = 360.0;
-const COLUMN: f32 = 180.0;
 
 /// One line of the list, or one card of the board.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -53,17 +52,12 @@ pub(super) struct HeadData {
     pub detail: bool,
 }
 
-/// The task that is read.
+/// The head of the task that is read; its words are lines below it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub(super) struct DetailData {
     pub crumbs: String,
     pub title: String,
     pub meta: String,
-    pub text: String,
-    pub accept: String,
-    pub parts: Vec<String>,
-    pub links: Vec<String>,
-    pub notes: Vec<String>,
     /// The hub lets the user change it (false: it comes from a plan file).
     pub acts: bool,
     /// An agent holds it: "Take it back".
@@ -105,6 +99,8 @@ pub(super) struct Core {
     pub detail: Obj<Detail>,
     pub lines: List<Line>,
     pub columns: [List<Line>; 5],
+    /// The words of the task that is read: a line with the level 1 is a heading.
+    pub read: List<Line>,
     /// The words of the filter.
     pub words: Cell<String>,
     /// The words of the field that asks.
@@ -194,7 +190,7 @@ fn body(ui: &mut Ui, core: Core, key: u64, wide: bool) {
                     ui.label(note).style(Style::State).role(Role::Status).wrap();
                 }
                 if *shown && !wide {
-                    detail(ui, core, key);
+                    detail(ui, core, key, false);
                     return;
                 }
                 ui.row(move |ui| {
@@ -210,7 +206,7 @@ fn body(ui: &mut Ui, core: Core, key: u64, wide: bool) {
                         .height(Size::Fill(1.0));
                     }
                     if *shown {
-                        detail(ui, core, key);
+                        detail(ui, core, key, true);
                     }
                 })
                 .gap(Lp(size::S3))
@@ -295,7 +291,6 @@ fn columns(ui: &mut Ui, core: Core, key: u64) {
                     .width(Size::Fill(1.0))
                     .height(Size::Fill(1.0));
                 })
-                .at_least(Lp(COLUMN))
                 .width(Size::Fill(1.0))
                 .height(Size::Fill(1.0));
             }
@@ -370,44 +365,53 @@ fn line(ui: &mut Ui, it: Obj<Line>) {
     );
 }
 
-fn detail(ui: &mut Ui, core: Core, key: u64) {
+/// The task that is read: WIDE: beside the list.
+fn detail(ui: &mut Ui, core: Core, key: u64, wide: bool) {
     let p = core.detail;
-    ui.scroll(move |ui| {
+    ui.column(move |ui| {
         ui.switch(
             move |r| p.data(r),
             move |ui, Keep(d)| {
-                ui.column(|ui| {
-                    ui.command_button("work.back")
-                        .words("Back")
-                        .tag(&button(key));
-                    if !d.crumbs.is_empty() {
-                        ui.label(&d.crumbs).style(Style::Small).wrap();
-                    }
-                    ui.label(&d.title).style(Style::LabelStrong).wrap();
-                    ui.label(&d.meta).style(Style::Small).wrap();
-                    if d.acts {
-                        acts(ui, key, d.held);
-                    } else {
-                        ui.label("It comes from a plan file: change it there.")
-                            .style(Style::Small)
-                            .wrap();
-                    }
-                    section(ui, "", std::slice::from_ref(&d.text));
-                    section(ui, "Acceptance", std::slice::from_ref(&d.accept));
-                    section(ui, "Parts", &d.parts);
-                    section(ui, "Links", &d.links);
-                    section(ui, "Notes", &d.notes);
-                })
-                .pad(Pad::all(size::S3))
-                .gap(Lp(size::S2))
-                .width(Size::Fill(1.0));
+                ui.command_button("work.back")
+                    .words("Back")
+                    .tag(&button(key));
+                if !d.crumbs.is_empty() {
+                    ui.label(&d.crumbs).style(Style::Small).wrap();
+                }
+                ui.label(&d.title).style(Style::LabelStrong).wrap();
+                ui.label(&d.meta).style(Style::Small).wrap();
+                if d.acts {
+                    acts(ui, key, d.held);
+                } else {
+                    ui.label("It comes from a plan file: change it there.")
+                        .style(Style::Small)
+                        .wrap();
+                }
             },
         );
+        ui.list(core.read, |ui, it: Obj<Line>| {
+            ui.switch(
+                move |r| it.card(r),
+                |ui, Keep(card)| {
+                    let block = ui.label(&card.title);
+                    if card.level > 0 {
+                        block.style(Style::LabelStrong);
+                    } else {
+                        block.wrap();
+                    }
+                },
+            );
+        })
+        .label("The task")
+        .width(Size::Fill(1.0))
+        .height(Size::Fill(1.0));
     })
-    .width(if key == 0 {
-        Size::Fill(1.0)
+    .pad(Pad::all(size::S3))
+    .gap(Lp(size::S2))
+    .width(if wide {
+        Size::Fixed(Lp(BESIDE))
     } else {
-        Size::Px(Lp(BESIDE))
+        Size::Fill(1.0)
     })
     .height(Size::Fill(1.0));
 }
@@ -436,17 +440,5 @@ fn acts(ui: &mut Ui, key: u64, held: bool) {
         ui.command_button("work.take-back")
             .words("Take it back")
             .tag(&button(key));
-    }
-}
-
-fn section(ui: &mut Ui, title: &str, lines: &[String]) {
-    if lines.iter().all(String::is_empty) {
-        return;
-    }
-    if !title.is_empty() {
-        ui.label(title).style(Style::LabelStrong);
-    }
-    for line in lines {
-        ui.label(line).wrap();
     }
 }
