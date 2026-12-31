@@ -242,6 +242,14 @@ gone, changed or replaced by a repository of its own. Not covered: a copy of a f
 names, and, for a listed folder that only holds repositories, a worktree elsewhere whose `.git` file was deleted or
 changed. On Linux an entry is case-sensitive: `Notes.txt` is not `notes.txt`.
 
+**The list protects a file by its name and place.** A copy of a listed file, or the file renamed to a name that is not
+on the list, is a file that the list does not know. A program with a free shell can make one, and drgnx does not cover
+that. A hard link is covered: a file with two names is compared with your listed files, and it is kept out when it is one
+of them. Three cases are not found this way: the listed name was deleted or replaced while the second name stayed; a
+clone's copy; and a file in a checkout that git does not list. drgnx looks before it reads a file, so a program that can
+write the folder can put a second name in its place in between. When a listed folder cannot be read, or holds more than
+100,000 names, drgnx cannot tell, and keeps out each file that has a second name; the reason names the entry.
+
 **What was not searched.** An answer with no results says when files were left out, and so does an answer for a file
 that `path` names: `not searched: files that rules leave out` (`code op=why` on a path names the rule), or `not
 searched: dot paths and gitignored files` (`include_ignored: true` searches them). No file is named or counted, and a

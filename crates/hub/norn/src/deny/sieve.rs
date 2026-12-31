@@ -1,16 +1,21 @@
 //! The deny list for the many names of one question, without a look at the disk for each name.
 //!
-//! [`DenyList::check`] stays the one rule. A [`Sieve`] only ever says "the check allows this path", and only when all of
-//! this holds: the folder of the path is named by its real name and the check allows a name there that nothing of the list
+//! [`DenyList::check`] stays the one rule. A [`Sieve`] only ever says "the check allows this path" or "ask the check".
+//! [`Sieve::clears`] says the first only when all of this holds: the folder of the path is named by its real name and the check allows a name there that nothing of the list
 //! knows; the path is a plain file in that folder (it is there and it is no link); and no entry, session folder, listed
 //! checkout or hidden-file name says anything of its name. Else the caller asks the check. What it knows of a folder is
 //! worked out once, and it lives as long as the question that made the sieve: nothing is kept between two questions.
+//!
+//! A sieve for text ([`Sieve::default`]) also looks at the file: one with a second name that is a listed file, or may be
+//! one, is not cleared (`second`). That look is before the file is opened: a program that can write the folder can put a
+//! second name in its place in between. A sieve for names alone ([`Sieve::names_only`]) does not look.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use super::second::Second;
 use super::{DenyList, EntryKind, Verdict, fold, wildcard, worktrees};
 use crate::hidden;
 
@@ -22,7 +27,10 @@ type Folder = Arc<Option<HashSet<OsString>>>;
 
 /// What one question knows of its list and of the folders it looked into.
 #[derive(Default)]
-pub struct Sieve(Mutex<Option<Arc<Work>>>);
+pub struct Sieve {
+    work: Mutex<Option<Arc<Work>>>,
+    names_only: bool,
+}
 
 /// One list, worked out.
 struct Work {
@@ -32,9 +40,31 @@ struct Work {
     /// The patterns of the glob entries.
     patterns: Vec<String>,
     folders: Mutex<HashMap<PathBuf, Folder>>,
+    second: Second,
 }
 
 impl Sieve {
+    /// The sieve of a question that gives out names and no text.
+    pub fn names_only() -> Sieve {
+        Sieve {
+            names_only: true,
+            ..Sieve::default()
+        }
+    }
+
+    /// [`DenyList::check`] of LIST for AT, with what the question already knows.
+    pub fn check(&self, b: &saman::Blocking, list: &Arc<DenyList>, at: &Path) -> Verdict {
+        if list.user.is_empty() {
+            return list.check(b, at);
+        }
+        list.check_with(b, at, &self.work(b, list).second)
+    }
+
+    /// Whether AT is, or may be, a listed file under a second name: its own name need not be near any entry.
+    pub fn second_name(&self, b: &saman::Blocking, list: &Arc<DenyList>, at: &Path) -> bool {
+        !list.user.is_empty() && self.work(b, list).second.why(b, &list.user, at).is_some()
+    }
+
     /// True only when [`DenyList::check`] of LIST allows AT. False says nothing: ask the check.
     pub fn clears(&self, b: &saman::Blocking, list: &Arc<DenyList>, at: &Path) -> bool {
         // with no entry the check itself costs little
@@ -57,16 +87,17 @@ impl Sieve {
             .as_ref()
             .as_ref()
             .is_some_and(|plain| plain.contains(name))
+            && (self.names_only || work.second.why(b, &list.user, at).is_none())
     }
 
     /// The work for LIST: the one of the last call, or a new one when the list changed.
     fn work(&self, b: &saman::Blocking, list: &Arc<DenyList>) -> Arc<Work> {
-        let last = saman::lock(&self.0).clone();
+        let last = saman::lock(&self.work).clone();
         if let Some(work) = last.filter(|w| Arc::ptr_eq(&w.list, list)) {
             return work;
         }
         let work = Arc::new(Work::of(b, list));
-        *saman::lock(&self.0) = Some(work.clone());
+        *saman::lock(&self.work) = Some(work.clone());
         work
     }
 }
@@ -106,6 +137,7 @@ impl Work {
             names,
             patterns,
             folders: Mutex::default(),
+            second: Second::default(),
         }
     }
 

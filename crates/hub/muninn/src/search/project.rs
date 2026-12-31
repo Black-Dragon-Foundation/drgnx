@@ -1795,7 +1795,7 @@ impl Inner {
     /// take every row out of the index.
     fn allowed_at(&self, b: &saman::Blocking, root: &Path, rel: &str, sieve: &Sieve) -> bool {
         let (list, at) = (self.deny.last_whole(), root.join(rel));
-        sieve.clears(b, &list, &at) || list.check(b, &at) == Verdict::Allowed
+        sieve.clears(b, &list, &at) || sieve.check(b, &list, &at) == Verdict::Allowed
     }
 
     /// Whether the user bypasses a problem of the deny-list. Nothing gets a vector then: a text that the right list denies

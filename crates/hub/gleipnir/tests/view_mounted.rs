@@ -155,6 +155,28 @@ fn a_normal_file_saved_by_rename_or_in_place_shows_its_new_text() {
     });
 }
 
+/// The program in the sandbox cannot give a listed file a second name, in the view or out of it: the view makes no link
+/// and renames nothing, and another folder is another file system.
+#[test]
+#[ignore = "needs /dev/fuse: the stage agent-sandbox"]
+fn a_listed_file_is_neither_linked_nor_renamed_through_the_view() {
+    run(|b| {
+        let fx = Fx::new(b, |root| put(b, &root.join("mine.txt"), "made up"));
+        fx.rule.list(&[&fx.root.join("mine.txt")]);
+        let kept = fx.at.join("mine.txt");
+        assert!(eitri::fs::hard_link(b, &kept, fx.at.join("second")).is_err());
+        assert!(eitri::fs::rename(b, &kept, fx.at.join("second")).is_err());
+        let out = fx.base.join("out");
+        let linked = eitri::fs::hard_link(b, &kept, &out).map_err(|e| e.kind());
+        assert_eq!(linked, Err(ErrorKind::CrossesDevices));
+        let moved = eitri::fs::rename(b, &kept, &out).map_err(|e| e.kind());
+        assert_eq!(moved, Err(ErrorKind::CrossesDevices));
+        assert_eq!(text(b, &fx.root.join("mine.txt")), "made up");
+        assert!(!eitri::fs::present(b, &out));
+        assert!(!eitri::fs::present(b, fx.root.join("second")));
+    });
+}
+
 /// The kernel keeps a size for a moment and cuts a read at it: an open right after a change must read the file of now.
 #[test]
 #[ignore = "needs /dev/fuse: the stage agent-sandbox"]

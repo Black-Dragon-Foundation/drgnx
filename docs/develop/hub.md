@@ -2576,6 +2576,9 @@ checkout read-only for it.
   folder once for the question and says only "the check allows this path", for a plain file whose name no entry of the
   list means; for all else the reader asks the check. A file that becomes a link after the folder was read is still
   named, and its text is not read: each read of the search follows no link.
+- **A second name** (a hard link) of a listed file is denied by the check: a file with more than one name is compared by
+  device and inode with the listed files, which a question finds once. A sieve for text looks before the file is opened,
+  so a program that can write the folder can put a second name there in between.
 - **A write** goes to the editor as `pair-apply` with a relative `ttl_ms` (2000) the editor counts from its arrival.
   `edit_file` travels as it is (the editor needs one match at apply time); `write_file` of an existing file needs a
   read the editor served to that session (`read_file`, `fs/read_text_file`), and is diffed into line hunks against it

@@ -67,8 +67,8 @@ impl Inner {
     ) -> bool {
         let at = root.join(rel);
         !sieve.clears(b, list, &at)
-            && (crosses || list.may_hold(&at))
-            && list.check(b, &at) != Verdict::Allowed
+            && (crosses || list.may_hold(&at) || sieve.second_name(b, list, &at))
+            && sieve.check(b, list, &at) != Verdict::Allowed
     }
 
     /// Everything of the files that LIST denies or that the settings keep out, out of the project's stores.

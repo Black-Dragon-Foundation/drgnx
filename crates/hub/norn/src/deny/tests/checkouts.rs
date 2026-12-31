@@ -150,6 +150,91 @@ fn the_sieve_clears_only_what_the_check_allows() {
     .unwrap();
 }
 
+/// A listed file under a second name is the listed file: a hard link to it is denied, for a file, a folder and a glob
+/// entry, and to the same path in another checkout. A file with two names that no entry names stays open.
+#[test]
+fn a_second_name_of_a_listed_file_is_denied() {
+    saman::entry(|b| {
+        let h = Home::new(b);
+        repository(b, &h, "p");
+        worktree(b, &h, "p/.git", "out/elsewhere");
+        for file in [
+            "p/secret.txt",
+            "p/den/deep/x",
+            "p/conf/a.ini",
+            "out/elsewhere/secret.txt",
+            "p/src/open.rs",
+        ] {
+            h.file(b, file);
+        }
+        for (original, second) in [
+            ("p/secret.txt", "p/src/a.rs"),
+            ("p/den/deep/x", "p/src/b.rs"),
+            ("p/conf/a.ini", "p/src/c.rs"),
+            ("out/elsewhere/secret.txt", "p/src/d.rs"),
+            ("p/src/open.rs", "p/src/twice.rs"),
+        ] {
+            let at = |rel: &str| h.path(&format!("$HOME/{rel}"));
+            eitri::fs::hard_link(b, at(original), at(second)).unwrap();
+        }
+        h.deny(
+            b,
+            json!([
+                {"kind": "file", "path": "~/p/secret.txt"},
+                {"kind": "folder", "path": "~/p/den"},
+                {"kind": "glob", "path": "~/p/conf/*.ini"},
+            ]),
+        );
+        let list = h.load(b);
+        for second in ["a", "b", "c", "d"] {
+            let at = h.path(&format!("$HOME/p/src/{second}.rs"));
+            assert!(list.refusal(b, &at).is_some(), "{second}.rs is open");
+        }
+        let open = h.path("$HOME/p/src/twice.rs");
+        assert_eq!(list.check(b, &open), Verdict::Allowed);
+        // the sieve of a question for text clears none of them, and one for names does not look
+        let list = std::sync::Arc::new(list);
+        let (text, names) = (Sieve::default(), Sieve::names_only());
+        for second in ["a", "b", "c", "d"] {
+            let at = h.path(&format!("$HOME/p/src/{second}.rs"));
+            assert!(!text.clears(b, &list, &at), "{second}.rs is cleared");
+            assert!(text.second_name(b, &list, &at), "{second}.rs");
+            assert!(matches!(text.check(b, &list, &at), Verdict::Denied { .. }));
+        }
+        assert!(text.clears(b, &list, &open));
+        assert!(names.clears(b, &list, &h.path("$HOME/p/src/a.rs")));
+    })
+    .unwrap();
+}
+
+/// A listed folder that cannot be read: nobody knows which files it holds, so each file with a second name is kept out,
+/// with a reason that names the entry. A file with one name is not.
+#[test]
+fn a_listed_folder_that_cannot_be_read_keeps_out_each_file_with_two_names() {
+    saman::entry(|b| {
+        use std::os::unix::fs::PermissionsExt;
+        let h = Home::new(b);
+        repository(b, &h, "p");
+        for file in ["p/den/shut/x", "p/src/open.rs", "p/src/one.rs"] {
+            h.file(b, file);
+        }
+        let at = |rel: &str| h.path(&format!("$HOME/{rel}"));
+        eitri::fs::hard_link(b, at("p/src/open.rs"), at("p/src/twice.rs")).unwrap();
+        h.deny(b, json!([{"kind": "folder", "path": "~/p/den"}]));
+        let list = h.load(b);
+        let mode = |m| std::fs::Permissions::from_mode(m);
+        eitri::fs::set_permissions(b, at("p/den/shut"), mode(0o000)).unwrap();
+        // the root of a machine reads it anyway: then there is nothing to see here
+        if eitri::fs::read_dir(b, at("p/den/shut")).is_err() {
+            let why = list.refusal(b, &at("p/src/twice.rs")).unwrap();
+            assert!(why.contains("/p/den cannot all be listed"), "{why}");
+            assert_eq!(list.check(b, &at("p/src/one.rs")), Verdict::Allowed);
+        }
+        eitri::fs::set_permissions(b, at("p/den/shut"), mode(0o755)).unwrap();
+    })
+    .unwrap();
+}
+
 /// A sieve reads a folder once, so a file that becomes a link after it is still cleared by its name. No text goes out
 /// that way: the read of a file follows no link, in its last part and in a folder of its path.
 #[test]

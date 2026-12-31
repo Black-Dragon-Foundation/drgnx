@@ -22,6 +22,7 @@ use crate::hidden;
 mod crossing;
 mod look;
 mod private;
+mod second;
 mod sieve;
 mod worktrees;
 
@@ -749,6 +750,11 @@ impl DenyList {
     /// of a mirror ([`crate::hidden`]) has the text of its file, so it is denied when its file is. A relative path is
     /// denied.
     pub fn check(&self, b: &saman::Blocking, path: &Path) -> Verdict {
+        self.check_with(b, path, &second::Second::default())
+    }
+
+    /// [`DenyList::check`] with the listed files under a second name that SECOND keeps for a question.
+    fn check_with(&self, b: &saman::Blocking, path: &Path, second: &second::Second) -> Verdict {
         if !path.is_absolute() {
             return denied("not an absolute path", Tier::Hard);
         }
@@ -762,7 +768,7 @@ impl DenyList {
         let mut worst = self.verdict(&real);
         let mut others = vec![self.verdict(&named)];
         for at in [&real, &named] {
-            others.extend(hidden::file_of(at).map(|file| self.check(b, &file)));
+            others.extend(hidden::file_of(at).map(|file| self.check_with(b, &file, second)));
         }
         for v in others {
             if strictness(&v) > strictness(&worst) {
@@ -774,6 +780,11 @@ impl DenyList {
             && let Some(why) = worktrees::covers(b, &self.user, |p| self.user_hit(&fold(p)), &real)
         {
             worst = denied(why, Tier::Hard);
+        }
+        if strictness(&worst) < 2
+            && let Some(why) = second.why(b, &self.user, &real)
+        {
+            worst = denied(&why, Tier::Hard);
         }
         worst
     }

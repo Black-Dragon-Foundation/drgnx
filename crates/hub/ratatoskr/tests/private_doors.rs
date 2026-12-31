@@ -575,6 +575,22 @@ fn measure_deny_over_many_paths() {
         for many in [MANY, 19_800] {
             measure_size(b, many);
         }
+        // each file has a second name, outside the project: the list compares each
+        for (case, entries) in [
+            (
+                "empty list, two names",
+                (|_: &Path| Vec::new()) as fn(&Path) -> Vec<Value>,
+            ),
+            ("3 entries, two names", few_entries),
+        ] {
+            let files = 19_800 + CANDIDATES + LISTED;
+            let seen = if entries(Path::new("/p")).is_empty() {
+                files
+            } else {
+                files - 3
+            };
+            measure(b, 19_800, true, case, seen, entries);
+        }
     })
     .unwrap();
 }
@@ -582,9 +598,9 @@ fn measure_deny_over_many_paths() {
 /// The three lists over a project with MANY files that no entry is near.
 fn measure_size(b: &saman::Blocking, many: usize) {
     let files = many + CANDIDATES + LISTED;
-    measure(b, many, "empty list", files, |_| Vec::new());
-    measure(b, many, "3 entries", files - 3, few_entries);
-    measure(b, many, "20 entries", files - LISTED, |proj| {
+    measure(b, many, false, "empty list", files, |_| Vec::new());
+    measure(b, many, false, "3 entries", files - 3, few_entries);
+    measure(b, many, false, "20 entries", files - LISTED, |proj| {
         let mut entries = few_entries(proj);
         for glob in [".env*", ".private*", "dump*.sql", "cache*"] {
             entries.push(json!({"kind": "glob", "path": proj.join(glob)}));
@@ -612,12 +628,22 @@ fn few_entries(proj: &Path) -> Vec<Value> {
 }
 
 /// The project of the measurement in ROOT, with its worktrees.
-fn measured_project(b: &saman::Blocking, root: &Root, many: usize) -> std::path::PathBuf {
+fn measured_project(
+    b: &saman::Blocking,
+    root: &Root,
+    many: usize,
+    twice: bool,
+) -> std::path::PathBuf {
     let proj = root.dir.path().join("h/p");
+    let links = root.dir.path().join("h/links");
+    eitri::fs::create_dir_all(b, &links).unwrap();
     let write = |name: String, text: String| {
-        let file = proj.join(name);
+        let file = proj.join(&name);
         eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
-        eitri::fs::write(b, file, text).unwrap();
+        eitri::fs::write(b, &file, text).unwrap();
+        if twice {
+            eitri::fs::hard_link(b, &file, links.join(name.replace('/', "_"))).unwrap();
+        }
     };
     for n in 0..many {
         let name = format!("src/d{}/word_{n}.rs", n / 100);
@@ -661,12 +687,13 @@ fn measured_project(b: &saman::Blocking, root: &Root, many: usize) -> std::path:
 fn measure(
     b: &saman::Blocking,
     many: usize,
+    twice: bool,
     case: &str,
     seen: usize,
     entries: impl FnOnce(&Path) -> Vec<Value>,
 ) {
     let root = Root::new(b);
-    let proj = measured_project(b, &root, many);
+    let proj = measured_project(b, &root, many, twice);
     let case = format!("{} files: {case}", many + CANDIDATES + LISTED);
     let list = root.dir.path().join("h/c/personal-notes-deny.json");
     eitri::fs::create_dir_all(b, list.parent().unwrap()).unwrap();

@@ -320,7 +320,7 @@ A chat that reads a file through drgnx gets no text of a file with the name of a
 a file on your deny list, also through a link. While drgnx cannot read your deny list, it reads no file for a chat.
 A name with an accent can be stored in two ways in Unicode (one letter, or a letter and a mark); an entry of your list
 holds for both. An entry that is too long for a macOS sandbox stops the start, and drgnx names it: shorten the name, or
-list its folder.
+list its folder. drgnx's own tools write no such file for an agent either.
 
 On Linux a chat in a project reads the project through a view that keeps these files back from every program that the
 chat starts: the name and the size are there, and opening one says `Permission denied`. A file that git ignores is not
@@ -330,7 +330,8 @@ private by itself: put it on your deny list to hide it. The chat needs `/dev/fus
 What stays open:
 
 - git's history and objects: `git log -p`, `git show` and a stash give the text of a private file that was committed once;
-- a hard link with a normal name, and a copy of a secret under a normal name, also in a build's output;
+- a hard link of a secret file under a normal name (a hard link of a file of your deny list is kept back), and a
+  copy of a secret or of a listed file under another name, also in a build's output;
 - the names and sizes of private files;
 - what an agent has read before a file became private;
 - a worker of a plan sees a private file that is committed.

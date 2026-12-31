@@ -714,6 +714,15 @@ impl Session {
             Ok(None) => {}
             Err(e) => tracing::info!(sid = self.id, "the mirror check failed: {e}"),
         }
+        // a private file is never written by drgnx's own tools either; while the deny list cannot be asked, none is
+        match front.why_private(real.to_path_buf()).await {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                let said = format!("{}: {why}, hidden from agents", real.display());
+                return Some(("private", said));
+            }
+            Err(e) => return Some(("private", format!("{}: not written: {e}", real.display()))),
+        }
         let actors = [self.id.clone()];
         match stjorn::records::only::refusal(front, real, &actors).await {
             Ok(Some(why)) => return Some(("records", why)),

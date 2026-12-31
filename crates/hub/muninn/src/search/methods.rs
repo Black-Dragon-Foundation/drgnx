@@ -2766,7 +2766,7 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
         let mut list = hrafn::rank::names_entering(b, &root, false, caller, &[], &mut enter)
             .map_err(internal)?;
         // out before the ranking, so a name that is kept out takes no place of another one
-        let (crosses, sieve) = (deny.crosses(b, &real), norn::deny::Sieve::default());
+        let (crosses, sieve) = (deny.crosses(b, &real), norn::deny::Sieve::names_only());
         list.retain(|name| {
             !out.has(b, name) && denied::may_name(&deny, &sieve, b, &real, name, crosses)
         });
