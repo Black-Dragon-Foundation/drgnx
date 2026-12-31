@@ -888,3 +888,43 @@ keys = "C-x w M-<down>"
 [[bind]]
 command = "tile.stack-down"
 keys = "C-x w C-<down>"
+
+# The terminal (docs/guide/terminal.md): every other key goes to its program.
+[[bind]]
+command = "term.focus"
+keys = "C-`"
+
+[[bind]]
+command = "term.paste"
+keys = "C-S-v"
+when = "terminal"
+
+[[bind]]
+command = "term.copy"
+keys = "C-S-c"
+when = "terminal"
+
+[[bind]]
+command = "term.find"
+keys = "C-S-f"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-up"
+keys = "S-<prior>"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-down"
+keys = "S-<next>"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-top"
+keys = "S-<home>"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-bottom"
+keys = "S-<end>"
+when = "terminal"

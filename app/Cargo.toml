@@ -62,6 +62,7 @@ mynd = { path = "../crates/ui/mynd", version = "0.1.0" }  # the documents: the w
 lykill = { path = "../crates/std/lykill", version = "0.1.0" }  # the keys: events, keymap and profiles
 logi = { path = "../crates/ui/logi", version = "0.1.0" }  # the raster's `Unit::Gpu` arm
 skra = { path = "../crates/core/skra", version = "0.1.0" }  # the editor run's writer
+rodd = { path = "../crates/core/rodd", version = "0.1.0" }  # the rows of a terminal's screen, as the hub sends them
 
 [dev-dependencies]
 eitri = { workspace = true, features = ["test-support"] }  # the slow disk and the count of a thread's file calls

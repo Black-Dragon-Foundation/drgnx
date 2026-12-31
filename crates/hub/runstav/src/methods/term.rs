@@ -16,7 +16,7 @@ pub const ID_MAX: usize = 32;
 /// The most settings, environment entries or arguments one message carries.
 pub const LIST_MAX: usize = 4096;
 /// The longest text one input message carries, in bytes (a paste may be large).
-pub const TEXT_MAX: usize = 1 << 20;
+pub const TEXT_MAX: usize = 1 << 17;
 
 /// A setting's value: a number, a flag or a string.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -127,11 +127,15 @@ impl TermKeyAction {
     }
 }
 
-/// `term/text` (input method text, sent as is) and `term/paste` (bracketed when the program asked).
+/// `term/text` (input method text, sent as is) and `term/paste` (bracketed when the program asked). A paste longer
+/// than one call holds comes in pieces: MORE says that the next call goes on with it, and the program gets all of it
+/// as one paste.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct TermText {
     pub id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 /// `term/focus`: the terminal's window gained (IN) or lost focus.
@@ -469,8 +473,9 @@ fn check_open(p: &TermOpen) -> Result<(), Error> {
 
 fn check_text(p: &TermText) -> Result<(), Error> {
     check_id(p)?;
+    // so small that the line of the call is under the client's limit with every character escaped
     if p.text.len() > TEXT_MAX {
-        return Err(invalid("text", "at most 1 MiB of text"));
+        return Err(invalid("text", "at most 128 KiB of text in one call"));
     }
     Ok(())
 }
@@ -478,7 +483,7 @@ fn check_text(p: &TermText) -> Result<(), Error> {
 fn check_reply(p: &TermClipboardReply) -> Result<(), Error> {
     check_id(p)?;
     if p.text.as_ref().is_some_and(|t| t.len() > TEXT_MAX) {
-        return Err(invalid("text", "at most 1 MiB of text"));
+        return Err(invalid("text", "at most 128 KiB of text"));
     }
     Ok(())
 }

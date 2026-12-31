@@ -537,11 +537,20 @@ fn decckm_arrows() {
 fn bracketed_paste_wraps() {
     saman::entry(|b| {
         let mut w = worker(b, 20, 4, 10);
-        w.handle(b, In::Paste { text: "hi".into() }, 0);
+        let piece = |text: &str, more: bool| In::Paste {
+            text: text.into(),
+            more,
+        };
+        w.handle(b, piece("hi", false), 0);
         assert_eq!(w.take_pty(), b"hi");
         w.output(b, b"\x1b[?2004h", 0);
-        w.handle(b, In::Paste { text: "hi".into() }, 0);
+        w.handle(b, piece("hi", false), 0);
         assert_eq!(w.take_pty(), b"\x1b[200~hi\x1b[201~");
+        // Catches: a paste in pieces that the program takes for more than one paste.
+        w.handle(b, piece("one ", true), 0);
+        assert!(w.take_pty().is_empty());
+        w.handle(b, piece("two", false), 0);
+        assert_eq!(w.take_pty(), b"\x1b[200~one two\x1b[201~");
     })
     .unwrap();
 }

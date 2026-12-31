@@ -27,6 +27,9 @@ const KITTY_REPORT_EVENTS: u8 = 2;
 /// How long a terminal no editor draws keeps its program before it ends it (`detached-keep`, 24 hours).
 const DETACHED_KEEP_DEFAULT: Ms = 24 * 3_600_000;
 
+/// The most bytes of one paste.
+pub const PASTE_MAX: usize = 32 << 20;
+
 /// How a terminal starts.
 #[derive(Clone, Debug)]
 pub struct Opts {
@@ -86,6 +89,8 @@ pub struct Worker {
     link_url: bool,
     out: Vec<Out>,
     pty: Vec<u8>,
+    /// The pieces of a paste that is not whole yet.
+    paste: String,
     closing: Option<i32>,
     marks: crate::child::Marks,
     shell_pid: u32,
@@ -133,6 +138,7 @@ impl Worker {
             link_url: true,
             out: Vec::new(),
             pty: Vec::new(),
+            paste: String::new(),
             closing: None,
             marks: crate::child::Marks::default(),
             shell_pid: 0,
@@ -305,8 +311,20 @@ impl Worker {
                 self.pty.extend_from_slice(text.as_bytes());
                 self.clock.key(now);
             }
-            In::Paste { text } => {
-                let b = self.engine.encode_paste(&text);
+            In::Paste { text, more } => {
+                // the pieces of one paste are one paste for the program; one over the limit is dropped whole
+                if self.paste.len() <= PASTE_MAX {
+                    self.paste.push_str(&text);
+                }
+                if more {
+                    return;
+                }
+                let whole = std::mem::take(&mut self.paste);
+                if whole.len() > PASTE_MAX {
+                    tracing::warn!("a paste over {PASTE_MAX} bytes was dropped");
+                    return;
+                }
+                let b = self.engine.encode_paste(&whole);
                 self.pty.extend_from_slice(&b);
                 self.clock.key(now);
             }
@@ -469,6 +487,8 @@ impl Worker {
     /// left it): nothing is sent until the next attach, which starts with a reset; `detached-keep` counts from the
     /// first such moment.
     pub fn detach(&mut self, now: Ms) {
+        // the rest of a paste will not come
+        self.paste = String::new();
         self.attach = None;
         self.alone_since.get_or_insert(now);
         self.reset_due = true;

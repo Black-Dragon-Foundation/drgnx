@@ -14,6 +14,8 @@ pub enum Msg {
     Agents(Box<crate::agents::Told>),
     /// What a call of the page of the rules told.
     Rules(Box<crate::rules::Told>),
+    /// What the hub said of the editor's terminals (`app::terminal`).
+    Term(Box<crate::terminal::TermMsg>),
     /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
     Model(Box<glitnir::plan::CostModel>),
     /// A thread read a file or the grammars, or a parse ended (`app::pane`): the UI thread takes it and draws again.

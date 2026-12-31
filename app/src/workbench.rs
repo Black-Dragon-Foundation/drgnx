@@ -80,6 +80,17 @@ pub fn declarations() -> Vec<Decl> {
             view: None,
             keeps: Keeps::Nothing("It has the words of a text that the user wants to be gone."),
         },
+        // one for each terminal of the hub
+        Decl::PageKind {
+            kind: crate::terminal::PAGE.into(),
+            keyed: true,
+            title: "Terminal".into(),
+            icon: "terminal".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("Its program is the hub's, which offers it again."),
+        },
         Decl::PageKind {
             kind: crate::rules::PAGE.into(),
             keyed: false,

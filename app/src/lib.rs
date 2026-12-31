@@ -58,6 +58,7 @@ pub mod settings;
 pub mod single;
 pub mod start;
 pub(crate) mod strip;
+pub(crate) mod terminal;
 pub(crate) mod tiles;
 pub mod trace;
 pub mod turn;

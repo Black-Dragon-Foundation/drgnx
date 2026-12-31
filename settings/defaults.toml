@@ -1518,6 +1518,31 @@ default = []
 doc = "The saved layouts of the tiles, each as `Name=shape`: `t` is a tile, `r(..)` puts parts side by side, `c(..)` one under the other, each part as `share:shape` with the share in thousandths."
 
 [[setting]]
+name = "terminal.scrollback-lines"
+kind = "int"
+default = 10000
+min = 0
+doc = "How many rows above the screen a terminal keeps."
+
+[[setting]]
+name = "terminal.clipboard-write"
+kind = "bool"
+default = true
+doc = "Whether a program in a terminal may put text on the clipboard."
+
+[[setting]]
+name = "terminal.close-on-exit"
+kind = "bool"
+default = true
+doc = "Whether the tab of a terminal closes when its program ends with no error."
+
+[[setting]]
+name = "terminal.editor-keys"
+kind = "list"
+default = ["palette.", "menu.", "tile.", "window.", "tab.", "focus.", "zoom.", "term."]
+doc = "The commands whose keys stay the editor's while a terminal has the keys, each by the start of its name. Every other key goes to the terminal's program."
+
+[[setting]]
 name = "tiles.resize-step"
 kind = "int"
 default = 8

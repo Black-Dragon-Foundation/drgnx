@@ -104,6 +104,9 @@ impl App {
             if let Some(ask) = into {
                 did.push(self.paste_into_field(b, ask, desk));
             }
+            if let Some(os) = self.take_term_paste() {
+                did.push(self.term_paste(os, desk));
+            }
             for more in did {
                 if more != Changed::Nothing && out != Changed::Quit {
                     out = more;
@@ -123,6 +126,7 @@ impl App {
         if self.sync_clipboard(b)
             | self.sync_forgets()
             | self.sync_rules()
+            | self.sync_terms(b)
             | self.sync_pasts(b)
             | self.sync_reviews()
         {

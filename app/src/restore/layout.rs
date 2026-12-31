@@ -46,6 +46,8 @@ fn tab_of(t: &SnapTab, root: Option<&Path>) -> Option<Tab> {
             Shows::File(Place::of(&path, root))
         }
         Ref::Page { page_kind, .. } if page_kind == crate::forget::PAGE => return None,
+        // its program is the hub's: it is offered again as one that kept running
+        Ref::Page { page_kind, .. } if page_kind == crate::terminal::PAGE => return None,
         // the project of its list is that of the window when it opens
         Ref::Page { page_kind, .. } if page_kind == crate::rules::PAGE => return None,
         // what it showed is of the moment when it opened

@@ -562,6 +562,8 @@ fn hub_opts(b: &saman::Blocking, no_ensure: bool) -> erindi::Opts {
         .filter(|p| !no_ensure && eitri::fs::is_file(b, p));
     erindi::Opts {
         ensure,
+        // the hub draws an editor's terminals only for a connection that carries its session
+        session: Some(format!("editor-{}", std::process::id())),
         ..erindi::Opts::default()
     }
 }

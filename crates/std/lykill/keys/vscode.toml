@@ -705,3 +705,47 @@ keys = "ctrl+k shift+down"
 [[bind]]
 command = "tile.stack-down"
 keys = "ctrl+k alt+down"
+
+# The terminal (docs/guide/terminal.md): every other key goes to its program.
+[[bind]]
+command = "term.focus"
+keys = "ctrl+`"
+
+[[bind]]
+command = "term.new"
+keys = "ctrl+~"
+
+[[bind]]
+command = "term.paste"
+keys = "ctrl+shift+v"
+when = "terminal"
+
+[[bind]]
+command = "term.copy"
+keys = "ctrl+shift+c"
+when = "terminal"
+
+[[bind]]
+command = "term.find"
+keys = "ctrl+f"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-up"
+keys = "shift+pageup"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-down"
+keys = "shift+pagedown"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-top"
+keys = "shift+home"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-bottom"
+keys = "shift+end"
+when = "terminal"

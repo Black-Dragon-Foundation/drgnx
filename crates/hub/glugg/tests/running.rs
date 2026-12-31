@@ -87,6 +87,36 @@ impl Hub {
     }
 }
 
+/// Catches: a program that writes without a stop keeps the worker in its reads: no line of the hub is served and no
+/// frame goes out.
+#[test]
+fn endless_output_holds_no_line_and_no_frame() {
+    saman::entry(|b| {
+        let mut h = Hub::start(b, "exec yes");
+        h.send(In::Attach {
+            view: "term:t".into(),
+            class: "editor".into(),
+            hub: 1,
+            env_epoch: 0,
+        });
+        let mut line = String::new();
+        skuld::wait_until("a frame of the endless output", 20, || {
+            line.clear();
+            match h.r.read_line(&mut line) {
+                Ok(0) => panic!("the worker went away"),
+                Ok(_) => matches!(serde_json::from_str(&line), Ok(Out::Patch { .. })).then_some(()),
+                Err(_) => None,
+            }
+        });
+        assert!(
+            h.running(),
+            "a question is answered while the program writes"
+        );
+        h.close(b);
+    })
+    .unwrap();
+}
+
 #[test]
 fn running_from_osc133() {
     saman::entry(|b| {

@@ -428,6 +428,8 @@ pub(crate) struct Mods {
     pub user_only: bool,
     /// The text's words with the look of each ([`crate::Ui::rich`]).
     pub rich: Option<Rc<[(Ink, String)]>>,
+    /// The block is a grid of cells ([`crate::Ui::cells`]).
+    pub cells: Option<Rc<crate::cells::Cells>>,
     /// The number of a text of several looks among those of its list's row that the user can select
     /// ([`crate::BlockRef::selectable`]).
     pub part: Option<usize>,

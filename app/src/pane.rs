@@ -1476,6 +1476,12 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.term_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.end_term_tab(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         for id in self.rules_tabs() {
             if !parts.tabs.contains_key(&TabId(id)) {
                 self.unbind_rules(id);
@@ -1520,6 +1526,10 @@ impl App {
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::rules::PAGE => {
                     self.bind_rules(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, key }) if page_kind == crate::terminal::PAGE => {
+                    let terminal = key.as_deref().unwrap_or_default();
+                    self.bind_term(id, os, &source_name(id), terminal);
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::history::act::PAGE => {
                     self.bind_past(id, os, &source_name(id));
@@ -1607,6 +1617,7 @@ impl App {
         self.clipboard_again(source_name);
         self.forget_again(source_name);
         self.rules_again(source_name);
+        self.terms_again(source_name);
         self.reviews_again(source_name);
         self.pasts_again(source_name);
         self.talks_again(source_name);

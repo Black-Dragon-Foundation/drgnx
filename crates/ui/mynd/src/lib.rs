@@ -8,6 +8,7 @@
 
 mod agent;
 mod block;
+pub mod cells;
 mod commands;
 mod control;
 mod damage;

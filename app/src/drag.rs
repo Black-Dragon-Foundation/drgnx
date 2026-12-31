@@ -345,6 +345,14 @@ impl App {
         } else {
             Changed::Nothing
         };
+        // a drag over a terminal is the terminal's
+        if let Some(got) = self.term_motion(os, at) {
+            return if got == Changed::Nothing {
+                hovered
+            } else {
+                got
+            };
+        }
         let Some(mut a) = self.active_drag.take() else {
             return hovered;
         };

@@ -392,6 +392,7 @@ impl App {
         let clipboard = !edit && self.clip_at(os).is_some();
         let forget = self.forget_at(os).is_some();
         let history = self.past_at(os).is_some();
+        let terminal = self.terms.focused_in(os);
         let agents = self.agents_have_keys(os) || self.talk_at(os).is_some();
         let writes = view.is_some_and(|v| self.is_field(v));
         let keys = self.review_keys(os);
@@ -405,6 +406,7 @@ impl App {
             .with_flag("fileText", free && text)
             .with_flag("selection", free && selection)
             .with_flag("clipboard", free && clipboard)
+            .with_flag("terminal", free && terminal)
             .with_flag("clipboardEdit", free && edit)
             .with_flag("forget", free && forget)
             .with_flag("history", free && history)
@@ -510,6 +512,10 @@ impl App {
             if self.end_yank(os) || self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
             }
+        }
+        // a terminal that has the keys takes them, but those of the editor's own commands
+        if let Some(did) = self.term_key(os, ev) {
+            return did;
         }
         // the edit keys in a one-line field
         if let Some(did) = self.field_edit_key(b, os, ev) {
@@ -803,6 +809,7 @@ impl App {
             }
             i if i.starts_with("forget.") => self.forget_act(os, i, None),
             i if i.starts_with("rules.") => self.rules_act(os, i, None),
+            i if i.starts_with("term.") => self.term_command(os, i),
             i if i.starts_with("history.") => self.history_command(b, os, i),
             "agent.undo" => self.undo_command(os, &args),
             i if i.starts_with("agent.") => self.agents_command(os, i, None),

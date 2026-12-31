@@ -563,6 +563,17 @@ impl<'a> Ui<'a> {
         b
     }
 
+    /// A grid of monospace cells: a terminal's screen. The caller gives it its size. No agent reads what it shows.
+    /// NAME is the block's words, which are not drawn: how the caller finds the grid's place in a frame.
+    pub fn cells(&mut self, name: &str, cells: std::rc::Rc<crate::cells::Cells>) -> BlockRef<'_> {
+        let mut b = self.label(name);
+        b.mods(|m| {
+            m.cells = Some(cells);
+            m.user_only = true;
+        });
+        b
+    }
+
     /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, one line in `border-strong` around it
     /// that is two px thick below, the chip radius, 5 logical px of room inside the line).
     pub fn keycap(&mut self, key: &str) -> BlockRef<'_> {

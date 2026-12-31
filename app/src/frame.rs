@@ -322,6 +322,8 @@ pub struct App {
     pub(crate) restore: crate::restore::Restore,
     /// The modes of the tiles (`app::tiles`).
     pub(crate) tiles: crate::tiles::Tiles,
+    /// The terminals and their pages (`app::terminal`).
+    pub(crate) terms: crate::terminal::Terms,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -641,6 +643,7 @@ impl App {
             calls: Default::default(),
             restore: Default::default(),
             tiles: Default::default(),
+            terms: Default::default(),
         };
         app.check_recent();
         app.take_key_setting()?;
@@ -1074,6 +1077,7 @@ impl App {
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Rules(told) => shown |= self.rules_told(told),
+                Msg::Term(told) => shown |= self.term_told(told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                     // the files that quick open shows from the Explorer are these
@@ -1302,6 +1306,7 @@ impl App {
         self.close_clipboards(id);
         self.close_forgets(id);
         self.close_rules(id);
+        self.close_terms(id);
         self.close_reviews(id);
         self.close_pasts(id);
         self.unbind_agents(id);
@@ -1437,6 +1442,9 @@ impl App {
                         return Ok(if got == Changed::Nothing { scaled } else { got });
                     }
                     self.pointer_press(ev.window, at);
+                    if let Some(got) = self.term_press(ev.window, at) {
+                        return Ok(if got == Changed::Nothing { scaled } else { got });
+                    }
                     let got = self.view_press(ev.window, at, ev.time_ns);
                     return Ok(match got {
                         Some(got) if got != Changed::Nothing => got,
@@ -1448,6 +1456,10 @@ impl App {
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
+                    if let Some(got) = self.term_release(ev.window, at) {
+                        self.pressed = None;
+                        return Ok(if got == Changed::Nothing { scaled } else { got });
+                    }
                     let got = match self.pointer_release(ev.window, at) {
                         Some(dropped) => dropped,
                         // a press on one block and a release on another is no click
@@ -1562,7 +1574,11 @@ impl App {
                 if s.v120y != 0 || s.stop != 0 {
                     self.mark_places(false);
                 }
-                let got = self.scroll(ev.window, &s);
+                let over = self.pointer.filter(|(os, _)| *os == ev.window);
+                let got = match over.and_then(|(_, at)| self.term_scroll(ev.window, at, &s)) {
+                    Some(got) => got,
+                    None => self.scroll(ev.window, &s),
+                };
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::PointerLeave(_) => {

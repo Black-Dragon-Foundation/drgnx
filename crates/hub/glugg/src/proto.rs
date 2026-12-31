@@ -21,9 +21,7 @@ pub enum In {
         env_epoch: u64,
     },
     /// The editor's env epoch moved (terminal views keep their rows; the number is echoed).
-    Env {
-        env_epoch: u64,
-    },
+    Env { env_epoch: u64 },
     /// A key event: its name (`"a"`, `"return"`, `"f5"`), modifiers, the text it types, the codepoint it gives
     /// without shift (0: from the name) and whether it is a press, a repeat or a release.
     Key {
@@ -38,11 +36,12 @@ pub enum In {
         action: KeyAction,
     },
     /// Text typed through an input method: sent as it is.
-    Text {
-        text: String,
-    },
+    Text { text: String },
+    /// A paste, or a piece of one: with MORE the next message goes on with it.
     Paste {
         text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
     Focus {
         #[serde(rename = "in")]
@@ -77,13 +76,9 @@ pub enum In {
     /// attach; `detached-keep` counts from here.
     Detach,
     /// Whether a window shows the terminal: image animations advance only while one does.
-    Visible {
-        visible: bool,
-    },
+    Visible { visible: bool },
     /// The editor applied the patch of this version.
-    Ack {
-        version: u64,
-    },
+    Ack { version: u64 },
     /// The editor lost track: the next patch is a reset; with MODEL, only its replica did: the last `model` again, as a
     /// reset.
     Resync {
@@ -95,9 +90,7 @@ pub enum In {
         config: Vec<(String, serde_json::Value)>,
     },
     /// Whether a program runs, the working directory and the title: answered by `status` with the same REQ.
-    Status {
-        req: u64,
-    },
+    Status { req: u64 },
     /// Where the editor should scroll, answered by `answer` `{key}`: TO `bottom` (the cursor's row), DELTA rows from
     /// FROM (a row key; none: the cursor's row), or PROMPT_DELTA shell prompts from it (OSC 133 A marks).
     Scroll {
