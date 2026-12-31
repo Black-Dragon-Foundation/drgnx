@@ -73,6 +73,35 @@ fn an_undo_of_a_field_that_somebody_changed_since_writes_nothing() {
 }
 
 #[test]
+fn each_field_of_the_view_writes_the_op_that_the_tracker_knows() {
+    let write = |asking: Asking, typed: &str| {
+        write_of(&tree(), &asking, typed, None)
+            .expect("known")
+            .map(|(params, _)| params)
+    };
+    let id = || "task:a".to_owned();
+    let new = write(Asking::New { parent: Some(id()) }, "Sync").expect("a write");
+    assert_eq!(
+        new,
+        json!({ "op": "create", "title": "Sync", "parent": "task:a" })
+    );
+    let note = write(Asking::Note { id: id() }, "why").expect("a write");
+    assert_eq!(note, json!({ "op": "note", "id": "task:a", "note": "why" }));
+    for (asking, field) in [
+        (Asking::Title { id: id() }, "title"),
+        (Asking::Type { id: id() }, "type"),
+    ] {
+        let params = write(asking, "epic").expect("a write");
+        // `set` is the user's op: the hub refuses it to an agent (norn's tracker tests)
+        assert_eq!(params["op"], "set", "{field}");
+        assert_eq!(params["items"][0]["ver"], 3, "{field}");
+        assert_eq!(params["items"][0][field], "epic", "{field}");
+    }
+    // an empty field writes nothing
+    assert_eq!(write(Asking::Title { id: id() }, ""), None);
+}
+
+#[test]
 fn a_proposal_and_a_conflict_are_refusals() {
     assert!(refusal(&json!({ "proposed": { "card": 1 } })).is_some());
     assert!(refusal(&json!({ "set_conflict": {} })).is_some());
