@@ -9,13 +9,10 @@
 
 use super::engine::Spec;
 use super::folds::FoldQuery;
+use super::pool::Pool;
 use super::refs;
 use super::registry::{self, grammar_name, pack_name, source};
 use super::worker::{Fetched, FetchedPack, Init, Launch, Started, WorkerSpec};
-use std::hash::{Hash as _, Hasher as _};
-
-/// The parse workers of one built-in pack, each started when its first file comes.
-const WORKERS_A_PACK: usize = 4;
 use crate::files::Lang;
 use skald::registry::{Grammars, Loaded, Missing};
 use std::collections::BTreeMap;
@@ -78,8 +75,8 @@ pub struct ParserSet {
     /// By [`Kind`]'s number. Field order is drop order: the queries and workers go before the grammars they point into.
     slots: Vec<Slot>,
     fetched: Vec<FetchedPack>,
-    /// The built-in kinds' parse workers, by their slot; none: this process parses (a tool, a test).
-    workers: Vec<Option<Vec<Arc<FetchedPack>>>>,
+    /// The built-in kinds' parse workers; none: this process parses (a tool, a test).
+    pool: Option<Arc<Pool>>,
     said: Mutex<BTreeMap<String, Unavailable>>,
     stamp: String,
     version: u64,
@@ -114,7 +111,7 @@ impl ParserSet {
         ParserSet {
             slots,
             fetched,
-            workers: Vec::new(),
+            pool: None,
             said: Mutex::new(BTreeMap::new()),
             stamp,
             version,
@@ -125,7 +122,7 @@ impl ParserSet {
     /// no file for the chunks, the folds, inline values or a structural search.
     pub fn isolate(mut self, launch: Arc<dyn Launch>) -> ParserSet {
         let inline = crate::inline_scan::builtin_lists();
-        self.workers = registry::langs()
+        let packs = registry::langs()
             .iter()
             .zip(&self.slots)
             .map(|(k, slot)| {
@@ -149,32 +146,40 @@ impl ParserSet {
                     },
                     extensions: Vec::new(),
                 };
-                let pool = (0..WORKERS_A_PACK)
-                    .map(|_| Arc::new(FetchedPack::new(f.clone(), launch.clone()).per_file()))
-                    .collect();
-                Some(pool)
+                Some(f)
             })
             .collect();
+        self.pool = Some(Arc::new(Pool::new(packs, launch)));
         self
     }
 
-    /// The first parse worker of the built-in kind LANG, when the set has workers.
-    pub fn worker(&self, lang: Lang) -> Option<&Arc<FetchedPack>> {
-        self.pool(lang)?.first()
+    /// STEP on a parse worker of the built-in kind LANG; none when this process parses it itself.
+    pub fn with_worker<T>(
+        &self,
+        b: &saman::Blocking,
+        lang: Lang,
+        step: impl FnOnce(&FetchedPack) -> T,
+    ) -> Option<T> {
+        let kind = registry::langs().iter().position(|l| *l == lang)?;
+        self.pool.as_ref()?.with(b, kind, step)
     }
 
-    /// The worker of LANG that chunks TEXT: files are chunked at once in several processes, and one text always goes to
-    /// the same one, which knows whether it ended a worker before.
-    pub(super) fn worker_for(&self, lang: Lang, text: &str) -> Option<&Arc<FetchedPack>> {
-        let pool = self.pool(lang)?;
-        let mut h = std::hash::DefaultHasher::new();
-        text.hash(&mut h);
-        pool.get(usize::try_from(h.finish() % pool.len().max(1) as u64).ok()?)
+    /// The workers of the built-in kind LANG with its number in them, for a caller that asks them after this call.
+    pub(crate) fn workers(&self, lang: Lang) -> Option<(Arc<Pool>, usize)> {
+        let kind = registry::langs().iter().position(|l| *l == lang)?;
+        Some((self.pool.clone()?, kind))
     }
 
-    fn pool(&self, lang: Lang) -> Option<&Vec<Arc<FetchedPack>>> {
-        let i = registry::langs().iter().position(|l| *l == lang)?;
-        self.workers.get(i)?.as_ref()
+    /// The most files that may be cut at once: one with no workers.
+    pub(crate) fn at_once(&self) -> usize {
+        self.pool.as_ref().map_or(1, |p| p.at_once())
+    }
+
+    /// Ends the parse workers that are at rest: what had work for them has ended.
+    pub(crate) fn rest(&self) {
+        if let Some(pool) = &self.pool {
+            pool.rest();
+        }
     }
 
     /// The set of GRAMMARS and no fetched pack (the doctor's, a tool's, a test's).
@@ -354,13 +359,7 @@ impl ParserSet {
                 ));
             }
         }
-        for p in self.fetched.iter().chain(
-            self.workers
-                .iter()
-                .flatten()
-                .filter_map(|w| w.first())
-                .map(|p| &**p),
-        ) {
+        for p in &self.fetched {
             if let Some(why) = p.dead(b) {
                 out.push((p.pack().to_owned(), Unavailable::Worker(why)));
             }

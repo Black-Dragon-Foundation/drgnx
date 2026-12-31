@@ -114,6 +114,8 @@ pub enum Skip {
     Unreadable,
     /// A structural pattern's search could not parse it (not UTF-8, or too large for the parser).
     NotParsed,
+    /// A structural pattern's search ran past one file's time.
+    Slow,
 }
 
 /// The answer, at the snapshot's epoch.
@@ -375,9 +377,10 @@ pub fn scan_pattern(
         Some(e) => e.lang == lang.as_str(),
         None => crate::files::classify(path, b"").0 == lang,
     };
-    over(b, reads, q, &of_lang, &|b, path, blob, bytes, room| {
+    let answer = over(b, reads, q, &of_lang, &|b, path, blob, bytes, room| {
         let found = match pattern.find_isolated(b, bytes) {
             Ok(f) => f,
+            Err(crate::structural::Skip::Slow) => return Ok(Err(Skip::Slow)),
             Err(_) => return Ok(Err(Skip::NotParsed)),
         };
         Ok(Ok(found
@@ -395,7 +398,9 @@ pub fn scan_pattern(
                 range: m.start..m.end,
             })
             .collect()))
-    })
+    });
+    pattern.rest();
+    answer
 }
 
 /// The byte of its line at which byte AT of BYTES stands.

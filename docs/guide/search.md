@@ -550,7 +550,7 @@ Each is enforced; hitting one slows indexing and never fails it silently.
 
 | Setting | Limit |
 |---|---|
-| `search.cpu-limit` | percent of the machine's CPUs: the engine's threads and `cpu.max` |
+| `search.cpu-limit` | percent of the machine's CPUs: the engine's threads, `cpu.max`, and the grammars' parse workers at once |
 | `search.memory-limit` | MiB of RAM: `memory.max` |
 | `search.vram-limit` | MiB of video memory: the engine is sized to it and refused when it would pass |
 | `search.gpu-busy` | percent the GPU may be busy: batches are paced |

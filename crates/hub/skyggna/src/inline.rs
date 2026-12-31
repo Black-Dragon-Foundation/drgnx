@@ -162,13 +162,13 @@ impl Inline {
         } = at;
         let (lang, _) = hrafn::classify(path, text.as_bytes());
         let row = line.saturating_sub(1) as usize;
-        let worker = match lang {
-            hrafn::Lang::TEXT => set.claims(path),
-            _ => set.worker(lang).map(|w| &**w),
+        let asked = match lang {
+            hrafn::Lang::TEXT => set.claims(path).map(|pack| pack.scan(b2, text, row)),
+            _ => set.with_worker(b2, lang, |w| w.scan(b2, text, row)),
         };
-        let found = if let Some(pack) = worker {
+        let found = if let Some(asked) = asked {
             // the grammar parses in the pack's worker, which walks the tree
-            match pack.scan(b2, text, row) {
+            match asked {
                 Ok(found) => found,
                 Err(_) => return vec![],
             }

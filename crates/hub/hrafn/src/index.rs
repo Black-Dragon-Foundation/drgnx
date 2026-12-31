@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::UNIX_EPOCH;
 
 /// How tier 1 reads a listed file's bytes (the hub's reads go through `eitri`). It runs on a blocking thread of saman's
@@ -191,6 +192,38 @@ pub(crate) fn row_of(l: &Listed) -> FileRow {
         indexed_at: now_secs(),
         parsed: l.parsed,
     }
+}
+
+/// A file of a batch before it is cut.
+enum Next<'a> {
+    Reuse(FileRow),
+    Cut(&'a Listed, Vec<u8>),
+}
+
+/// Every future of ALL at once on this task, their answers in the order they were given.
+async fn all<F: std::future::Future>(all: Vec<F>) -> Vec<F::Output> {
+    let mut left: Vec<_> = all.into_iter().map(|f| Some(Box::pin(f))).collect();
+    let mut done: Vec<Option<F::Output>> = left.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut waits = false;
+        for (f, out) in left.iter_mut().zip(&mut done) {
+            let Some(running) = f else { continue };
+            match running.as_mut().poll(cx) {
+                Poll::Ready(v) => {
+                    *out = Some(v);
+                    *f = None;
+                }
+                Poll::Pending => waits = true,
+            }
+        }
+        if waits {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    done.into_iter().flatten().collect()
 }
 
 /// A file read for tier 1: its rows chunked, or its row alone when its content is stored already.
@@ -430,7 +463,10 @@ pub(crate) async fn pass(
     pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
     let before = store.pass_cache(TIER1_CACHE_KIB).await?;
+    let set = store.parsers().current();
     let out = refresh_files(store, found, read, caches, pass).await;
+    // the pass has ended, well or not: its parse workers end with it (the call does not wait for them)
+    set.rest();
     store.pass_cache_end(before).await?;
     out
 }
@@ -586,25 +622,23 @@ async fn refresh_files(
         let mut bytes_of = read_all(read, to_read.iter().map(|l| l.path.clone()).collect())
             .await?
             .into_iter();
+        // the batch in its own order: a row that is there, or a file to cut
+        let mut next: Vec<Next> = Vec::with_capacity(batch.len());
         for l in batch {
             if stored.contains(&l.path) {
-                pending.push(Pending::Reuse(row_of(l)));
+                next.push(Next::Reuse(row_of(l)));
                 continue;
             }
             // a file listed unparsed is its row alone: nothing of it is read
             if !l.parsed {
-                pending.push(Pending::Built(built(l, &[]).await?));
+                next.push(Next::Cut(l, Vec::new()));
                 continue;
             }
             let got = bytes_of
                 .next()
                 .unwrap_or_else(|| Err(io::Error::other("a batch read gave fewer files")));
             match got.map(|b| take(l, b)) {
-                Ok(Some(bytes)) => match built(l, &bytes).await {
-                    Ok(b) => pending.push(Pending::Built(b)),
-                    Err(StoreError::Held(why)) => held.push((l.path.clone(), why)),
-                    Err(e) => return Err(e),
-                },
+                Ok(Some(bytes)) => next.push(Next::Cut(l, bytes)),
                 Ok(None) => {
                     let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                     marks.push((l.path.clone(), cause));
@@ -619,6 +653,30 @@ async fn refresh_files(
                     None if known.contains_key(&l.path) => gone.push(l.path.clone()),
                     None => {}
                 },
+            }
+        }
+        // as many files at once as the set has workers: the answers come back in the order of the files
+        let mut next = next.into_iter().peekable();
+        while next.peek().is_some() {
+            let wave: Vec<_> = next
+                .by_ref()
+                .take(set.at_once())
+                .map(|n| async {
+                    match n {
+                        Next::Reuse(row) => Ok(Pending::Reuse(row)),
+                        Next::Cut(l, bytes) => built(l, &bytes)
+                            .await
+                            .map(Pending::Built)
+                            .map_err(|e| (l.path.clone(), e)),
+                    }
+                })
+                .collect();
+            for made in all(wave).await {
+                match made {
+                    Ok(p) => pending.push(p),
+                    Err((path, StoreError::Held(why))) => held.push((path, why)),
+                    Err((_, e)) => return Err(e),
+                }
             }
         }
         let stamps: HashMap<String, Option<i64>> = batch

@@ -3,8 +3,7 @@
 //! template that uses the same names. The engine is `ast-grep-core`, fed Hrafn's own grammars; it stays behind this
 //! module, so a bump or a swap touches nothing else.
 
-use crate::chunk::worker::FetchedPack;
-use crate::chunk::{bounds, registry};
+use crate::chunk::{Pool, bounds, registry};
 use crate::files::Lang;
 use ast_grep_core::matcher::PatternBuilder;
 use ast_grep_core::matcher::PatternNode;
@@ -224,7 +223,7 @@ pub struct Pattern {
     /// A metavariable stands twice, so a match compares two subtrees of the file.
     compares: bool,
     /// The parse worker that searches the files, with the pattern as typed: the hub's set, and no rewrite.
-    worker: Option<(Arc<FetchedPack>, String)>,
+    worker: Option<(Arc<Pool>, usize, String)>,
     /// Last: it keeps the grammar's library open, so it drops after the compiled pattern that points into it.
     grammar: Grammar,
 }
@@ -248,7 +247,9 @@ impl Pattern {
         };
         let mut built = Pattern::in_grammar(grammar, pattern, rewrite)?;
         if rewrite.is_none() {
-            built.worker = set.worker(lang).map(|w| (w.clone(), pattern.to_owned()));
+            built.worker = set
+                .workers(lang)
+                .map(|(pool, kind)| (pool, kind, pattern.to_owned()));
         }
         Ok(built)
     }
@@ -310,14 +311,24 @@ impl Pattern {
 
     /// [`Pattern::find`] in the set's parse worker, when it has one: the grammar then parses TEXT in that process.
     pub fn find_isolated(&self, b: &saman::Blocking, text: &[u8]) -> Result<Vec<Match>, Skip> {
-        let Some((worker, pattern)) = &self.worker else {
+        let Some((pool, kind, pattern)) = &self.worker else {
             return self.find(text);
         };
-        let text = std::str::from_utf8(text).map_err(|_| Skip::NotUtf8)?;
-        worker.find(b, pattern, text).map_err(|e| {
+        let utf8 = std::str::from_utf8(text).map_err(|_| Skip::NotUtf8)?;
+        let Some(found) = pool.with(b, *kind, |w| w.find(b, pattern, utf8)) else {
+            return self.find(text);
+        };
+        found.map_err(|e| {
             tracing::warn!("a structural search: {e}");
             Skip::Worker
         })
+    }
+
+    /// Ends the parse workers that are at rest: the search has ended.
+    pub(crate) fn rest(&self) {
+        if let Some((pool, ..)) = &self.worker {
+            pool.rest();
+        }
     }
 
     /// The matches in TEXT, in order, outermost only (a match inside another is not reported).

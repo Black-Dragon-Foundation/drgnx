@@ -582,7 +582,16 @@ pub struct Started {
 /// Starts workers. The hub's implementation puts the process under Gleipnir; there is no default.
 pub trait Launch: Send + Sync {
     fn start(&self, b: &saman::Blocking, spec: &WorkerSpec) -> Result<Started, String>;
+
+    /// The most workers of the built-in grammars that may be at once, asked each time, so a setting's change holds
+    /// from the next file: half the machine's cores.
+    fn at_once(&self) -> usize {
+        std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1))
+    }
 }
+
+/// The SHA-256 of each text that ended a worker, shared by the workers of one pool.
+pub(super) type Killed = Arc<Mutex<std::collections::BTreeSet<[u8; 32]>>>;
 
 /// A file's chunks, symbols and references.
 pub type Chunked = (Vec<Chunk>, Vec<Symbol>, Vec<Ref>);
@@ -820,9 +829,9 @@ pub struct Worker {
     next_id: u64,
     /// A failed request is the file's alone, never counted against the pack (a built-in pack: one file must not take
     /// the language from every other file). A start that fails still counts.
-    per_file: bool,
-    /// Per file only: the SHA-256 of each text that ended a run. It is not tried again until it changes.
-    killed: std::collections::BTreeSet<[u8; 32]>,
+    /// Some: a failed request is the file's alone, and these are the SHA-256 of each text that ended a run. It is not
+    /// tried again until it changes. All workers of a pool share them.
+    killed: Option<Killed>,
     pub request_deadline: Duration,
     pub start_deadline: Duration,
 }
@@ -838,8 +847,7 @@ impl Worker {
                 why: IdleWhy::NotStarted,
             },
             next_id: 1,
-            per_file: false,
-            killed: std::collections::BTreeSet::new(),
+            killed: None,
             request_deadline: REQUEST_DEADLINE,
             start_deadline: START_DEADLINE,
         }
@@ -918,7 +926,7 @@ impl Worker {
             }
             Event::Stop(_) | Event::Refused(_) => self.sup.stop(),
             Event::Failed(_) if !ended => {
-                if self.per_file && matches!(self.state, WorkerState::Live { .. }) {
+                if self.killed.is_some() && matches!(self.state, WorkerState::Live { .. }) {
                     self.sup = Self::supervised();
                 } else {
                     self.sup.ended(false);
@@ -1119,7 +1127,11 @@ impl Worker {
     ) -> Result<Reply, WorkerError> {
         let request = make(self.next_id);
         let text = <[u8; 32]>::from(sha2::Sha256::digest(request.text().as_bytes()));
-        if self.per_file && self.killed.contains(&text) {
+        if self
+            .killed
+            .as_ref()
+            .is_some_and(|k| saman::lock(k).contains(&text))
+        {
             return Err(WorkerError::File(
                 "the parse worker ended on this text before: it is not tried again until it changes"
                     .to_owned(),
@@ -1131,8 +1143,14 @@ impl Worker {
         let body = serde_json::to_vec(&request).map_err(|e| WorkerError::File(e.to_string()))?;
         let out = self.exchange(b2, id, body);
         // a run that ended on this request: the process is not live any more
-        if self.per_file && out.is_err() && !self.running() && self.killed.len() < KILLED_MOST {
-            self.killed.insert(text);
+        if out.is_err()
+            && !self.running()
+            && let Some(killed) = &self.killed
+        {
+            let mut killed = saman::lock(killed);
+            if killed.len() < KILLED_MOST {
+                killed.insert(text);
+            }
         }
         out
     }
@@ -1455,9 +1473,9 @@ pub struct FetchedPack {
 
 impl FetchedPack {
     /// The pack's worker takes a failed request as the file's alone ([`Worker`]): for a built-in pack.
-    pub(super) fn per_file(self) -> FetchedPack {
+    pub(super) fn per_file(self, killed: Killed) -> FetchedPack {
         if let Some(w) = saman::lock(&self.worker).as_mut() {
-            w.per_file = true;
+            w.killed = Some(killed);
         }
         self
     }
@@ -1819,7 +1837,7 @@ mod tests {
                     }
                 }
             });
-            let pack = pack.per_file();
+            let pack = pack.per_file(Killed::default());
             for text in ["die 1", "die 2", "die 3", "die 4", "die 5"] {
                 assert!(matches!(
                     pack.chunk(b, "a.x", false, text, 100),

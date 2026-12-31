@@ -11,6 +11,7 @@ pub mod folds;
 mod merge;
 mod outline;
 mod parsers;
+mod pool;
 mod refs;
 pub(crate) mod registry;
 mod text;
@@ -21,6 +22,7 @@ pub mod worker;
 use crate::files::Lang;
 
 pub use parsers::{ParserSet, Parsers, QueryFile, Replaced, Unavailable};
+pub(crate) use pool::Pool;
 pub use refs::{LINES as REF_LINES, Ref};
 pub use registry::hub_grammars;
 

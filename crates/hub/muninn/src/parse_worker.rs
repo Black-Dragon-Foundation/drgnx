@@ -947,9 +947,27 @@ pub fn test_parsers(b: &saman::Blocking) -> Arc<hrafn::chunk::Parsers> {
 struct BuiltIn {
     sandbox: Option<Sandboxed>,
     exe: PathBuf,
+    /// The user's settings, for `search.cpu-limit`; none in a tool.
+    reads: Option<Arc<dyn hattr::reads::Reads>>,
+}
+
+/// The built-in workers at once on a machine of CORES: half of them, and no more than the share of `search.cpu-limit`.
+fn workers_at_once(cores: usize, cpu_percent: Option<u32>) -> usize {
+    let half = (cores / 2).max(1);
+    cpu_percent.map_or(half, |p| {
+        half.min((cores * p as usize).div_ceil(100).max(1))
+    })
 }
 
 impl Launch for BuiltIn {
+    fn at_once(&self) -> usize {
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let limit = self.reads.as_ref().and_then(|r| {
+            crate::search::reads::logged(crate::search::reads::CPU_LIMIT.get(&**r)).flatten()
+        });
+        workers_at_once(cores, limit)
+    }
+
     fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
         if let Some(s) = &self.sandbox {
             match s.start(b, w) {
@@ -987,7 +1005,11 @@ impl Launch for BuiltIn {
 /// [`load_with`] with the hub's own launchers: the workers of fetched packs under the sandbox where it is usable, and
 /// a worker for each built-in grammar, so the hub parses no file of a project for the index, the folds, inline values
 /// or a structural search. A lock that cannot be read gives the text-only set, logged: every file reads as text.
-pub fn load(b: &saman::Blocking, env: &runstav::paths::Env) -> hrafn::chunk::ParserSet {
+pub fn load(
+    b: &saman::Blocking,
+    env: &runstav::paths::Env,
+    reads: Option<Arc<dyn hattr::reads::Reads>>,
+) -> hrafn::chunk::ParserSet {
     let launch: Arc<dyn Launch> = if fetched(b, env).is_empty() {
         Arc::new(Unavailable("no fetched pack".into()))
     } else {
@@ -998,6 +1020,7 @@ pub fn load(b: &saman::Blocking, env: &runstav::paths::Env) -> hrafn::chunk::Par
             Ok(exe) => set.isolate(Arc::new(BuiltIn {
                 sandbox: sandboxed(b, env).ok(),
                 exe,
+                reads,
             })),
             Err(e) => {
                 tracing::warn!("no path for the hub's binary, so the hub parses itself: {e}");
@@ -1083,6 +1106,21 @@ pub mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// test-pattern: example rows. Task bl-rymk9: half the cores, and no more than the share of the CPU limit.
+    #[test]
+    fn the_workers_follow_the_cores_and_the_cpu_limit() {
+        let cases = [
+            (1, None, 1),
+            (16, None, 8),
+            (16, Some(25), 4),
+            (16, Some(100), 8),
+            (16, Some(1), 1),
+        ];
+        for (cores, limit, at_once) in cases {
+            assert_eq!(workers_at_once(cores, limit), at_once, "{cores} {limit:?}");
+        }
+    }
 
     /// test-pattern: example rows. git's child gets the address of the fetch's own proxy and no other word of a proxy.
     #[test]

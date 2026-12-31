@@ -203,6 +203,35 @@ fn a_column_counts_characters() {
     .unwrap();
 }
 
+/// Task bl-rymk9: one file's search ends at its time and says so, not "not parsed".
+#[test]
+fn a_search_past_its_time_stops_and_says_so() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    /// A clock that moves 6 s at each reading, so a file's 10 s are over within its own search.
+    struct Racing(AtomicU64);
+    impl stund::Provider for Racing {
+        fn sleep(&self, _: Duration) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(std::future::pending())
+        }
+        fn now(&self) -> Duration {
+            Duration::from_secs(self.0.fetch_add(6, Ordering::SeqCst))
+        }
+    }
+
+    saman::entry(|b| {
+        let p = Pattern::new(crate::set(b), Lang::RUST, "foo($A)", None).unwrap();
+        let text = b"fn f() { foo(x); }";
+        assert_eq!(p.find(text).unwrap().len(), 1);
+        let _on = stund::on_this_thread(std::sync::Arc::new(Racing(AtomicU64::new(0))));
+        let skip = p.find(text).unwrap_err();
+        assert_eq!(skip, Skip::Slow);
+        assert_eq!(skip.reason(), "it takes more than its time for one file");
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_file_that_cannot_be_parsed_is_skipped_with_a_reason() {
     saman::entry(|b| {

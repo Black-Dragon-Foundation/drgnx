@@ -163,8 +163,8 @@ pub fn of_file(
     if lang == Lang::TEXT {
         return set.claims(path)?.folds(b, text).ok();
     }
-    if let Some(worker) = set.worker(lang) {
-        return worker.folds(b, text).ok();
+    if let Some(found) = set.with_worker(b, lang, |w| w.folds(b, text)) {
+        return found.ok();
     }
     let q = set.folds(lang)?;
     let language = set.language(lang)?;

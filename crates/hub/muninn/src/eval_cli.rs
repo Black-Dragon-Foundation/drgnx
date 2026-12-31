@@ -581,6 +581,7 @@ fn eval_parsers(b: &saman::Blocking) -> std::sync::Arc<hrafn::chunk::Parsers> {
     std::sync::Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(
         b,
         &runstav::paths::Env::process(),
+        None,
     )))
 }
 
