@@ -20,7 +20,11 @@ An error has a red line under its text and a warning a yellow one, and the statu
 when a file is shown, after a save, and when a server reports more.
 
 A format and a fix are one undo step. They work on a saved file, because the server reads the saved text, and they do
-nothing when the text changed after the question. A fix that changes other files too is not done.
+nothing when the text changed after the question. A fix that changes other files too is not done. `enter` on a fix that
+the server or drgnx refuses says why in the status bar.
+
+The server formats with the indent of the file: what its lines use (tabs, or so many spaces), else spaces to its tab
+width (`.editorconfig`, else the setting `editor.tab-size`). `tab` puts in the same.
 
 ## Format on save
 

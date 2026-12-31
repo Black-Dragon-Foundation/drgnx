@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use mynd::Obj;
 use mynd::view::{Mark, ViewModel};
 use runstav::methods::lsp::LspAnswer;
-use serde_json::json;
 
 use super::{Want, mark_of};
 use crate::frame::App;
@@ -89,7 +88,7 @@ impl App {
             if dirty {
                 continue;
             }
-            let more = json!({"tab_size": 4, "spaces": true});
+            let more = self.format_params(tab);
             f.asked = self.ask_server(Want::Format, &f.path, more);
             if f.asked.is_some() {
                 self.code.formatting.push(f);
