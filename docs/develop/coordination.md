@@ -1232,6 +1232,12 @@ limit (`amount` in a `Unit`).
   as the fixed "user only" checks were. The user changes any of them with the `agents.matrix` setting (a role's cell allows or
   blocks one; a named agent's or a provider's cell only tightens, as for every row). The job's record (`Placement::moved_by`, `forced_by`) and one WARN line of the hub name who
   did it: `user`, or `agent NAME (session SID)`.
+- **What is judged:** a permission request is judged with what was reported of the same call (`Session::judged_call`,
+  one place for the matrix, the push gate, the grants, the hooks and the card's values): Kimi Code sends no kind and
+  no input, DeepSeek Harness the call's id only. Where the two disagree the stricter kind counts, and two different
+  commands are both judged. A step of no known kind (`other`, a kind of a later version, none) is judged as a command,
+  and in a chat it asks. A report that comes after the request changes nothing: the request was judged with what was
+  there.
 - **Commands:** `command.run` is a command that is not a plain read (`classify`, `einherjar/src/session/permission.rs`;
   pushes and `git commit` keep their rows). Every preset says Ask for a chat. For a manager and a worker the cell is
   never wider than `code.edit`: `effective` takes the tighter of the two, and a delegation that names `code.edit` only

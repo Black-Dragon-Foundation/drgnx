@@ -1857,6 +1857,8 @@ impl Agent {
             Value::Object(o) => o,
             _ => serde_json::Map::new(),
         };
+        // `reported`: what the report says otherwise than the request does
+        let reported = call.remove("reported");
         // a call that the agent reported before keeps its id
         if !call.contains_key("toolCallId") {
             let tid = format!("tc-{turn}-{}", self.next_out_id);
@@ -1867,6 +1869,9 @@ impl Agent {
         let lasting = lasting_of(self.kind, &kind, &full["title"]);
         if fold != Fold::No {
             let mut update = call.clone();
+            if let Some(Value::Object(other)) = &reported {
+                update.extend(other.clone());
+            }
             update.insert("sessionUpdate".into(), json!("tool_call"));
             update.insert("status".into(), json!("pending"));
             self.update(sid, Value::Object(update));

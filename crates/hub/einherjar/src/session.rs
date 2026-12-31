@@ -1968,13 +1968,9 @@ impl Session {
             .and_then(Value::as_str)
             .unwrap_or("");
         let untitled = tool.and_then(|t| t.get("title")).is_none();
-        let (kind, name, step) = {
+        let (name, step) = {
             let st = lock(&self.state);
             let folded = st.tools.get(id).and_then(|i| st.entries.get(*i));
-            let kind = folded
-                .and_then(|e| e.rest.get("kind"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
             let title = folded
                 .filter(|_| untitled)
                 .and_then(|e| e.rest.get("title"))
@@ -1987,9 +1983,10 @@ impl Session {
                 .as_ref()
                 .filter(|c| !id.is_empty() && c.tool_id.as_deref() == Some(id))
                 .map(|c| c.key);
-            (kind, name, step)
+            (name, step)
         };
-        crate::hook_points::ToolCallInfo::from_acp(tool, kind.as_deref(), name.as_deref(), step)
+        let judged = self.judged_call(tool);
+        crate::hook_points::ToolCallInfo::from_acp(judged.as_ref(), None, name.as_deref(), step)
     }
 
     /// What caused the agent's write at STEP (`step.seq`): this session, that step, the task it works on, and the
