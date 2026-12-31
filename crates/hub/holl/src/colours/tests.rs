@@ -12,7 +12,12 @@ enum At {
     Answers,
     Hangs,
     Ends,
+    /// It says that it failed, with words that hold the text.
+    Says,
 }
+
+/// A made-up text that no log and no answer may hold.
+const MARK: &str = "wyrd-9f3a-mark";
 
 struct Fake {
     at: At,
@@ -37,6 +42,7 @@ impl Launch for Fake {
                         At::Answers => json!({"op": "rows", "id": ask["id"], "rows": []}),
                         At::Hangs => continue,
                         At::Ends => return,
+                        At::Says => json!({"op": "failed", "id": ask["id"], "error": MARK}),
                     }
                 };
                 if write_frame(&mut rep_w, &serde_json::to_vec(&answer).unwrap()).is_err() {
@@ -196,6 +202,46 @@ fn a_removed_extension_ends_the_processes_of_its_files_and_no_other() {
         assert_eq!(ended.load(Ordering::SeqCst), 1);
         assert!(holder.rows(b, 1, rows(1)).text_again);
         assert!(!holder.rows(b, 1, rows(2)).text_again);
+    })
+    .unwrap();
+}
+
+// Fault: a word of the process, which has the text, reaches a log or an answer, also when the process ends.
+#[test]
+fn colours_leave_no_text() {
+    saman::entry(|b| {
+        let log = annall::daily::capture();
+        let mut answers = String::new();
+        for at in [At::Says, At::Ends] {
+            let holder = Holder::default();
+            let start = make(at, &Arc::new(AtomicUsize::new(0)));
+            let mut text = open(1);
+            text.part = MARK.to_owned();
+            for _ in 0..FAILS_MOST {
+                answers.push_str(&format!("{:?}", holder.open(b, &start, 1, &text)));
+                answers.push_str(&format!("{:?}", holder.rows(b, 1, rows(1))));
+            }
+        }
+        let log = String::from_utf8_lossy(&saman::lock(&log)).into_owned();
+        assert!(log.contains("colours: far"), "nothing was logged: {log}");
+        assert!(!log.contains(MARK), "{log}");
+        assert!(!answers.contains(MARK), "{answers}");
+    })
+    .unwrap();
+}
+
+// Fault: an answer is given for another text than the one the process has.
+#[test]
+fn an_edit_of_another_version_gives_no_rows() {
+    saman::entry(|b| {
+        let holder = Holder::default();
+        let ended = Arc::new(AtomicUsize::new(0));
+        holder.open(b, &make(At::Answers, &ended), 1, &open(1));
+        let mut late = rows(1);
+        (late.before, late.version) = (2, 3);
+        let got = holder.rows(b, 1, late);
+        assert!(got.text_again && got.rows.is_empty(), "{got:?}");
+        assert_eq!((got.version, ended.load(Ordering::SeqCst)), (3, 1));
     })
     .unwrap();
 }

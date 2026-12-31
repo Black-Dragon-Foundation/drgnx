@@ -127,7 +127,11 @@ impl App {
         self.sync_debug_reads();
         let settings =
             self.take_settings(b) | self.sync_settings() | self.sync_readings() | self.sync_work();
+        if settings {
+            self.closed_colours.recheck();
+        }
         if settings
+            | self.colours_sync()
             | self.sync_clipboard(b)
             | self.code_sync(b)
             | self.offer_sync()

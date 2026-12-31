@@ -97,6 +97,22 @@ fn lacking(of: &[(&str, &str, u32, u64)]) -> Value {
     json!({ "languages": languages })
 }
 
+/// What the row of an added language says of its parser in the scene STATE; none for another scene.
+fn added_parser(state: &str) -> Option<Value> {
+    Some(match state {
+        "foreign" => json!({ "parser_missing": true }),
+        "parserbuild" => json!({ "parser_missing": true, "state": "working", "step": "build" }),
+        "parserfail" => json!({
+            "parser_missing": true, "state": "failed", "reason": "Its parser did not compile.",
+        }),
+        "parseroff" => json!({
+            "parser_missing": true, "note": "Needs a C compiler on this computer.",
+        }),
+        "parseron" => json!({ "note": "Colours and definitions come from a closed process." }),
+        _ => return None,
+    })
+}
+
 /// `extensions/page` of ID, with what it has and reaches.
 fn page(id: &str, name: &str, ours: bool, summary: &str) -> Value {
     let address = if ours {
@@ -321,10 +337,11 @@ impl App {
     /// The scenes of the list, of one page and of the card of a newer version.
     fn made_list(&mut self, os: u64, state: &str) -> villa::Result<()> {
         let mut rows = listed();
-        if state == "foreign" {
-            // an added language with a parser: the hub and the editor do not run it
-            for row in rows.iter_mut().filter(|r| r["id"] == "zig") {
-                row["parser_missing"] = json!(true);
+        // what the parser of an added language does, as its row says it
+        let parser = added_parser(state);
+        for row in rows.iter_mut().filter(|r| r["id"] == "zig") {
+            if let (Some(row), Some(Value::Object(more))) = (row.as_object_mut(), &parser) {
+                row.extend(more.clone());
             }
         }
         self.made_rows(&rows);
@@ -362,10 +379,16 @@ impl App {
                     "Colours, folding and definitions.",
                 )),
             ),
-            "unchecked" | "foreign" => (
+            "unchecked" => (
                 "zig",
                 Some(page("zig", "Zig", false, "Colours and folding.")),
             ),
+            _ if parser.is_some() => {
+                let mut of = page("zig", "Zig", false, "Colours for Zig files.");
+                of["row"] = parser.clone().unwrap_or_default();
+                of["row"]["ours"] = json!(false);
+                ("zig", Some(of))
+            }
             "more" => ("typescript", None),
             "announced" => ("gleam", None),
             _ => ("", None),

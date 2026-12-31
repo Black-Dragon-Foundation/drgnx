@@ -143,7 +143,10 @@ impl mynd::Present for ExtensionRow {
                         ui.switch(
                             move |r| row.get(r).button,
                             |ui, words| {
-                                ui.command_button("extensions.refresh").words(words).small();
+                                // in a row, so that the button has its own width
+                                ui.row(|ui| {
+                                    ui.command_button("extensions.refresh").words(words).small();
+                                });
                             },
                         );
                         ui.when(
@@ -262,11 +265,15 @@ impl mynd::Present for ExtensionLine {
                     })
                     .width(Size::Fill(1.0));
                     ui.switch(
-                        move |r| line.get(r).state == "new",
-                        move |ui, new| {
+                        move |r| match line.get(r).state.as_str() {
+                            "new" => T::Warn,
+                            "on" => T::Ok,
+                            _ => T::Subtle,
+                        },
+                        move |ui, colour| {
                             ui.text(move |r| line.get(r).state)
                                 .style(Style::Small)
-                                .colour(if *new { T::Warn } else { T::Ok });
+                                .colour(*colour);
                         },
                     );
                     if kept {

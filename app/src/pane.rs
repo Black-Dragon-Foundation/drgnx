@@ -2780,6 +2780,8 @@ impl App {
                     // only the newest read counts, and only when it changes what colours
                     if number == self.panes.loads {
                         self.panes.no_colours = false;
+                        // a parser may have been built since
+                        self.colours_again();
                         let changed = languages != self.panes.languages;
                         if changed {
                             self.take_languages(languages);

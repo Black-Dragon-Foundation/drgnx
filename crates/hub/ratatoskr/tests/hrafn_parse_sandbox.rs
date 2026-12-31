@@ -673,6 +673,106 @@ fn a_thread_of_the_library_stands_still_between_two_answers() {
     .unwrap();
 }
 
+/// The stand-in for a hub: it starts a colour process, says so in the folder of `DRGNX_TEST_HOLD`, and waits to be
+/// killed. With no such folder it does nothing.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_hub_that_holds_a_colour_process() {
+    let Some(dir) = stig::var("DRGNX_TEST_HOLD").map(PathBuf::from) else {
+        return;
+    };
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let wspec = spec(b, "burn", "burn", "fixture:burn");
+        let mut worker = Colours::start(b, &launcher(b, &fx), &wspec, "(string) @string".into())
+            .unwrap()
+            .expect("the query compiles");
+        worker.text(b, "{\"a\": 1}", true).unwrap();
+        eitri::replace_file(b, &dir.join("ready"), b"ready").unwrap();
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut rest).unwrap();
+    })
+    .unwrap();
+}
+
+// Fault: a colour process (stopped between two requests) lives on after its hub is killed with no chance to end it.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn no_colour_process_lives_after_its_hub_is_killed() {
+    use holl::proc::{Command, Io};
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hub = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "hrafn_parse_sandbox::a_hub_that_holds_a_colour_process",
+            ])
+            .env("DRGNX_TEST_HOLD", dir.path())
+            .new_session()
+            .spawn(b, Io::Pipe, Io::Pipe, Io::Pipe)
+            .unwrap();
+        let wait = 60;
+        skuld::wait_until("the colour process", wait, || {
+            eitri::fs::exists(b, dir.path().join("ready"))
+                .unwrap()
+                .then_some(())
+        });
+        let mut found = Vec::new();
+        leaves(b, hub.id(), "burn", &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
+        hub.kill().unwrap();
+        hub.wait().unwrap();
+        let path = format!("/proc/{}/stat", found[0]);
+        skuld::wait_until("the end of the colour process", wait, || {
+            // gone, or a zombie that the system has not taken yet
+            eitri::fs::read_to_string(b, &path)
+                .map_or(true, |s| {
+                    s.rsplit_once(')')
+                        .is_some_and(|(_, r)| r.trim_start().starts_with('Z'))
+                })
+                .then_some(())
+        });
+    })
+    .unwrap();
+}
+
+/// The memory that one colour process holds at rest, after a text of 2,000 lines and its rows: said as a number, and
+/// below the limit of the sandbox. No idle end: four of them can stay.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_colour_process_at_rest_holds_little_memory() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let wspec = spec(b, "rust", "rust", "rust");
+        let query = "(string_literal) @string".into();
+        let mut worker = Colours::start(b, &launcher(b, &fx), &wspec, query)
+            .unwrap()
+            .expect("the query compiles");
+        worker.text(b, &rust_text(2000, 100 << 10), true).unwrap();
+        worker
+            .rows(b, Vec::new(), std::slice::from_ref(&(0..150)))
+            .unwrap();
+        let mut found = Vec::new();
+        leaves(b, std::process::id(), "rust", &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let status = eitri::fs::read_to_string(b, format!("/proc/{}/status", found[0])).unwrap();
+        let kib: u64 = status
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("VmRSS:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .unwrap();
+        annall::out_line(&format!("W5 colour process at rest: {} MiB", kib / 1024));
+        assert!(kib / 1024 < 512, "{kib} KiB");
+    })
+    .unwrap();
+}
+
 /// The `BURN` lines of SAID, as (what was tried, `refused` or `works`).
 fn burn_lines(said: &str) -> Vec<(String, String)> {
     said.lines()
@@ -682,6 +782,36 @@ fn burn_lines(said: &str) -> Vec<(String, String)> {
 }
 
 const WAYS: [&str; 5] = ["fork", "vfork", "clone3", "posix_spawn", "execve"];
+
+/// The worker of SPEC started with no sandbox (its own filter only) and given INIT: its end status and its stderr, for a
+/// failure text. A status of the sandboxed process is not given to the caller.
+fn plainly(b: &saman::Blocking, spec: &WorkerSpec, init: &[u8]) -> String {
+    use holl::proc::{Command, Io};
+    let mut child = Command::new(BIN)
+        .args([
+            "hrafn-parse",
+            "--grammar",
+            &spec.grammar,
+            "--sha256",
+            &spec.sha256,
+            "--lib",
+        ])
+        .arg(&spec.lib)
+        .new_session()
+        .spawn(b, Io::Pipe, Io::Pipe, Io::Pipe)
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let wrote = hrafn::chunk::worker::write_frame(&mut stdin, init);
+    drop(stdin);
+    let (mut out, mut err) = (Vec::new(), String::new());
+    let read = std::io::Read::read_to_end(&mut child.stdout.take().unwrap(), &mut out);
+    let said = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err);
+    let status = child.wait();
+    format!(
+        "status {status:?}, write {wrote:?}, read {read:?} and {said:?}, {} bytes of answer, stderr: {err}",
+        out.len()
+    )
+}
 
 /// The control: the same library loaded with no filter (the load check, plainly) starts a process in each way, and its
 /// thread uses the processor. The container may refuse `clone3` itself, so either answer is taken for it.
@@ -735,23 +865,26 @@ fn a_library_in_a_worker_starts_no_process_and_colours_keep_nothing_it_writes() 
         let fx = Fx::new(b);
         let l = launcher(b, &fx);
         let wspec = spec(b, "burn", "burn", "fixture:burn");
-        let said = |mut started: hrafn::chunk::worker::Started| {
+        let said = |what: &str, mut started: hrafn::chunk::worker::Started| {
             let init = serde_json::to_vec(&probe_init()).unwrap();
-            hrafn::chunk::worker::write_frame(&mut started.stdin, &init).unwrap();
-            let first = hrafn::chunk::worker::read_frame(&mut started.stdout, 1 << 20)
-                .unwrap()
-                .expect("the worker is ready");
-            assert!(!first.is_empty());
+            let wrote = hrafn::chunk::worker::write_frame(&mut started.stdin, &init);
+            let first = hrafn::chunk::worker::read_frame(&mut started.stdout, 1 << 20);
             (started.kill)();
-            (started.stderr)()
+            let stderr = (started.stderr)();
+            assert!(
+                wrote.is_ok() && matches!(&first, Ok(Some(f)) if !f.is_empty()),
+                "the worker {what} is not ready: write {wrote:?}, first frame {first:?}\nits stderr: {stderr}\nthe same worker with no sandbox: {}",
+                plainly(b, &wspec, &init)
+            );
+            stderr
         };
-        let search = said(l.start(b, &wspec).unwrap());
+        let search = said("for a search", l.start(b, &wspec).unwrap());
         let lines = burn_lines(&search);
         assert_eq!(lines.len(), WAYS.len(), "{search}");
         for ((what, how), way) in lines.iter().zip(WAYS) {
             assert_eq!((what.as_str(), how.as_str()), (way, "refused"), "{search}");
         }
-        assert_eq!(said(l.start_colours(b, &wspec).unwrap()), "");
+        assert_eq!(said("for colours", l.start_colours(b, &wspec).unwrap()), "");
     })
     .unwrap();
 }

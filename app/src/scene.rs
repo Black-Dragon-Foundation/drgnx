@@ -76,7 +76,7 @@ use std::sync::{Arc, mpsc};
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
 /// An `extensions` scene is the Extensions view with a made list, or one of its questions.
-pub static SCENES: [(&str, &str); 686] = [
+pub static SCENES: [(&str, &str); 694] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -359,6 +359,14 @@ pub static SCENES: [(&str, &str); 686] = [
     ("extensions-unchecked-dark", "dark"),
     ("extensions-foreign-dark", "dark"),
     ("extensions-foreign-light", "light"),
+    ("extensions-parserbuild-dark", "dark"),
+    ("extensions-parserbuild-light", "light"),
+    ("extensions-parserfail-dark", "dark"),
+    ("extensions-parserfail-light", "light"),
+    ("extensions-parseroff-dark", "dark"),
+    ("extensions-parseroff-light", "light"),
+    ("extensions-parseron-dark", "dark"),
+    ("extensions-parseron-light", "light"),
     ("extensions-first-dark", "dark"),
     ("extensions-progress-dark", "dark"),
     ("extensions-offline-dark", "dark"),

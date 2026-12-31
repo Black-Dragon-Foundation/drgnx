@@ -329,6 +329,7 @@ pub struct App {
     pub(crate) ai_model: crate::ai_model::AiModel,
     /// The questions about the code, their list and the problems (`code`).
     pub(crate) code: crate::code::Code,
+    pub(crate) closed_colours: crate::closed_colours::ClosedColours,
     /// The cards of Find in file (`app::find`).
     pub(crate) finds: crate::find::Finds,
     /// The clipboard's pieces (`app::clipboard`).
@@ -683,6 +684,7 @@ impl App {
             completion: Default::default(),
             ai_model: Default::default(),
             code: Default::default(),
+            closed_colours: Default::default(),
             finds: Default::default(),
             pieces,
             clip: Default::default(),
@@ -1044,7 +1046,8 @@ impl App {
                     self.settings_changed();
                     shown = true;
                 }
-                Msg::Notice | Msg::Called => {}
+                // the turn takes the answer (`App::colours_sync`)
+                Msg::Notice | Msg::Called | Msg::Colours => {}
                 Msg::Code(number) => {
                     shown |= self.code_came(b, *number) != Changed::Nothing;
                 }

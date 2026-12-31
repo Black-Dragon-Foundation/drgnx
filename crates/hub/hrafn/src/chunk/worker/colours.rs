@@ -400,8 +400,9 @@ impl Colours {
     /// Ends the worker after an answer that is not the request's, and says why.
     fn over(&mut self, answer: Answer) -> String {
         self.end();
+        // no word of the process is repeated: it is a stranger's, and it has the text
         match answer {
-            Answer::Failed { error, .. } => error.chars().take(200).collect(),
+            Answer::Failed { .. } => "the worker says that it failed".to_owned(),
             _ => "the worker's answer is not the one asked for".to_owned(),
         }
     }
@@ -493,6 +494,17 @@ mod tests {
         ] {
             assert!(checked(bad.clone(), &want).is_err(), "{bad:?}");
         }
+    }
+
+    // Fault: an answer of more rows than one request may ask for is taken.
+    #[test]
+    fn an_answer_of_more_than_the_most_rows_is_none() {
+        let most = ROWS_MOST as u32;
+        let rows = |n: u32| (0..n).map(|at| row(at, &[])).collect::<Vec<_>>();
+        let asked = 0..most + 1;
+        let want = std::slice::from_ref(&asked);
+        assert!(checked(rows(most), want).is_ok());
+        assert!(checked(rows(most + 1), want).is_err());
     }
 
     // Fault: an edit outside the text or within a character, or a part over the most, is taken.

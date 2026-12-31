@@ -9,6 +9,7 @@ mod cards;
 pub mod chooser;
 pub mod chrome;
 pub mod clipboard;
+pub(crate) mod closed_colours;
 pub(crate) mod code;
 pub(crate) mod complete;
 pub(crate) mod cursor;

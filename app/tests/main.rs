@@ -15,6 +15,7 @@ mod cards;
 mod chrome;
 mod chrome_overrides;
 mod clipboard;
+mod closed_colours;
 mod code;
 mod completion;
 mod debug;

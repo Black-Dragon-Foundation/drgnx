@@ -424,8 +424,10 @@ fn a_language_of_an_address_works_without_colours_and_says_why() {
         shelf.add(b, yes).unwrap();
         // the hub reads the set after the yes, and a hub that starts reads the same
         let (data, config) = (root.path().join("data"), root.path().join("config"));
+        // the programs give their release folder; this one has no download
+        let release = root.path().join("release");
         for _ in 0..2 {
-            let read = skald::builtin::read_set(b, &data, &config, None);
+            let read = skald::builtin::read_set(b, &data, &config, Some(&release));
             let far = read.get("far").expect("the language is there");
             assert!(far.servers.iter().any(|s| s.id == "serve"));
             assert!(far.adapters.iter().any(|a| a.id == "dbg"));
@@ -433,8 +435,8 @@ fn a_language_of_an_address_works_without_colours_and_says_why() {
             let kinds = Arc::new(hrafn::chunk::Kinds::new(Arc::new(read)));
             let grammars = skald::registry::Grammars::default();
             let set = hrafn::chunk::ParserSet::build_of(kinds, grammars, Vec::new(), Arc::new(Never));
-            let why = set.query_fault(b, "far").expect("the page says it");
-            assert!(why.contains("not from our list"), "{why}");
+            // its origin is no fault: the page says the state of its parser, not a red line
+            assert_eq!(set.query_fault(b, "far"), None);
         }
     })
     .unwrap();
