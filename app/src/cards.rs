@@ -9,6 +9,7 @@ use kvardi::Lp;
 use mot::Token as T;
 use mynd::kit::size;
 use mynd::{Obj, Pad, Role, Size, Style, Ui};
+use runstav::methods::coord::card_answers;
 use serde_json::{Value, json};
 use smidja::{How, OpenOpts, Ref};
 use straumr::Delivery;
@@ -129,6 +130,8 @@ fn answer_words(id: &str) -> String {
         "profile" => "For this profile",
         "plan" => "Allow for this plan",
         "refuse" => "Refuse",
+        "yes" => "Allow",
+        "no" => "Deny",
         other => return capital(other),
     }
     .to_owned()
@@ -150,15 +153,7 @@ fn choices(kind: &str, data: &Value) -> Vec<(String, String)> {
     if !listed.is_empty() {
         return listed;
     }
-    let ids: &[&str] = match kind {
-        "access" if data.get("setting").is_some() => &["once", "session", "refuse"],
-        "access" => &["session", "project", "profile", "refuse"],
-        "close" => &["accept", "reject"],
-        "mirror-confirm" => &["mine", "record", "discard"],
-        // the gate reads no other word as a yes
-        "matrix" => &["allow", "refuse"],
-        _ => return vec![("yes".into(), "Allow".into()), ("no".into(), "Deny".into())],
-    };
+    let ids = card_answers(kind, data.get("setting").is_some());
     let answer = |id: &&str| ((*id).to_owned(), answer_words(id));
     ids.iter().map(answer).collect()
 }

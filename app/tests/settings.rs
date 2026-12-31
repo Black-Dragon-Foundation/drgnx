@@ -13,6 +13,22 @@ use std::os::fd::AsFd;
 
 const W: u64 = 1;
 
+/// The app with the page open in window `W`, its rows read from the stub. A macro: a function with the token starts no
+/// runtime.
+macro_rules! open_page {
+    ($b:ident, $rt:ident, $stub:ident, $dir:ident) => {{
+        let mut app = app_at($b, &$rt, $dir.path(), $stub.socket());
+        assert_eq!($rt.block_on($stub.next())["method"], "bus/subscribe");
+        app.command($b, W, "settings.open").unwrap();
+        crate::common::turn(&mut app, $b, W);
+        $rt.block_on(until($b, &mut app, |a| {
+            a.settings_rows(W)
+                .is_some_and(|(_, _, rows)| !rows.is_empty())
+        }));
+        app
+    }};
+}
+
 /// Each test is a sync body on the test's own thread, which holds the blocking token B (`saman::entry`), as the editor's
 /// UI thread does. The app's pool is a runtime of the test's own (`pool`), and the body waits on it only for what it
 /// awaits. The body ends with what it made, the apps before their pool, dropped in that order.
@@ -192,6 +208,105 @@ fn the_page_shows_the_hubs_row_and_the_new_value_only_when_the_hub_wrote_it(b) {
     };
     assert_eq!(unset["params"]["key"], "editor.line-numbers");
     assert_eq!(unset["params"]["level"], "user");
+    (stub, app, rt)
+}
+
+fn a_key_new_in_the_registry_shows_with_no_change_of_the_page(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut list = listed_switch();
+    list["settings"][0]["key"] = json!("made.up");
+    stub.answer("settings/list", list);
+    let app = open_page!(b, rt, stub, dir);
+    assert_eq!(app.settings_rows(W).unwrap().2[0].0, "made.up");
+    (stub, app, rt)
+}
+
+fn a_file_that_cannot_be_read_has_a_strip(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut list = listed_switch();
+    list["problems"] =
+        json!([{"level": "user", "file": "/made/settings.toml", "why": "line 3"}]);
+    stub.answer("settings/list", list);
+    let app = open_page!(b, rt, stub, dir);
+    let strip = app.settings_rows(W).unwrap().1;
+    assert!(strip.contains("/made/settings.toml cannot be read: line 3"), "{strip}");
+    (stub, app, rt)
+}
+
+fn a_window_with_no_project_has_only_user_and_machine(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    let mut app = open_page!(b, rt, stub, dir);
+    let place = |a: &App| a.settings_rows(W).unwrap().0;
+    app.settings_row_press(W, "settings.next-place", "editor.line-numbers");
+    assert_eq!(place(&app), 1);
+    app.settings_row_press(W, "settings.next-place", "editor.line-numbers");
+    assert_eq!(place(&app), 0, "no project: no third place");
+    app.settings_row_press(W, "settings.place-project", "editor.line-numbers");
+    assert_eq!(place(&app), 0);
+    (stub, app, rt)
+}
+
+fn reset_removes_the_entry_of_the_chosen_place_only(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut list = listed_switch();
+    list["settings"][0]["layers"] = json!([{"level": "machine", "value": true}]);
+    stub.answer("settings/list", list);
+    stub.hold("settings/unset");
+    let mut app = open_page!(b, rt, stub, dir);
+    // the user's place has no entry, so there is nothing to remove
+    app.settings_row_press(W, "settings.reset", "editor.line-numbers");
+    app.settings_row_press(W, "settings.next-place", "editor.line-numbers");
+    app.settings_row_press(W, "settings.reset", "editor.line-numbers");
+    let unset = loop {
+        let request = rt.block_on(next_call(&mut stub));
+        if request["method"] == "settings/unset" {
+            break request;
+        }
+    };
+    assert_eq!(unset["params"]["level"], "machine", "the first and only removal");
+    (stub, app, rt)
+}
+
+fn the_letters_do_nothing_while_a_field_has_the_keys(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    let mut app = open_page!(b, rt, stub, dir);
+    // the page opens with its keys in the search
+    crate::cursor::keys(&mut app, b, &["t"]);
+    assert_eq!(app.settings_rows(W).unwrap().0, 0);
+    (stub, app, rt)
+}
+
+fn a_change_shows_in_the_other_window(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    let mut app = open_page!(b, rt, stub, dir);
+    app.add_window(2, (1024, 768), 120);
+    app.command(b, 2, "settings.open").unwrap();
+    crate::common::turn(&mut app, b, 2);
+    let shows = |a: &App, os: u64, value: &str| {
+        a.settings_rows(os)
+            .is_some_and(|(_, _, rows)| rows.iter().any(|r| r.1 == value))
+    };
+    rt.block_on(until(b, &mut app, |a| shows(a, 2, "on")));
+    let mut off = listed_switch();
+    off["settings"][0]["value"] = json!(false);
+    stub.answer("settings/list", off);
+    stub.push(&change(2));
+    rt.block_on(until(b, &mut app, |a| shows(a, W, "off") && shows(a, 2, "off")));
     (stub, app, rt)
 }
 }
