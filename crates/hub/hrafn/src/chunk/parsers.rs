@@ -181,6 +181,7 @@ impl ParserSet {
                         folds_scm: Some(kinds.folds_source(*k).to_owned()),
                         builtin: Some(k.as_str().to_owned()),
                         helpers: kinds.helpers(*k).to_vec(),
+                        colours: None,
                     },
                     extensions: Vec::new(),
                 };

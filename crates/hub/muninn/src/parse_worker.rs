@@ -7,7 +7,9 @@
 //! - **writes** nothing: no write root, no home, no session dir, no socket;
 //! - **no network**: `Net::None`, a network namespace with nothing in it and every TCP port denied;
 //! - **stdin and stdout** are the whole interface: the framed protocol of `hrafn::chunk::worker`; stderr is kept (its
-//!   tail goes into the reason of a failure);
+//!   tail goes into the reason of a failure), except of a worker of colours, which also stands still between two requests
+//!   (`stops_the_leaf_of`);
+//! - **no process**: the worker refuses a new process or program for itself before it loads the library;
 //! - time is capped by the hub (the request deadline kills the process group) and memory by an address-space limit of 1 GiB
 //!   (Linux; macOS refuses the field, so a macOS worker has the deadline alone), with 64 open files and no core dump.
 //!
@@ -362,17 +364,19 @@ struct Ready {
 
 impl Sandboxed {
     /// The one policy for running a fetched grammar's library, whoever loads it (the parse worker, the pack sync's
-    /// load check): only the full tier, with a backend; the spec of [`spec_of`], which reads copies of FILES; this
-    /// binary under it, with the arguments that ARGS gives for the copies. The refusal is a reason a person reads.
+    /// load check): only the full tier, with a backend; the spec of [`spec_of`], which reads copies of FILES, as SHAPE
+    /// changes it; this binary under it, with the arguments that ARGS gives for the copies. The refusal is a reason a
+    /// person reads.
     fn prepared(
         &self,
         b: &saman::Blocking,
         files: &[PathBuf],
         args: impl FnOnce(&[PathBuf]) -> Vec<String>,
+        shape: impl FnOnce(&mut gleipnir::Spec),
     ) -> Result<Ready, String> {
         let copies = Copies::make(b, &self.copies_root, files)?;
         let args = args(&copies.files);
-        match self.invocation(b, copies.files.clone(), args, |_| {}) {
+        match self.invocation(b, copies.files.clone(), args, shape) {
             Ok((spec, status)) => Ok(Ready {
                 spec,
                 status,
@@ -640,18 +644,47 @@ impl Sandboxed {
 
 impl Launch for Sandboxed {
     fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
+        self.worker(b, w, false)
+    }
+
+    fn start_colours(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
+        self.worker(b, w, true)
+    }
+}
+
+/// The address space of a worker of colours: one text of a few MiB and its tree.
+const COLOURS_SPACE: u64 = 512 << 20;
+
+impl Sandboxed {
+    /// A parse worker for W. A worker of COLOURS has less memory, the hub keeps nothing of its stderr (it could hold
+    /// the text), and it stands still between two requests.
+    fn worker(
+        &self,
+        b: &saman::Blocking,
+        w: &WorkerSpec,
+        colours: bool,
+    ) -> Result<Started, String> {
         // one file and nothing else: the library (the worker is this binary)
-        let ready = self.prepared(b, std::slice::from_ref(&w.lib), |copies| {
-            vec![
-                "hrafn-parse".into(),
-                "--lib".into(),
-                copies[0].to_string_lossy().into_owned(),
-                "--grammar".into(),
-                w.grammar.clone(),
-                "--sha256".into(),
-                w.sha256.clone(),
-            ]
-        })?;
+        let ready = self.prepared(
+            b,
+            std::slice::from_ref(&w.lib),
+            |copies| {
+                vec![
+                    "hrafn-parse".into(),
+                    "--lib".into(),
+                    copies[0].to_string_lossy().into_owned(),
+                    "--grammar".into(),
+                    w.grammar.clone(),
+                    "--sha256".into(),
+                    w.sha256.clone(),
+                ]
+            },
+            |spec| {
+                if colours && let Some(limits) = &mut spec.rlimits {
+                    limits.address_space = Some(COLOURS_SPACE);
+                }
+            },
+        )?;
         let Ready {
             spec: mut dspec,
             status,
@@ -659,7 +692,7 @@ impl Launch for Sandboxed {
         } = ready;
         // the worker's stdin is the protocol's request end (a sandboxed one-shot reads /dev/null)
         dspec.stdin_null = false;
-        match Self::spawned(dspec, status) {
+        match Self::spawned(dspec, status, colours) {
             Ok(mut started) => {
                 let mut kill = started.kill;
                 let mut copies = Some(copies);
@@ -685,7 +718,11 @@ impl Launch for Sandboxed {
 
 impl Sandboxed {
     /// The worker of DSPEC, started, once the sandbox said so on STATUS.
-    fn spawned(dspec: draugr::Spec, status: Option<OwnedFd>) -> Result<Started, String> {
+    fn spawned(
+        dspec: draugr::Spec,
+        status: Option<OwnedFd>,
+        colours: bool,
+    ) -> Result<Started, String> {
         runtime().drive(async move {
             let mut child = draugr::spawn_pinned(dspec)
                 .await
@@ -747,7 +784,16 @@ impl Sandboxed {
                         "runtime",
                     );
                 }),
-                stderr: Box::new(move || saman::lock(&tail).stderr_tail()),
+                stderr: if colours {
+                    Box::new(String::new)
+                } else {
+                    Box::new(move || saman::lock(&tail).stderr_tail())
+                },
+                still: if colours {
+                    stops_the_leaf_of(pid)
+                } else {
+                    Box::new(|_, _| Ok(()))
+                },
             })
         })
     }
@@ -837,6 +883,79 @@ fn sandboxed(b: &saman::Blocking, env: &runstav::paths::Env) -> Result<Sandboxed
     Ok(Sandboxed::new(b, sb, env, exe))
 }
 
+/// Stops and continues the one process of a worker below ROOT, the sandbox's first: each process of the sandbox has
+/// one child, and the worker itself refuses to start any before it loads the library, so it is the leaf and holds every
+/// thread of the library. It is found once, at the first call (after the worker said that it is ready), and held by a
+/// descriptor of the process, so that a signal reaches no other.
+#[cfg(target_os = "linux")]
+fn stops_the_leaf_of(root: i32) -> hrafn::chunk::worker::Still {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    let mut worker: Option<OwnedFd> = None;
+    Box::new(move |b, still| {
+        let fd = match &mut worker {
+            Some(fd) => fd,
+            none => {
+                let pid = leaf_below(b, root)?;
+                // SAFETY: pidfd_open(2) reads no memory of this process.
+                let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+                let Ok(fd @ 0..) = i32::try_from(fd) else {
+                    let e = std::io::Error::last_os_error();
+                    return Err(format!("the worker cannot be held: {e}"));
+                };
+                // SAFETY: a descriptor that was opened just now and has no other owner.
+                none.insert(unsafe { OwnedFd::from_raw_fd(fd) })
+            }
+        };
+        let signal = if still { libc::SIGSTOP } else { libc::SIGCONT };
+        // SAFETY: pidfd_send_signal(2) on an owned descriptor, with no siginfo.
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        if sent != 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(format!("the worker cannot be stopped or continued: {e}"));
+        }
+        Ok(())
+    })
+}
+
+/// Elsewhere there is no sandbox that runs a fetched grammar, so there is no worker to stop.
+#[cfg(not(target_os = "linux"))]
+fn stops_the_leaf_of(_root: i32) -> hrafn::chunk::worker::Still {
+    Box::new(|_, _| Err("a worker of colours does not stand still here".to_owned()))
+}
+
+/// The last process of the chain of single children that starts at ROOT.
+#[cfg(target_os = "linux")]
+fn leaf_below(b: &saman::Blocking, root: i32) -> Result<i32, String> {
+    let fail = |e: std::io::Error| format!("the worker's process was not found: {e}");
+    let mut pid = root;
+    // the sandbox puts two or three processes before the worker
+    for _ in 0..8 {
+        let mut below = Vec::new();
+        for task in eitri::fs::read_dir(b, format!("/proc/{pid}/task")).map_err(fail)? {
+            let list = task.map_err(fail)?.path().join("children");
+            let list = eitri::fs::read_to_string(b, list).map_err(fail)?;
+            below.extend(
+                list.split_whitespace()
+                    .filter_map(|p| p.parse::<i32>().ok()),
+            );
+        }
+        match below[..] {
+            [] => return Ok(pid),
+            [one] => pid = one,
+            _ => return Err("the worker has started a process".to_owned()),
+        }
+    }
+    Err("the worker's process was not found".to_owned())
+}
+
 /// The launcher of the hub's fetched packs' workers: under this binary's sandbox (the full tier) or, where there is
 /// none, one that says why (each pack then reads as text, with the reason in the doctor).
 fn launcher(b: &saman::Blocking, env: &runstav::paths::Env) -> Arc<dyn Launch> {
@@ -862,7 +981,7 @@ pub fn check_launch_on(sb: Sandboxed) -> skald::job::CheckLaunch {
     Arc::new(move |b, job| {
         let mut files = vec![job.lib.clone()];
         files.extend(job.queries.iter().map(|(_, p)| p.clone()));
-        let ready = sb.prepared(b, &files, |copies| {
+        let args = |copies: &[PathBuf]| {
             let mut job = job.clone();
             job.lib = copies[0].clone();
             for ((_, path), copy) in job.queries.iter_mut().zip(&copies[1..]) {
@@ -872,7 +991,8 @@ pub fn check_launch_on(sb: Sandboxed) -> skald::job::CheckLaunch {
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect()
-        })?;
+        };
+        let ready = sb.prepared(b, &files, args, |_| {})?;
         let Ready {
             spec,
             status,
@@ -1032,6 +1152,7 @@ impl Launch for BuiltIn {
                 new_session: false,
             },
             None,
+            false,
         )
     }
 }
@@ -1100,6 +1221,7 @@ pub mod fixture {
                 stdout: Box::new(rep_r),
                 kill: Box::new(|| {}),
                 stderr: Box::new(String::new),
+                still: Box::new(|_, _| Ok(())),
             })
         }
     }

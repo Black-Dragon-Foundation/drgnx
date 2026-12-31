@@ -150,6 +150,7 @@ impl Launch for Stub {
                 kills.fetch_add(1, Ordering::SeqCst);
             }),
             stderr: Box::new(String::new),
+            still: Box::new(|_, _| Ok(())),
         })
     }
 }
@@ -1153,6 +1154,7 @@ impl Launch for Modes {
                 kills.fetch_add(1, Ordering::SeqCst);
             }),
             stderr: Box::new(String::new),
+            still: Box::new(|_, _| Ok(())),
         })
     }
 }

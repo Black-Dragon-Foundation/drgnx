@@ -238,13 +238,22 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
             lib,
             grammar,
             sha256,
-        } => code(hrafn::chunk::worker::serve(
+        } => code(hrafn::chunk::worker::serve_with(
             b,
             &lib,
             &grammar,
             &sha256,
             &mut std::io::stdin().lock(),
             &mut annall::raw_out(),
+            // before the stranger's library: the process starts no other, so it is the only one that holds it. Elsewhere
+            // there is no sandbox, and no fetched grammar runs
+            &|| {
+                #[cfg(target_os = "linux")]
+                gleipnir::seccomp::refuse_new_processes().map_err(|e| {
+                    format!("it cannot refuse new processes, so it does not load the library: {e}")
+                })?;
+                Ok(())
+            },
         )),
         Command::EmbedWorker(args) => code(muninn::search::worker::run(b, args)),
         Command::AgyGuard(command) => match kvedja::agy_guard_cli::run(b, command) {

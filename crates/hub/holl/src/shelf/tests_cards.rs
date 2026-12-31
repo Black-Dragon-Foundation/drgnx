@@ -164,7 +164,8 @@ fn a_language_of_an_address_works_without_colours_and_says_why() {
         let pack = copy.join("far").join("pack.toml");
         let mut text = eitri::fs::read_to_string(b, &pack).unwrap();
         text.push_str(&format!(
-            "[[grammars]]\nname = \"rust\"\nrepo = \"https://example.org/g\"\ncommit = \"{COMMIT}\"\n"
+            "[[grammars]]\nname = \"rust\"\nrepo = \"https://example.org/g\"\ncommit = \"{COMMIT}\"\ntree_sha256 = \"{}\"\n",
+            "0".repeat(64)
         ));
         eitri::fs::write(b, &pack, text).unwrap();
         let card = shelf.inspect(b, inspect(&folder, None, Some(FAR))).unwrap();
