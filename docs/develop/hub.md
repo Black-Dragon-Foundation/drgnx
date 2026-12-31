@@ -1900,7 +1900,10 @@ ask rules, DeepSeek Harness's `--patch` overlay; `with_gateway_env`), a refusal 
 subscribed kind unhooked (`lock::hooked`, `lock::unhooked_refusal`: an agent with no lock, or an Antigravity CLI whose lock is not proven), a refusal of a
 job's session on a Codex profile that is not a gateway one (`lock::job_login_refusal`: a job never runs on the user's
 ChatGPT sign-in), a refusal of a worker or manager whose
-lock is not enforced unless the preset is autonomous, a refusal of a chat in a project whose `chat.project-read`
+lock is not enforced, in every preset (such an agent is **chat only**: the start of each session says to the gate
+whether drgnx holds its lock, before it reads the cells, and for a session with no lock, or one that nothing was said
+of, the gate's last step is a meet with `norn::matrix::chat_only`, so no preset, rule, delegation or earlier yes opens
+anything but reading, the model's network and its spend), a refusal of a chat in a project whose `chat.project-read`
 cell is never (the message names the row; it is not started without the project instead), `launch::spawn` (`spawn_plain` for a chat in its own scratch
 directory, `spawn_chat` for a chat in a project: the project read-only, its scratch directory the only writable path;
 test builds spawn the mock unsandboxed), the sandbox status pipe read (`gleipnir::read_status`), the ACP

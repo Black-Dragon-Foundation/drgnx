@@ -444,7 +444,12 @@ impl Session {
                 }
                 Gate::Never(why) => {
                     tracing::info!(session = s.id, %why, "a request refused");
-                    s.refused(req.get("toolCall"), plain_why(action));
+                    let said = if s.gate.capped(&s.id) {
+                        CHAT_ONLY
+                    } else {
+                        plain_why(action)
+                    };
+                    s.refused(req.get("toolCall"), said);
                     s.refuse_call(resp, pick_reject(&options), req.get("toolCall"))
                 }
                 // a revoked Always makes the hub ask again, whatever the matrix says
@@ -984,6 +989,10 @@ fn plain_why(action: Action) -> &'static str {
         _ => "Your rules do not allow this step",
     }
 }
+
+/// Why each step but reading is refused to an agent with no lock, and what the user can do.
+const CHAT_ONLY: &str = "This agent can only chat: drgnx holds no lock for it. To change files or run commands, use \
+                         Claude, Codex or Kimi";
 
 /// Why a request with a lasting yes and no "allow once" is refused, as the chat says it.
 const NO_ALLOW_ONCE: &str =

@@ -2039,6 +2039,7 @@ async fn browser_card(w: &Writer, a: &str, plan: Option<&str>, facts: Value) -> 
     };
     let a = norn::matrix::Action::from_id(a).unwrap();
     let g = MatrixGate::default();
+    g.set_cap("s1", false);
     g.apply_setting(&json!({"preset": "balanced"})).unwrap();
     let who = norn::matrix::Who {
         role: Some(norn::matrix::Role::Chat),

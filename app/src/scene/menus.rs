@@ -397,7 +397,7 @@ fn menu(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> villa
             show(b, app, theme)?;
             show(b, app, theme)?;
             let boxes = app.agents_boxes(WINDOW);
-            let on = boxes.iter().find(|x| x.text.starts_with("Antigravity"));
+            let on = boxes.iter().find(|x| x.text.starts_with("Kimi"));
             let on = on.ok_or_else(|| villa::Error::internal("The scene has no third agent."))?;
             let at = (168.0, on.rect.y.0 + on.rect.h.0 / 2.0);
             right_click(b, app, theme, at, "Take over")?;

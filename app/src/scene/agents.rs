@@ -215,12 +215,12 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
         "values" | "valuesopen" => vec![
             asks_values("Claude")?,
             codex?,
-            works("Antigravity", 6, "Running tests")?,
+            works("Kimi", 6, "Running tests")?,
         ],
         "ask" | "askkeys" => vec![
             asks("Claude", 0, &[MIGRATE, "delete old-table.sql?"])?,
             codex?,
-            works("Antigravity", 6, "Running tests")?,
+            works("Kimi", 6, "Running tests")?,
         ],
         "gone" => vec![works("Claude", 0, "Running aurora migrate")?, codex?],
         // an agent that offers answers of its own
@@ -274,10 +274,9 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
         ],
         "end" | "endone" => vec![works("Codex", 6, "Running tests")?],
         "forty" => {
-            const PROGRAMS: [(&str, &str); 5] = [
+            const PROGRAMS: [(&str, &str); 4] = [
                 ("Codex", "X"),
                 ("Claude", "C"),
-                ("Antigravity", "A"),
                 ("opencode", "O"),
                 ("Kimi", "K"),
             ];
@@ -319,12 +318,12 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
         "thin" => vec![
             asks("Claude", 0, &[MIGRATE_LONG])?,
             codex?,
-            works("Antigravity", 6, "Running tests")?,
+            works("Kimi", 6, "Running tests")?,
         ],
         _ => vec![
             asks("Claude", 0, &["run the migration?"])?,
             codex?,
-            works("Antigravity", 6, "Running tests")?,
+            works("Kimi", 6, "Running tests")?,
             done("opencode", 12, 3)?,
         ],
     })
