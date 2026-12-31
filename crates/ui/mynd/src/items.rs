@@ -937,11 +937,12 @@ impl Emit<'_> {
                             .to_argb(),
                     });
                 }
-                // the box around a plain field has the room
-                let pad = if boxed && n.mods.plain {
-                    0.0
-                } else {
-                    PAD / 2.0
+                let pad = match (n.mods.plain, boxed) {
+                    // the box around a plain field has the room
+                    (true, true) => 0.0,
+                    (true, false) => PAD / 2.0,
+                    // a field with a box of its own has the room of the look's field
+                    (false, _) => PAD,
                 };
                 let pad = Lp(pad).to_px(s).0;
                 // the letters, and the caret: how wide and how high it is

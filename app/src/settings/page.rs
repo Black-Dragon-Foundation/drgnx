@@ -322,12 +322,18 @@ fn rows(ui: &mut Ui, core: Core, tab: u64) {
         move |ui, (none, near)| {
             if none.is_empty() {
                 let tag = button(tab);
-                ui.list(core.rows, move |ui, it| row(ui, it, &tag))
-                    .label("Settings")
-                    .group(&group(tab))
-                    .tag(&list(tab))
-                    .width(Size::Fill(1.0))
-                    .height(Size::Fill(1.0));
+                // room beside the list: the ring of the selected row stays inside the card
+                ui.column(move |ui| {
+                    ui.list(core.rows, move |ui, it| row(ui, it, &tag))
+                        .label("Settings")
+                        .group(&group(tab))
+                        .tag(&list(tab))
+                        .width(Size::Fill(1.0))
+                        .height(Size::Fill(1.0));
+                })
+                .pad(Pad::xy(size::S1, 0.0))
+                .width(Size::Fill(1.0))
+                .height(Size::Fill(1.0));
                 return;
             }
             ui.column(|ui| {
@@ -539,9 +545,11 @@ fn ai_model(ui: &mut Ui, it: Obj<Row>, tag: &str) {
                 move |r| (it.ai_comes(r), it.ai_done(r), it.ai_still(r)),
                 |ui, (comes, done, still)| {
                     if *comes {
-                        let mut bar = ui.progress(u32::try_from(*done).unwrap_or(1000), 1000);
+                        let done = u32::try_from(*done).unwrap_or(1000);
                         if *still {
-                            bar.colour(T::Muted);
+                            ui.progress_still(done, 1000);
+                        } else {
+                            ui.progress(done, 1000);
                         }
                     }
                 },
