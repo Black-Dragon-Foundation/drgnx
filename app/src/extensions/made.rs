@@ -1,7 +1,7 @@
 //! What the `extensions` scenes show: made answers of the hub, read as the program reads them. No hub is asked, so a
 //! scene shows what the program shows for these answers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -81,8 +81,8 @@ fn page(id: &str, name: &str, ours: bool, summary: &str) -> Value {
             "id": id, "name": name, "summary": summary, "version": "1.2", "license": "MIT",
             "address": address, "commit": "4f1c2ab", "hash": "made", "size": 1_100_000, "ours": ours,
             "parts": [
-                { "kind": "colours", "name": name },
-                { "kind": "definitions", "name": name },
+                { "kind": "colours", "name": "colours and folding" },
+                { "kind": "definitions", "name": "definitions" },
             ],
             "reach": [{ "kind": "parser", "name": name, "value": "reads the files of this project" }],
         },
@@ -112,17 +112,17 @@ impl App {
         self.extensions_told(&told);
     }
 
-    fn made_lacking(&mut self, missing: Value) -> villa::Result<()> {
+    fn made_lacking(&mut self, root: PathBuf, missing: Value) -> villa::Result<()> {
         let missing =
             serde_json::from_value(missing).map_err(|e| villa::Error::internal(e.to_string()))?;
-        let told = ExtMsg::Missing(PathBuf::from(PROJECT), Ok(missing));
+        let told = ExtMsg::Missing(root, Ok(missing));
         self.extensions_told(&told);
         Ok(())
     }
 
     /// The user's yes to the made question, then the hub's rows.
     fn made_install(&mut self, missing: Value, rows: &[Value]) -> villa::Result<()> {
-        self.made_lacking(missing)?;
+        self.made_lacking(PathBuf::from(PROJECT), missing)?;
         // the question goes on, and the call to the hub that a scene does not have is refused
         if let Err(why) = self.extensions_go() {
             tracing::debug!("the made question: {why}");
@@ -138,7 +138,7 @@ impl App {
             "first" => self.made_first()?,
             "progress" => self.made_progress()?,
             "offline" => self.made_offline()?,
-            _ => self.made_list(state),
+            _ => self.made_list(os, state)?,
         }
         // the opening drew the page before there was a list
         self.draw_extensions();
@@ -154,12 +154,15 @@ impl App {
             absent("typescript", "TypeScript", 2_900_000),
             zig(),
         ]);
-        self.made_lacking(lacking(&[
-            ("rust", "Rust", 214, 1_100_000),
-            ("typescript", "TypeScript", 96, 2_900_000),
-            ("python", "Python", 41, 500_000),
-            ("java", "Java", 28, 400_000),
-        ]))
+        self.made_lacking(
+            PathBuf::from(PROJECT),
+            lacking(&[
+                ("rust", "Rust", 214, 1_100_000),
+                ("typescript", "TypeScript", 96, 2_900_000),
+                ("python", "Python", 41, 500_000),
+                ("java", "Java", 28, 400_000),
+            ]),
+        )
     }
 
     fn made_progress(&mut self) -> villa::Result<()> {
@@ -213,8 +216,17 @@ impl App {
     }
 
     /// The scenes of the list, of one page and of the card of a newer version.
-    fn made_list(&mut self, state: &str) {
+    fn made_list(&mut self, os: u64, state: &str) -> villa::Result<()> {
         self.made_rows(&listed());
+        // the window of the scene that has a project: the languages of its files stand first
+        if let Some(root) = self.root_at(os).map(Path::to_path_buf) {
+            self.made_lacking(
+                root,
+                lacking(&[("c", "C", 6, 600_000), ("go", "Go", 17, 200_000)]),
+            )?;
+            // the question of them is taken away, as the user's x does
+            self.extensions_press(os, "extensions.sheet-hide", None);
+        }
         self.extensions.tab = match state {
             "available" => Tab::Available,
             "updates" => Tab::Updates,
@@ -244,5 +256,6 @@ impl App {
         if state == "more" {
             self.extensions_told(&ExtMsg::Card(Ok(asks_more())));
         }
+        Ok(())
     }
 }

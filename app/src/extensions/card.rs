@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use super::rows::Line;
+use super::rows::{Line, gives};
 
 /// One thing that an extension can reach: what kind, which one, and how.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,8 +29,8 @@ pub struct Card {
     pub(crate) ours: bool,
     /// The version here, when this is a newer one.
     pub(crate) installed: Option<String>,
-    /// Each part: its kind, its name and what it is.
-    pub(crate) parts: Vec<(String, String, String)>,
+    /// Each part: its kind and its name.
+    pub(crate) parts: Vec<(String, String)>,
     pub(crate) reach: Vec<Reach>,
     /// What `reach` has that the installed version has not.
     pub(crate) added: Vec<Reach>,
@@ -97,7 +97,7 @@ pub(super) fn card(of: &Value) -> Option<Card> {
             .and_then(Value::as_str)
             .map(str::to_owned),
         parts: many(of, "parts")
-            .map(|p| (text(p, "kind"), text(p, "name"), text(p, "detail")))
+            .map(|p| (text(p, "kind"), text(p, "name")))
             .collect(),
         reach: reach(of, "reach"),
         added: reach(of, "added"),
@@ -156,15 +156,36 @@ fn head(name: &str) -> Line {
     }
 }
 
+/// A line for each part that gives something, with STATE; the colours and the definitions are one grammar.
+fn part_lines(parts: &[(String, String)], state: &str) -> Vec<Line> {
+    let mut out = Vec::new();
+    let grammar: Vec<String> = parts
+        .iter()
+        .filter(|(kind, _)| kind == "colours" || kind == "definitions")
+        .map(|(kind, _)| kind.clone())
+        .collect();
+    if !grammar.is_empty() {
+        out.push(line("Grammar", &gives(&grammar), state));
+    }
+    for (kind, name) in parts {
+        let title = match kind.as_str() {
+            "formatter" => "Formatter",
+            "debugger" => "Debugger",
+            _ => continue,
+        };
+        let words = gives(std::slice::from_ref(kind));
+        out.push(line(&format!("{title}: {name}"), &words, state));
+    }
+    out
+}
+
 /// The boxes of a card: its parts, what it can reach with what is new marked, and the endings that it does not get.
 pub(super) fn card_lines(c: &Card) -> Vec<Line> {
     let mut out = Vec::new();
-    if !c.parts.is_empty() {
+    let parts = part_lines(&c.parts, "");
+    if !parts.is_empty() {
         out.push(head("Parts"));
-        out.extend(c.parts.iter().map(|(kind, name, detail)| {
-            let words = if detail.is_empty() { kind } else { detail };
-            line(name, words, "")
-        }));
+        out.extend(parts);
     }
     out.push(head("What it asks for"));
     if c.reach.is_empty() {
@@ -189,13 +210,10 @@ pub(super) fn card_lines(c: &Card) -> Vec<Line> {
 pub(super) fn page_lines(of: &PageOf, on: bool) -> Vec<Line> {
     let mut out = Vec::new();
     if let Some(c) = &of.card {
-        if !c.parts.is_empty() {
+        let parts = part_lines(&c.parts, if on { "on" } else { "off" });
+        if !parts.is_empty() {
             out.push(head("Parts"));
-            let state = if on { "on" } else { "off" };
-            out.extend(c.parts.iter().map(|(kind, name, detail)| {
-                let words = if detail.is_empty() { kind } else { detail };
-                line(name, words, state)
-            }));
+            out.extend(parts);
         }
         if !c.reach.is_empty() {
             out.push(head("What it can reach"));

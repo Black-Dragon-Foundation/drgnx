@@ -310,11 +310,18 @@ impl App {
                         l.stands = Stands::AsksMore;
                     }
                 }
+                // by name, as the user reads them; the hub's order is by id
+                x.all
+                    .sort_by_cached_key(|l| (l.name.to_lowercase(), l.id.clone()));
                 x.source = match &shelf.list {
                     Some(l) if l.from_release => {
-                        format!("List of {}, came with drgnx", l.date)
+                        let day = live::list_day(&l.date, crate::edit::now_ms());
+                        format!("List of {day}, came with drgnx")
                     }
-                    Some(l) => format!("List of {}, signed by drgnx", l.date),
+                    Some(l) => {
+                        let day = live::list_day(&l.date, crate::edit::now_ms());
+                        format!("List of {day}, signed by drgnx")
+                    }
                     None => "This drgnx has no list of extensions.".to_owned(),
                 };
                 // the question of an installation follows the states

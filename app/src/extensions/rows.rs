@@ -125,6 +125,31 @@ fn id_of(kind: &str, key: &str) -> u64 {
     h.finish()
 }
 
+/// What an extension with parts of KINDS (the kinds of `card::parts`) gives, as one sentence; empty: nothing to say.
+/// A language server is not named: drgnx does not install one yet.
+pub(crate) fn gives(kinds: &[String]) -> String {
+    let has = |kind: &str| kinds.iter().any(|k| k == kind);
+    let mut what = Vec::new();
+    if has("colours") {
+        what.extend(["colours", "folding"]);
+    }
+    if has("definitions") {
+        what.push("the search for definitions");
+    }
+    if has("formatter") {
+        what.push("formatting");
+    }
+    if has("debugger") {
+        what.push("debugging");
+    }
+    let said = super::live::listed(&what);
+    let mut chars = said.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
 fn language_row(l: &Language, picked: &str) -> Row {
     let version = if l.next.is_empty() {
         l.version.clone()

@@ -207,8 +207,20 @@ pub(super) fn status_words(all: &[Language], ids: &[String]) -> String {
     }
 }
 
+/// The day of the list, `28 December`, with its year when NOW is in another one.
+pub(super) fn list_day(date: &str, now_ms: u64) -> String {
+    let parts: Vec<i64> = date.split('-').filter_map(|p| p.parse().ok()).collect();
+    match parts[..] {
+        [year, month @ 1..=12, day @ 1..=31] => crate::clipboard::rows::date(
+            stund::days_from_civil(year, month, day),
+            stund::local(now_ms / 1000).day,
+        ),
+        _ => date.to_owned(),
+    }
+}
+
 /// `A`, `A and B`, `A, B and C`.
-fn listed(names: &[&str]) -> String {
+pub(super) fn listed(names: &[&str]) -> String {
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
@@ -219,6 +231,15 @@ fn listed(names: &[&str]) -> String {
 /// failed. None when all of them are there.
 pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) -> Option<Offer> {
     let mut of: Vec<&Language> = all.iter().filter(|l| ids.contains(&l.id)).collect();
+    // the ready ones first, then those that download, those that wait and those that failed
+    let waiting = step_words("wait");
+    let rank = |l: &Language| match l.stands {
+        Stands::Working if l.doing == waiting => 2,
+        Stands::Working => 1,
+        Stands::Failed => 3,
+        _ => 0,
+    };
+    of.sort_by_key(|l| rank(l));
     // those that failed for one reason stand together, where the first of them stood
     let why = |l: &Language| (l.stands == Stands::Failed).then(|| l.reason.clone());
     let places: Vec<usize> = of
@@ -464,7 +485,7 @@ mod tests {
             .flat_map(|q| q.lines)
             .map(|l| l.state)
             .collect();
-        assert_eq!(states, ["building", "ready"]);
+        assert_eq!(states, ["ready", "building"]);
         let q = progress(&of(ShelfState::Failed, ShelfState::Installed), &ids, None);
         assert_eq!(q.map(|q| q.kind), Some("offline"));
         let done = of(ShelfState::Installed, ShelfState::Installed);
