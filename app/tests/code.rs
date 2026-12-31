@@ -86,6 +86,77 @@ fn rename_to_new(
     until_app(b, rt, app, |app| app.code_rows(1).len() > 1);
 }
 
+/// A server formats with what the file uses, its tabs or its two spaces, asked by the command and by a save.
+#[test]
+fn a_format_asks_for_the_indent_that_the_file_uses() {
+    saman::entry(|b| {
+        for (text, size, spaces) in [("a\n  b\n    c\n", 2, true), ("a\n\tb\n\t\tc\n", 4, false)] {
+            let rt = pool();
+            let dir = tempfile::tempdir().unwrap();
+            let (mut stub, mut app, _) = file_of(b, &rt, dir.path(), text);
+            app.settings()
+                .set_override(b, "format.on-save", json!(true), None, "test")
+                .unwrap();
+            app.poll_settings().expect("the change");
+            stub.hold("lsp/format");
+            at_the_word(&mut app, b);
+            for (chord, saves) in [("shift+alt+f", false), ("ctrl+s", true)] {
+                key(&mut app, b, lykill::parse_chord(chord).unwrap()[0]);
+                if saves {
+                    app.settle_saves();
+                    common::turn(&mut app, b, 1);
+                }
+                let asked = rt.drive(requested(&mut stub, "lsp/format"));
+                let p = &asked["params"];
+                assert_eq!(
+                    (&p["tab_size"], &p["spaces"]),
+                    (&json!(size), &json!(spaces)),
+                    "{chord} of {text:?}"
+                );
+                stub.push(&json!({"id": asked["id"], "result":
+                    {"server": "s", "view": 1, "edits": []}}));
+                until_app(b, &rt, &mut app, |app| {
+                    !app.said_words(1).is_empty() || saves
+                });
+            }
+            drop((stub, app, rt));
+        }
+    })
+    .unwrap();
+}
+
+/// Enter on a refused fix says why; beside one that can be applied, the mark starts on that one.
+#[test]
+fn enter_on_a_refused_fix_says_why() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app, file) = file_of(b, &rt, dir.path(), TEXT);
+        stub.hold("lsp/actions");
+        at_the_word(&mut app, b);
+        let why = "it changes a file outside the project";
+        let refused = json!({"title": "no", "edits": [], "refused": why});
+        let good = json!({"title": "yes", "edits": [edit(&file, 0)]});
+        for actions in [vec![refused.clone()], vec![refused, good]] {
+            let both = actions.len() > 1;
+            key(&mut app, b, lykill::parse_chord("ctrl+.").unwrap()[0]);
+            let asked = rt.drive(requested(&mut stub, "lsp/actions"));
+            stub.push(&json!({"id": asked["id"], "result":
+                {"server": "s", "view": 1, "actions": actions}}));
+            until_app(b, &rt, &mut app, |app| !app.code_rows(1).is_empty());
+            press(&mut app, b, Named::Enter);
+            if both {
+                assert_eq!(app.window_rows(1)[0], "new one", "the fix that applies");
+            } else {
+                assert_eq!(app.said_words(1), why);
+                assert_eq!(app.window_rows(1)[0], "old one");
+            }
+        }
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_rename_says_its_count_first_and_is_one_undo_step() {
     saman::entry(|b| {
