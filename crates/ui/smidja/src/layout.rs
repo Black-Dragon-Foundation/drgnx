@@ -238,7 +238,7 @@ impl Draft {
             (true, SideFold::Folded) => (0, true),
             _ => (0, false),
         };
-        let cw = crate::fold::center_width(t, width, left, right, strip).max(1) as i32;
+        let cw = crate::fold::center_width(&t, width, left, right, strip).max(1) as i32;
         let gap = t.gap as i32;
         let body = height.saturating_sub(title + status) as i32;
         let bottom = if win.bottom.visible {

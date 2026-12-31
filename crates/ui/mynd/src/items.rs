@@ -54,6 +54,8 @@ pub(crate) struct Emit<'a> {
     pub card: Option<(Rect, f32)>,
     /// The window (device px): a popup stays inside it, whatever its stack is cut by.
     pub window: Rect,
+    /// The host's values of the views.
+    pub rules: crate::Rules,
     /// The documents' text, which the view blocks draw (and record what they drew in).
     pub text: &'a mut crate::view::Texts,
     /// What the input method still composes, by field: shown, never in the field's value.

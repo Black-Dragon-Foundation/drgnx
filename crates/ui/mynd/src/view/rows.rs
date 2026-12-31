@@ -655,8 +655,7 @@ impl Emit<'_> {
         let buf = doc.buffer();
         let file = matches!(gutter_of, Gutter::File | Gutter::Part { .. });
         // a part of a file says where it is from: its numbers are there in each case
-        let numbers =
-            file && (self.shared.rules.line_numbers || matches!(gutter_of, Gutter::Part { .. }));
+        let numbers = file && (self.rules.line_numbers || matches!(gutter_of, Gutter::Part { .. }));
         // the text can be a part of a large file, from a later line on: until the whole is there no bar can say where it is
         let first_number = gutter_of.first() + doc.begins().line;
         let is_part = doc.begins().line > 0;
@@ -967,7 +966,7 @@ impl Emit<'_> {
         // how far the view is moved to the side: the text before it is cut off at the left edge. A cursor that is to
         // show is found in its row as that row is shaped, and the edge goes to where it shows
         let mut left = u32::try_from(at_left).unwrap_or(u32::MAX);
-        let measure = Rows::new(eff, cell_px, self.shared.rules.cursor_width);
+        let measure = Rows::new(eff, cell_px, self.rules.cursor_width);
         if let (Some(was), Some(head)) = (reveal, caret) {
             let at = map.to_display(buf, head);
             if let Some((line, _)) = vis.lines.iter().find(|(l, _)| l.row == at.row) {
@@ -1368,7 +1367,7 @@ impl Emit<'_> {
         let mut anchors: Vec<decor::Anchor> = Vec::new();
         let mut tag_of: HashMap<u64, (String, Token)> = HashMap::new();
         let others: Vec<WriterId> = writers.iter().copied().filter(|w| *w != me).collect();
-        let bar_w = Lp(self.shared.rules.cursor_width).to_px(s).0.max(1);
+        let bar_w = Lp(self.rules.cursor_width).to_px(s).0.max(1);
         // they blink together; in a file without the focus they stay, so that its place is seen
         let lit = if vin.focused {
             vin.blink

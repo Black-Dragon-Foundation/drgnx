@@ -177,13 +177,24 @@ impl Ui<'_> {
 
     /// A switch, named NAME, that runs CMD; ON computes whether it is on.
     pub fn toggle(&mut self, name: &str, cmd: &str, on: impl Fn(&Rd) -> bool + 'static) {
+        self.toggle_of(name, cmd, None, on);
+    }
+
+    /// [`Ui::toggle`] of one object of many: CMD runs on ARG.
+    pub fn toggle_of(
+        &mut self,
+        name: &str,
+        cmd: &str,
+        arg: Option<AnyObj>,
+        on: impl Fn(&Rd) -> bool + 'static,
+    ) {
         let (name, cmd) = (name.to_owned(), cmd.to_owned());
         self.switch(on, move |ui, on| {
             ui.row(|_| {})
                 .width(Lp(size::SWITCH.0))
                 .height(Lp(size::SWITCH.1))
                 .label(&name)
-                .press(&cmd, None)
+                .press(&cmd, arg)
                 .control(Control::Switch(*on));
         });
     }

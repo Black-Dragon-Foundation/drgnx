@@ -291,7 +291,7 @@ impl Documents {
     }
 
     fn part(&self, b: BlockId) -> Option<Part> {
-        self.tree.get(b)?.mods.part.clone()
+        self.tree.get(b)?.mods.part_of.clone()
     }
 
     /// The open list of window WINDOW: its popup, over everything else of the page.

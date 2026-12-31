@@ -280,6 +280,7 @@ impl Documents {
             stands: Vec::new(),
             into: None,
             card: None,
+            rules: self.shared.rules,
             window: mine
                 .iter()
                 .map(|r| r.rect.to_px(&scale))
