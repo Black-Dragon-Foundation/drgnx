@@ -538,6 +538,51 @@ impl SettingsSnapshot {
         Ok(std::iter::once(from).chain(below).collect())
     }
 
+    /// What each level says of KEY for SCOPE, the most specific first; the definition's default is last. A union
+    /// setting's levels are each their own list here.
+    pub fn levels_in(&self, key: &str, scope: &Scope) -> villa::Result<Vec<(Value, Provenance)>> {
+        let def = self.def(key)?;
+        let mut out = Vec::new();
+        for level in Level::ALL.into_iter().rev() {
+            if level == Level::BuiltIn {
+                break;
+            }
+            for tag in scope.tags(level).into_iter().flatten() {
+                if let Some(e) = self.entry(key, level, tag) {
+                    out.push((
+                        e.value.clone(),
+                        Provenance {
+                            level,
+                            source: e.source.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        out.push((
+            def.default.clone(),
+            Provenance {
+                level: Level::BuiltIn,
+                source: Source::Default,
+            },
+        ));
+        Ok(out)
+    }
+
+    /// The files of SCOPE's levels that the last read refused: the level, the file and why.
+    pub fn unread_files(&self, scope: &Scope) -> Vec<(Level, String, String)> {
+        let mut out = Vec::new();
+        for level in Level::ALL {
+            for tag in scope.tags(level).into_iter().flatten() {
+                if let Some(Unread::File { why, path }) = self.unread.get(&(level, tag.to_string()))
+                {
+                    out.push((level, path.clone().unwrap_or_default(), why.clone()));
+                }
+            }
+        }
+        out
+    }
+
     /// The level whose file can say another value of KEY for SCOPE than the value here, and why: the last read refused
     /// the file, or its entry of KEY. None when no such file can change the value (a more specific level holds it, or
     /// every file was read). For a reader that must not go on with a fallback.
@@ -974,6 +1019,109 @@ impl Settings {
             )));
         }
         self.set_at(b, key, value, level, "", Source::Runtime)
+    }
+
+    /// Remove KEY from the file of LEVEL (user or machine) and whether it was there: the value then comes from the
+    /// levels below. A key that is not in the file writes nothing.
+    pub fn unset(&self, b: &saman::Blocking, key: &str, level: Level) -> villa::Result<bool> {
+        if level.takes_id() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level needs the id it applies to: use unset_scoped."
+            )));
+        }
+        self.unset_at(b, key, level, "")
+    }
+
+    /// [`Settings::unset`] for a level of a project, for the project SCOPE_ID.
+    pub fn unset_scoped(
+        &self,
+        b: &saman::Blocking,
+        key: &str,
+        level: Level,
+        scope_id: &str,
+    ) -> villa::Result<bool> {
+        if !level.takes_id() || level == Level::Override {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level takes no scope id here."
+            )));
+        }
+        check_id(scope_id)?;
+        self.unset_at(b, key, level, scope_id)
+    }
+
+    fn unset_at(
+        &self,
+        b: &saman::Blocking,
+        key: &str,
+        level: Level,
+        tag: &str,
+    ) -> villa::Result<bool> {
+        if !level.is_file() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level has no file to remove a key from."
+            )));
+        }
+        // one turn, as a set has
+        let _turn = self.turn.enter(b);
+        let (cur, spec, rules, reader, lenient) = {
+            let g = self.lock();
+            (
+                Arc::clone(&g.cur),
+                g.files.get(&(level, tag.to_string())).cloned(),
+                g.rules.get(&level).cloned().unwrap_or_default(),
+                g.readers.get(&level).cloned(),
+                g.lenient,
+            )
+        };
+        if !cur.defs.contains_key(key) {
+            return Err(villa::Error::not_found(format!(
+                "There is no setting `{key}`."
+            )));
+        }
+        let Some(spec) = spec else {
+            return Ok(false);
+        };
+        let old = read_text(b, reader.as_ref(), &spec.path)?;
+        let Some(text) = file::remove(&old, key)? else {
+            return Ok(false);
+        };
+        eitri::replace_file(b, &spec.path, text.as_bytes()).map_err(|e| fs_error(&spec.path, e))?;
+        let parsed = file::read(
+            b,
+            file::Input {
+                defs: &cur.defs,
+                level,
+                path: &spec.path,
+                text: &text,
+                rules: &rules,
+                root: spec.root.as_deref(),
+                lenient,
+            },
+        )
+        .map_err(|p| {
+            villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
+        })?;
+        let mut g = self.lock();
+        let mut next = (*g.cur).clone();
+        next.note_unread(
+            level,
+            tag,
+            Unread::Keys {
+                keys: parsed.bad,
+                lines: parsed.lines,
+                path: Some(spec.path.display().to_string()),
+            },
+        );
+        next.entries
+            .retain(|(_, l, t), _| !(*l == level && t == tag));
+        for (k, e) in parsed.entries {
+            next.entries.insert((k, level, tag.to_string()), e);
+        }
+        next.generation += 1;
+        let generation = next.generation;
+        g.cur = Arc::new(next);
+        Self::announce(&mut g, vec![key.to_string()], generation);
+        Ok(true)
     }
 
     /// Set KEY at a level that takes an id, for the project, stream, language, document or pane named SCOPE_ID. A

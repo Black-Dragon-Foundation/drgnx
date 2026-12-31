@@ -64,6 +64,14 @@ The editor's keys (`ui.zoom`, `ui.theme`, `ui.scroll.*`, `editor.wrap`, `editor.
 for a number, and a doc. `skipan::define_shipped` reads them, so the hub and the editor define the same keys from the same
 data. The font rows must equal `stafr::FontSettings::default()` (a test holds them).
 
+**The page's two methods** (the class `user`). `settings/list {project?, cursor?, limit?}` gives every key with facts,
+by key, a page at a time (200 rows, at most 256): the facts, the value in effect, what each level says (the winner first,
+with its file and line; the shipped value last), the levels that cannot take the key with the reason, and the files of
+those levels that cannot be read. A program of an agent may read it. `settings/unset {key, level, project?}` takes a
+key out of one level's file and keeps the comments and the other lines; a key that is not there gives the same answer
+and writes nothing; `project` follows the trust table as `set` does, and a file that does not parse is refused and
+stays as it is.
+
 **What a key says about itself** (`skipan::Facts`, read with `Settings::facts(key)`), for the settings page. A table
 also needs `title`, `group` (one of `skipan::GROUPS`) and `reach` (`app`: one value for all projects; `project`: a
 project can have its own). `words` (what a search finds too), `unit` and `choices` (`[{value, words}]`, then any other

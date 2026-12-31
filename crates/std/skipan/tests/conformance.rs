@@ -39,6 +39,43 @@ fn user_file(sb: &raun::Sandbox) -> PathBuf {
     sb.home().join("user.toml")
 }
 
+#[test]
+fn unset_removes_one_entry_and_keeps_the_comments_and_the_other_keys() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        let before = "# root = \"/x\"\n\n[editor]\n# how wide a tab is\ntab-width = 4 # four\nwrap = true\ntheme = \"dark\"\n";
+        put(b, &path, before);
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.reload(b).expect("reloads");
+        assert!(s.unset(b, "editor.tab-width", Level::User).expect("unset"));
+        assert_eq!(text(b, &path), before.replace("tab-width = 4 # four\n", ""));
+        assert_eq!(s.get::<i64>("editor.tab-width").expect("get"), 8);
+        assert!(s.get::<bool>("editor.wrap").expect("get"));
+    })
+    .unwrap();
+}
+
+#[test]
+fn unset_of_a_key_that_is_not_there_writes_nothing() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        let before = "[editor]\nwrap = true\n";
+        put(b, &path, before);
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.reload(b).expect("reloads");
+        let stamp = eitri::fs::metadata(b, &path).expect("stat").modified().ok();
+        assert!(!s.unset(b, "editor.tab-width", Level::User).expect("unset"));
+        assert_eq!(text(b, &path), before);
+        let after = eitri::fs::metadata(b, &path).expect("stat").modified().ok();
+        assert_eq!(after, stamp);
+    })
+    .unwrap();
+}
+
 fn project(id: &str) -> Scope {
     Scope {
         project: Some(id.into()),

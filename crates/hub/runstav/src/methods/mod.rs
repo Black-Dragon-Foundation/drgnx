@@ -229,6 +229,8 @@ params! {
     SettingsConfirm(settings::ConfirmParams),
     SettingsGet(settings::GetParams),
     SettingsSet(settings::SetParams),
+    SettingsList(settings::ListParams),
+    SettingsUnset(settings::UnsetParams),
     SettingsExplained(settings::ExplainedParams),
     TasksReady(tasks::ReadyParams),
     TasksFind(tasks::FindParams),

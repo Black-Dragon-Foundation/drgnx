@@ -1,0 +1,20 @@
+{"scenario": "settings/list-and-unset-of-two-projects", "requires": ["v1"], "doc": "settings/list gives each of two folders its own values: one has its own search.off in the user's file for it, the other does not. settings/unset there brings the value of the next level back, and a second unset gives the same answer."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/a $ROOT/b"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "settings/set", "params": {"key": "search.off", "value": true, "level": "project-local", "project": "$ROOT/a"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"key": "search.off", "level": "project-local", "file": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "settings/get", "params": {"key": "search.off", "project": "$ROOT/a"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"value": true}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "settings/get", "params": {"key": "search.off", "project": "$ROOT/b"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"value": false}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "settings/list", "params": {"project": "$ROOT/a", "limit": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"settings": "$any", "problems": [], "next": "$string", "remaining": "$any"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "settings/unset", "params": {"key": "search.off", "level": "project-local", "project": "$ROOT/a"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"key": "search.off", "level": "project-local", "file": "$capture:file"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "settings/get", "params": {"key": "search.off", "project": "$ROOT/a"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"value": false}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "settings/unset", "params": {"key": "search.off", "level": "project-local", "project": "$ROOT/a"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"key": "search.off", "level": "project-local", "file": "$file"}}}
