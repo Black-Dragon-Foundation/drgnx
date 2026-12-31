@@ -78,18 +78,14 @@ fn parser_state(row: &Value) -> Option<(&'static str, String)> {
     let not_built = "Its parser is not built yet.";
     if state == "failed" {
         // a failure has its reason in the red line of the page
-        return Some(if text(row, "reason") == not_built {
-            ("not built", not_built.to_owned())
-        } else {
-            ("failed", String::new())
-        });
+        return Some(("failed", String::new()));
     }
     // words of this computer: nothing here builds or runs it
     let cannot = ["C compiler", "closed process for it", "does not start"];
     if cannot.iter().any(|words| note.contains(words)) {
         return Some(("off", note));
     }
-    if state == "working" {
+    if state == "working" || state == "unbuilt" {
         return Some(("not built", not_built.to_owned()));
     }
     (!note.is_empty()).then_some(("on", note))

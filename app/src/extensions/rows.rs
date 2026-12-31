@@ -15,6 +15,8 @@ pub(crate) enum Stands {
     Working,
     /// The last operation failed.
     Failed,
+    /// Installed, and its parser is not built.
+    Unbuilt,
     /// The list withdrew the installed version.
     Withdrawn,
 }
@@ -194,6 +196,7 @@ fn language_row(l: &Language, picked: &str) -> ExtensionRow {
         Stands::Installed | Stands::Withdrawn => "",
         Stands::Working => "Stop",
         Stands::Failed => "Try again",
+        Stands::Unbuilt => "Build",
     };
     ExtensionRow {
         id: id_of("language", &l.id),
@@ -214,6 +217,7 @@ fn language_row(l: &Language, picked: &str) -> ExtensionRow {
             Stands::AsksMore => "asks for more".to_owned(),
             Stands::Working => l.doing.clone(),
             Stands::Failed => "failed".to_owned(),
+            Stands::Unbuilt => "not built".to_owned(),
             Stands::Withdrawn => "withdrawn".to_owned(),
             Stands::Available | Stands::Installed | Stands::Update => String::new(),
         },
@@ -227,7 +231,7 @@ fn language_row(l: &Language, picked: &str) -> ExtensionRow {
 fn needs_you(l: &Language) -> bool {
     matches!(
         l.stands,
-        Stands::AsksMore | Stands::Failed | Stands::Withdrawn
+        Stands::AsksMore | Stands::Failed | Stands::Unbuilt | Stands::Withdrawn
     )
 }
 

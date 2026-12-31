@@ -107,7 +107,7 @@ fn step_words(step: &str) -> &'static str {
     }
 }
 
-/// A language that is not of our list, whose parser is not there: the hub says no more of it.
+/// A language that is not of our list, whose parser is not there.
 const NOT_BUILT: &str = "Its parser is not built yet.";
 
 /// The language of the view that ROW says.
@@ -118,6 +118,7 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         ShelfState::Installed => Stands::Installed,
         ShelfState::Working => Stands::Working,
         ShelfState::Failed => Stands::Failed,
+        ShelfState::Unbuilt => Stands::Unbuilt,
         ShelfState::Withdrawn => Stands::Withdrawn,
     };
     // the second line: what the user must know, else what it gives, else the size of what a yes brings
@@ -129,7 +130,10 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         "Not for this computer yet.".to_owned()
     } else if !row.ours && stands == Stands::Working && row.step.as_deref() == Some("build") {
         step_words("build").to_owned()
-    } else if !row.ours && stands == Stands::Failed && row.reason.is_some() {
+    } else if !row.ours
+        && matches!(stands, Stands::Failed | Stands::Unbuilt)
+        && row.reason.is_some()
+    {
         // what it gives when it runs would be false here
         row.reason.clone().unwrap_or_default()
     } else if let Some(note) = &row.note {
@@ -175,7 +179,11 @@ pub(super) fn language(row: &ShelfRow) -> Language {
             .map(|s| step_words(s).to_owned())
             .unwrap_or_default(),
         // a red line is for a fault: the origin and the state of a parser are said elsewhere
-        reason: row.reason.clone().unwrap_or_default(),
+        reason: row
+            .reason
+            .clone()
+            .filter(|_| stands != Stands::Unbuilt)
+            .unwrap_or_default(),
         ..Language::default()
     }
 }
@@ -316,7 +324,7 @@ pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) ->
     }
     let ready: Vec<&str> = of
         .iter()
-        .filter(|l| !matches!(l.stands, Stands::Working | Stands::Failed))
+        .filter(|l| !matches!(l.stands, Stands::Working | Stands::Failed | Stands::Unbuilt))
         .map(|l| l.name.as_str())
         .collect();
     let all_of = of.len();
@@ -332,6 +340,7 @@ pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) ->
             state: match l.stands {
                 Stands::Working => l.doing.clone(),
                 Stands::Failed => "not installed".to_owned(),
+                Stands::Unbuilt => "not built".to_owned(),
                 _ => READY.to_owned(),
             },
             why: why(l)

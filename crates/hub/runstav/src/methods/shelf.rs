@@ -20,6 +20,8 @@ pub enum ShelfState {
     Installed,
     /// The last operation failed; what was installed before it still is.
     Failed,
+    /// Installed, and its parser is not built: nothing failed. `extensions/install` builds it.
+    Unbuilt,
     /// The list withdrew the installed version: its library is not opened again.
     Withdrawn,
 }

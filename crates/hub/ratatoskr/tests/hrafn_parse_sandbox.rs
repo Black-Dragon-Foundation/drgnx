@@ -792,6 +792,36 @@ fn a_colour_process_at_rest_holds_little_memory() {
     .unwrap();
 }
 
+/// A parser that takes 160 MiB while it parses meets the data limit and nothing else: under a limit of 128 MiB its
+/// process ends and gives no rows, so the file stays plain, and the hub goes on; under the product's limit, on the same
+/// text and in the same sandbox, it answers.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_parser_over_the_data_limit_ends_alone() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let wspec = spec(b, "greedy", "greedy", "fixture:greedy");
+        let rows = |launch: &Sandboxed| -> villa::Result<Vec<Row>> {
+            let mut worker = Colours::start(b, launch, &wspec, "(string) @string".into())?
+                .expect("the query compiles");
+            worker.text(b, "[\"a\"]\n", true)?;
+            worker.rows(b, Vec::new(), std::slice::from_ref(&(0..1)))
+        };
+        let mut small = launcher(b, &fx);
+        small.colours_data = 128 << 20;
+        let refused = rows(&small);
+        assert!(refused.is_err(), "{refused:?}");
+        skuld::wait_until("the end of the colour process", 60, || {
+            let mut found = Vec::new();
+            leaves(b, std::process::id(), "greedy", &mut found);
+            found.is_empty().then_some(())
+        });
+        let answered = rows(&launcher(b, &fx)).expect("the same parse under the product's limit");
+        assert!(!answered.is_empty());
+    })
+    .unwrap();
+}
+
 /// The `BURN` lines of SAID, as (what was tried, `refused` or `works`).
 fn burn_lines(said: &str) -> Vec<(String, String)> {
     said.lines()

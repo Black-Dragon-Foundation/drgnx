@@ -440,6 +440,11 @@ fn buttons(ui: &mut Ui, h: Obj<Head>) {
                             return;
                         }
                     }
+                    "unbuilt" => {
+                        ui.command_button("extensions.install")
+                            .words("Build")
+                            .primary();
+                    }
                     "withdrawn" => {
                         ui.command_button("extensions.remove");
                         return;

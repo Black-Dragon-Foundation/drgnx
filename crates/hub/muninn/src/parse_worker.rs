@@ -66,6 +66,9 @@ pub struct Sandboxed {
     certificates: Vec<(&'static str, PathBuf)>,
     /// Environment the worker gets besides its fixed one: tests' probes only.
     pub extra_env: Vec<(String, String)>,
+    /// The data limit of a worker of colours: [`COLOURS_DATA`]. Only a test gives another one; no setting, variable or
+    /// word of the wire reaches it.
+    pub colours_data: u64,
 }
 
 impl Sandboxed {
@@ -92,6 +95,7 @@ impl Sandboxed {
                 .filter(|(_, path)| path.is_absolute())
                 .collect(),
             extra_env: Vec::new(),
+            colours_data: COLOURS_DATA,
         }
     }
 }
@@ -779,7 +783,7 @@ impl Sandboxed {
             },
             |spec| {
                 if colours && let Some(limits) = &mut spec.rlimits {
-                    limits.data = Some(COLOURS_DATA);
+                    limits.data = Some(self.colours_data);
                 }
             },
         )?;

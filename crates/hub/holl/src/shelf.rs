@@ -305,17 +305,15 @@ impl Shelf {
                 });
                 // one that is not built and says nothing of this computer can be tried again
                 let unbuilt = own.is_some_and(|f| !f.built()) && note.is_none();
-                let failed = held
-                    .failed
-                    .get(id)
-                    .cloned()
-                    .or_else(|| unbuilt.then(|| foreign::NOT_BUILT.to_owned()));
+                let failed = held.failed.get(id).cloned();
                 let state = if working.is_some() {
                     ShelfState::Working
                 } else if withdrawn.is_some() {
                     ShelfState::Withdrawn
                 } else if failed.is_some() {
                     ShelfState::Failed
+                } else if unbuilt {
+                    ShelfState::Unbuilt
                 } else if installed.is_some() {
                     ShelfState::Installed
                 } else {
@@ -348,7 +346,9 @@ impl Shelf {
                     needs_compiler: not_here.contains(id),
                     parser_missing: own.is_none() && unparsed.contains(id),
                     note: note.map(str::to_owned),
-                    reason: withdrawn.or(failed),
+                    reason: withdrawn
+                        .or(failed)
+                        .or_else(|| unbuilt.then(|| foreign::NOT_BUILT.to_owned())),
                     address: installed
                         .filter(|_| row.is_none())
                         .map(|e| e.address.clone()),
