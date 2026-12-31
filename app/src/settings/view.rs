@@ -632,6 +632,10 @@ impl App {
     /// Ask the hub to write METHOD with PARAMS for KEY of the page in tab TAB.
     fn write_setting(&mut self, tab: u64, method: &'static str, key: String, params: Value) {
         let Some(link) = self.link.clone().filter(|l| l.hub().state().is_ready()) else {
+            if let Some(v) = self.setpages.open.get_mut(&tab) {
+                v.refused
+                    .insert(key, "The hub is away, so nothing was changed.".to_owned());
+            }
             return;
         };
         let call = link.hub().call::<_, SetDone>(method, &params, DEADLINE);

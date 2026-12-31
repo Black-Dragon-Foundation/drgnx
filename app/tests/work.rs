@@ -1,13 +1,14 @@
 //! The Work view over the hub (`drgnx::work`): the rows are what `tasks/outline` answers, and an act is one `tasks/write`.
 //! test-pattern: real socket (the stub hub of `erindi::stub`); the hub's answers are fixed by the test.
 
+use lykill::Named;
 use runstav::methods::tasks::{BelowSum, OutlineAnswer, OutlineKind, OutlineRow};
 use runstav::types::Capped;
 use serde_json::json;
 
-use crate::agents::{Bench, WIDE};
+use crate::agents::{Bench, WIDE, named};
 use crate::common;
-use crate::explorer::app_without_window;
+use crate::explorer::{Wire, app_without_window};
 
 fn row(id: &str, title: &str, labels: &[&str]) -> OutlineRow {
     OutlineRow {
@@ -120,6 +121,67 @@ fn a_label_is_taken_off_from_the_list_of_choices() {
         assert_eq!(sent["params"]["op"], "set");
         let item = &sent["params"]["items"][0];
         assert_eq!(*item, json!({ "id": "task:a", "ver": 3, "remove": ["ui"] }));
+    })
+    .unwrap();
+}
+
+/// A Work tab with one task, selected, and the field of a note open with `why` in it.
+fn note_typed(t: &mut Bench<'_>) {
+    hub_tasks(t, "task:a", "Release two");
+    t.press(1, "work.open");
+    t.until("the task", |app| app.window_text(1).contains("Release two"));
+    t.press(1, "work.next");
+    t.press(1, "work.note");
+    common::type_keys(&mut t.app, t.b, 1, "why");
+}
+
+// Proves: a note that the hub refused stays in its field with the reason; a second Enter during the wait sends nothing,
+// Enter after the refusal sends the same words again, and the field goes only at the hub's yes.
+#[test]
+fn a_refused_note_stays_in_its_field_and_is_sent_again() {
+    saman::entry(|b| {
+        let mut t = Bench::start(b, WIDE, &[]);
+        t.stub.hold("tasks/write");
+        note_typed(&mut t);
+        t.key(named(Named::Enter));
+        let first = t.asked_later("tasks/write");
+        assert_eq!(first["params"]["note"], "why");
+        t.key(named(Named::Enter));
+        t.stub
+            .push(&json!({ "id": first["id"], "result": { "conflict": {} } }));
+        t.until("the reason", |app| {
+            app.window_text(1).contains("Somebody changed it since")
+        });
+        assert!(t.app.window_text(1).contains("Cancel"), "the field is gone");
+        t.key(named(Named::Enter));
+        let again = t.asked_later("tasks/write");
+        assert_eq!(again["params"]["note"], "why");
+        // what the second Enter sent would have arrived before this one
+        assert_eq!(t.stub.waiting("tasks/write"), 0);
+        t.stub
+            .push(&json!({ "id": again["id"], "result": { "tx": 1 } }));
+        t.until("the field to go", |app| {
+            !app.window_text(1).contains("Cancel")
+        });
+    })
+    .unwrap();
+}
+
+// Proves: with the hub away a note stays in its field, and the view says that nothing was changed.
+#[test]
+fn a_note_stays_in_its_field_while_the_hub_is_away() {
+    saman::entry(|b| {
+        let mut t = Bench::start(b, WIDE, &[]);
+        note_typed(&mut t);
+        let gone = Wire::start(&t.rt);
+        drop(std::mem::replace(&mut t.stub, gone));
+        t.until("the hub to be away", |app| {
+            app.window_text(1).contains("The hub is away")
+        });
+        t.key(named(Named::Enter));
+        let text = t.app.window_text(1);
+        assert!(text.contains("nothing was changed"), "{text}");
+        assert!(text.contains("Cancel"), "the field is gone: {text}");
     })
     .unwrap();
 }
