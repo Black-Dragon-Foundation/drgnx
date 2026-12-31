@@ -150,6 +150,8 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
     let out = Arc::new(Outbox::new(id));
     // known to the front until it is gone: the hub's end closes it
     front.serving(id, &out);
+    // its slow calls run beside the line, so they share the front
+    front.know_self();
     // known to the sequencer before its challenge: every line on it comes after
     #[cfg(feature = "test-hooks")]
     let sequencer = crate::sequencer::current().map(|s| {

@@ -4025,9 +4025,18 @@ One folder's entries as plain values, for the Explorer's models in the editor (`
 the editor side is `app/src/explorer.rs`, [the UI](ui.md)). The hub makes no model or
 row: the editor owns the open folders, the order it shows and its compact folders.
 
-**A listing runs off the connection's line**, so a folder on a slow or dead disk holds no other call of the editor. The
-listings of one folder by one connection answer in the order of their calls; those of different folders answer as they
-are ready, each with the id of its call.
+**A listing runs beside the connection's line** (below), in the order of the listings of its folder.
+
+### Calls that run beside the line
+
+A connection's line is read one call after the other. A handler that waits for a disk, a program or a long read runs
+beside it, so that `ping`, a key in a terminal and every other call go on. `holl/src/turns.rs` (`lane`) is the one
+place that says which methods do, and by which key: a terminal, a repository root, a worktree, a session, a folder or
+a notebook. Calls of one key run in the order they were read; calls of different keys, and reads that no order
+concerns, run together. Each answer carries the id of its call. At most 32 calls wait for one key and at most 128 of a
+connection are beside its line; a further one is refused at once with `unavailable`, and did not run. Calls that only
+queue, whose order matters, stay on the line, and so does each call that must pass a running one (`git/remote-stop`,
+`undo/stop`, `notebook/interrupt`, `debug/run/stop`).
 
 - `explorer/list {dir, offset?, limit?, exclude?, repo?, watch?}` answers `{entries, total, head?}`. `entries` is the window
   from `offset` (default 0), at most `limit` (1 to 20000, default 5000); each is `{name, folder, git?}`. `total` is how

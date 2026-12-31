@@ -69,6 +69,28 @@ impl Session {
         }
     }
 
+    /// What a call that runs beside the line knows of this connection. It cannot say hello or attach.
+    pub(crate) fn aside(&self) -> Session {
+        let socket = match &self.socket {
+            Socket::Main => Socket::Main,
+            Socket::Agent { sid, job } => Socket::Agent {
+                sid: sid.clone(),
+                job: job.clone(),
+            },
+        };
+        Session {
+            conn: self.conn,
+            socket,
+            class: self.class,
+            hub_nonce: String::new(),
+            proto: self.proto,
+            hello_done: self.hello_done,
+            peer_pid: self.peer_pid,
+            cwd: self.cwd.clone(),
+            attach: None,
+        }
+    }
+
     /// The attach this connection was answered, taken: the rest of its bytes are MCP's.
     pub fn take_handoff(&mut self) -> Option<Handoff> {
         self.attach.take().map(Handoff::Agent)
