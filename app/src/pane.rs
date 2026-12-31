@@ -1495,9 +1495,9 @@ impl App {
                     self.bind_tab(id, os, path);
                     let kind = parts.tabs.get(&TabId(id)).map(|t| t.kind.as_str());
                     if kind == Some(crate::markdown::page::KIND) {
-                        self.bind_reading(id, &source_name(id));
-                    } else if self.unbind_reading(id) {
-                        self.text_again(id);
+                        self.bind_reading(id, &crate::markdown::page::name_of(id));
+                    } else {
+                        self.unbind_reading(id);
                     }
                 }
             }
@@ -1584,7 +1584,7 @@ impl App {
         self.settings_again(source_name);
         self.work_again(source_name);
         self.cards_again(source_name);
-        self.readings_again(source_name);
+        self.readings_again(crate::markdown::page::name_of);
         self.reviews_again(source_name);
         self.pasts_again(source_name);
         self.talks_again(source_name);
@@ -1806,18 +1806,6 @@ impl App {
 
     /// Tab ID, which shows PATH, has its place; its file is read when no read has started. A preview tab that shows
     /// another file now keeps its place (the window's view holds it) and lets the old view go.
-    /// The tab ID shows its text again, after it showed something else in its document.
-    pub(crate) fn text_again(&mut self, id: u64) {
-        if let Some(t) = self.panes.tabs.get(&id) {
-            let (model, view, list) = (t.model, t.view.clone(), t.rows.list);
-            let words = (
-                self.finds.words(&mut self.engine, id),
-                self.finds.with(&mut self.engine, id),
-            );
-            install(self.docs.documents(), id, model, view, (list, words));
-        }
-    }
-
     fn bind_tab(&mut self, id: u64, os: u64, path: Option<PathBuf>) {
         let fresh = self.panes.tabs.get(&id).is_none_or(|t| t.path != path);
         if fresh {

@@ -32,11 +32,12 @@ local function centre(ui, s, axis, v, welcome)
       if strip ~= nil then ui.show(strip) end
       local crumbs = ui.field(s, "crumbs")
       if crumbs ~= nil then ui.show(crumbs) end
-      -- the place of the tab that shows: the document `source:<tab>` (`app/src/pane.rs`)
+      -- the place of the tab that shows: the document `source:<tab>` (`app/src/pane.rs`), or `page:<tab>` for the page of
+      -- a Markdown file (`app/src/markdown/page.rs`): another form is another name, so that the card builds it
       local function place()
         for i = 1, #group.tabs do
           local t = group.tabs[i]
-          if t.id == group.active then return "source:" .. t.id end
+          if t.id == group.active then return (t.kind == "reading" and "page:" or "source:") .. t.id end
         end
         return ""
       end

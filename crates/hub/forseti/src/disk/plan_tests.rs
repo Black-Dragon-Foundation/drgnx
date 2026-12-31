@@ -1380,8 +1380,10 @@ fn an_unmet_quota_takes_only_the_dead_and_names_the_biggest_pool_folder() {
     use crate::model::Role;
     let (items, pn) = unmet_items();
     let mut p = pol();
-    // 59 GB kept, the newest folders alone hold 50
+    // 59 GB kept, the newest folders alone hold 50. The quota is the limit of this test: `total` is over what is kept (it
+    // holds on a busy machine too, and it can be met by the free items: `over_total_a_busy_machine_plans_down_to_the_limit`)
     p.quota = Some(40 * GB);
+    p.total = 100 * GB;
     let (got, short) = plan_noted(&pass(90, false), &items, &pn, &p);
     assert_eq!(
         ids(&got),
