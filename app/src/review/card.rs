@@ -412,7 +412,7 @@ pub(super) fn shown(
         page.text_foot.0 = at.map(|i| text_foot(i, run, on, ctx));
     }
     let lines = match (file, at) {
-        (Some(f), Some(i)) if i.group != Group::Back => text::of_card(f),
+        (Some(f), Some(i)) if i.group != Group::Back => text::of_card(f, ctx.tab),
         (_, Some(i)) => vec![no_text(i.group)],
         _ => Vec::new(),
     };

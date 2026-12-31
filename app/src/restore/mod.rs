@@ -763,7 +763,7 @@ impl App {
     }
 
     /// The places keep as many projects and windows as the settings say.
-    pub(crate) fn keep_places(&mut self) {
+    pub(crate) fn keep_bounds(&mut self) {
         let f = &self.fixed;
         self.restore
             .writer

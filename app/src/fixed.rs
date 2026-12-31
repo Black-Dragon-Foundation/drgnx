@@ -77,7 +77,7 @@ pub(crate) fn is_one(key: &str) -> bool {
 
 /// The values of SETTINGS. The settings' bounds hold each value, so no cast can lose a part of one.
 pub(crate) fn read(settings: &skipan::Settings) -> villa::Result<Fixed> {
-    let n = |key: &str| -> villa::Result<u64> { Ok(settings.get::<u64>(key)?) };
+    let n = |key: &str| -> villa::Result<u64> { Ok(settings.get::<i64>(key)?.unsigned_abs()) };
     let size = |key: &str| -> villa::Result<usize> { Ok(n(key)? as usize) };
     let ms = |key: &str| -> villa::Result<Duration> { Ok(Duration::from_millis(n(key)?)) };
     Ok(Fixed {
