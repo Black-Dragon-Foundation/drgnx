@@ -7,7 +7,7 @@ use mynd::kit::{Tone, size};
 use mynd::{Pad, Size, Style, Ui};
 use tafl::{List, Obj, State};
 
-use super::rows::{Line, Row};
+use super::rows::{ExtensionLine, ExtensionRow};
 use super::sheet::{self, Item, Sheet};
 
 /// Under this width one of the list and the page shows.
@@ -69,7 +69,7 @@ fn mark(ui: &mut Ui, side: f32, words: impl Fn(&tafl::Rd) -> String + 'static) {
     .fill(T::Control);
 }
 
-impl mynd::Present for Row {
+impl mynd::Present for ExtensionRow {
     fn present(ui: &mut Ui, row: Obj<Self>) {
         ui.switch(
             move |r| {
@@ -109,7 +109,7 @@ impl mynd::Present for Row {
     }
 }
 
-fn language(ui: &mut Ui, row: Obj<Row>, picked: bool) {
+fn language(ui: &mut Ui, row: Obj<ExtensionRow>, picked: bool) {
     let mut block = ui.row(move |ui| {
         mark(ui, MARK, move |r| row.get(r).mark);
         ui.column(move |ui| {
@@ -162,7 +162,7 @@ fn language(ui: &mut Ui, row: Obj<Row>, picked: bool) {
     }
 }
 
-impl mynd::Present for Line {
+impl mynd::Present for ExtensionLine {
     fn present(ui: &mut Ui, line: Obj<Self>) {
         ui.switch(
             move |r| line.get(r).kind,
@@ -218,8 +218,8 @@ pub(super) struct Shared {
 #[derive(Clone, Copy)]
 pub(super) struct Core {
     pub head: Obj<Head>,
-    pub rows: List<Row>,
-    pub lines: List<Line>,
+    pub rows: List<ExtensionRow>,
+    pub lines: List<ExtensionLine>,
     pub query: State<String>,
     pub sheet: Obj<Sheet>,
     pub items: List<Item>,
@@ -423,8 +423,8 @@ fn page_side(ui: &mut Ui, core: Core, back: bool) {
 }
 
 pub(super) fn install(docs: &mut mynd::Documents, name: &str, core: Core) {
-    docs.present::<Row>();
-    docs.present::<Line>();
+    docs.present::<ExtensionRow>();
+    docs.present::<ExtensionLine>();
     docs.present::<Item>();
     docs.register(name, move |ui, _| {
         // a question stands over the page

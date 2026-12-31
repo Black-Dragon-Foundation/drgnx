@@ -6,13 +6,13 @@ use mynd::Pad;
 use mynd::kit::{Tone, size};
 use tafl::{List, Obj, State};
 
-use super::{DOC, Head, rows::Row};
+use super::{DOC, Head, rows::ScmRow};
 
 /// The side of an action of a row (the look's `.fr .hb .ib`).
 const ACTION: f32 = 22.0;
 
 /// An action of a row: an icon that runs CMD on ROW; LABEL says it.
-fn action(ui: &mut mynd::Ui, icon: &'static str, label: &'static str, cmd: &str, row: Obj<Row>) {
+fn action(ui: &mut mynd::Ui, icon: &'static str, label: &'static str, cmd: &str, row: Obj<ScmRow>) {
     ui.row(move |ui| {
         ui.icon(move |_| mynd::Icon(icon))
             .width(Lp(size::CHEVRON))
@@ -29,7 +29,7 @@ fn action(ui: &mut mynd::Ui, icon: &'static str, label: &'static str, cmd: &str,
 /// A question, in the place of its row: the words on lines of their own, which wrap, and the two answers under them.
 fn asking(
     ui: &mut mynd::Ui,
-    row: Obj<Row>,
+    row: Obj<ScmRow>,
     words: impl Fn(&tafl::Rd) -> String + 'static,
     (yes, no): (&'static str, &'static str),
 ) {
@@ -52,7 +52,7 @@ fn letter_colour(letter: &str) -> T {
     }
 }
 
-fn section(ui: &mut mynd::Ui, row: Obj<Row>) {
+fn section(ui: &mut mynd::Ui, row: Obj<ScmRow>) {
     ui.switch(
         move |r| {
             let row = row.get(r);
@@ -96,7 +96,7 @@ fn section(ui: &mut mynd::Ui, row: Obj<Row>) {
     );
 }
 
-fn file(ui: &mut mynd::Ui, row: Obj<Row>) {
+fn file(ui: &mut mynd::Ui, row: Obj<ScmRow>) {
     ui.switch(
         move |r| {
             let row = row.get(r);
@@ -147,7 +147,7 @@ fn file(ui: &mut mynd::Ui, row: Obj<Row>) {
     );
 }
 
-impl mynd::Present for Row {
+impl mynd::Present for ScmRow {
     fn present(ui: &mut mynd::Ui, row: Obj<Self>) {
         ui.switch(
             move |r| row.get(r).kind,
@@ -288,10 +288,10 @@ pub(super) fn install(
     docs: &mut mynd::Documents,
     name: &str,
     h: Obj<Head>,
-    list: List<Row>,
+    list: List<ScmRow>,
     message: State<String>,
 ) {
-    docs.present::<Row>();
+    docs.present::<ScmRow>();
     docs.register(name, move |ui, _| {
         ui.column(move |ui| {
             head(ui, h, message);

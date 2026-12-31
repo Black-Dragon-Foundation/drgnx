@@ -2,7 +2,8 @@
 //! `default` runs on a click). The table maps a type's name to its current presentation; a later registration of the
 //! same type replaces the earlier one (a Luau overlay wins while it is loaded, Task 12).
 
-use std::collections::HashMap;
+use std::any::TypeId;
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -79,6 +80,10 @@ pub(crate) struct Entry {
 #[derive(Default)]
 pub(crate) struct Table {
     pub by_type: HashMap<&'static str, Entry>,
+    /// The type that each name was registered for: two types of one name would take each other's objects.
+    types: HashMap<&'static str, TypeId>,
+    /// The names that two types claimed: nothing is drawn for them.
+    clashed: HashSet<&'static str>,
 }
 
 impl Table {
@@ -87,6 +92,24 @@ impl Table {
         form: impl Fn(&mut Ui, Obj<T>, Form) + 'static,
         c: Commands<T>,
     ) {
+        // An object is known by its type's name alone (a Luau override and an agent's reference say the name), so
+        // a second type of one name would be read as the first. A test or a developer's build stops here; a
+        // release draws neither, and says so in the log.
+        let of = *self.types.entry(T::TYPE).or_insert_with(TypeId::of::<T>);
+        debug_assert!(
+            of == TypeId::of::<T>(),
+            "two model types are named {}: give one of them another name",
+            T::TYPE
+        );
+        if of != TypeId::of::<T>() || self.clashed.contains(T::TYPE) {
+            tracing::error!(
+                name = T::TYPE,
+                "two model types have one name: none is shown"
+            );
+            self.clashed.insert(T::TYPE);
+            self.by_type.remove(T::TYPE);
+            return;
+        }
         let f = Rc::new(move |ui: &mut Ui, o: AnyObj, k: Form| {
             if let Some(it) = o.downcast::<T>() {
                 form(ui, it, k);
@@ -101,5 +124,29 @@ impl Table {
                 user_only: c.user_only,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: table
+    use super::*;
+
+    mod one {
+        tafl::model! { pub struct Twin { pub id: u64 } }
+    }
+    mod two {
+        tafl::model! { pub struct Twin { pub id: u64 } }
+    }
+
+    // Catches: a view that reads the objects of another view's type of the same name, which ends the editor.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "two model types are named Twin")]
+    fn a_second_type_of_one_name_is_refused_when_it_registers() {
+        let mut table = Table::default();
+        table.register::<one::Twin>(|_, _, _| {}, Commands::empty());
+        table.register::<one::Twin>(|_, _, _| {}, Commands::empty());
+        table.register::<two::Twin>(|_, _, _| {}, Commands::empty());
     }
 }

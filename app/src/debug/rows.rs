@@ -16,7 +16,7 @@ const DEPTH: u32 = 12;
 tafl::model! {
     /// One row of the view. KIND: `section`, `config`, `frame`, `scope`, `var`, `watch`, `filter`, `fn`, `bp`, `line`,
     /// `choice`, `process`, `none`.
-    pub struct Row {
+    pub struct DebugRow {
         pub id: u64,
         pub kind: String,
         pub name: String,
@@ -167,11 +167,11 @@ impl Data {
     }
 }
 
-fn row(kind: &str, key: impl Hash, name: &str) -> Row {
+fn row(kind: &str, key: impl Hash, name: &str) -> DebugRow {
     let mut hash = DefaultHasher::new();
     kind.hash(&mut hash);
     key.hash(&mut hash);
-    Row {
+    DebugRow {
         id: hash.finish(),
         kind: kind.to_owned(),
         name: name.to_owned(),
@@ -188,7 +188,7 @@ fn row(kind: &str, key: impl Hash, name: &str) -> Row {
 }
 
 /// A section's head; true when its rows follow.
-fn section(data: &Data, out: &mut Vec<Row>, key: &str, title: &str) -> bool {
+fn section(data: &Data, out: &mut Vec<DebugRow>, key: &str, title: &str) -> bool {
     let mut r = row("section", key, title);
     r.path = key.to_owned();
     r.open = !data.folded.contains(key);
@@ -197,7 +197,7 @@ fn section(data: &Data, out: &mut Vec<Row>, key: &str, title: &str) -> bool {
     open
 }
 
-fn variables(data: &Data, out: &mut Vec<Row>, under: u64, list: &[DebugChild], depth: u32) {
+fn variables(data: &Data, out: &mut Vec<DebugRow>, under: u64, list: &[DebugChild], depth: u32) {
     for child in list {
         let mut r = row("var", (under, &child.name), &child.name);
         r.value = child.value.clone();
@@ -229,7 +229,7 @@ fn said(p: &Point) -> String {
 }
 
 /// The choices of the need that is asked now.
-fn choices(ask: &Ask) -> Vec<Row> {
+fn choices(ask: &Ask) -> Vec<DebugRow> {
     match ask.now() {
         Some(Need::Input { options, .. }) => options
             .iter()
@@ -255,7 +255,7 @@ fn choices(ask: &Ask) -> Vec<Row> {
 }
 
 /// The recorded runs; the open one has its stops under it.
-fn runs(data: &Data, out: &mut Vec<Row>) {
+fn runs(data: &Data, out: &mut Vec<DebugRow>) {
     if !section(data, out, "runs", "Recorded Runs") {
         return;
     }
@@ -288,7 +288,7 @@ fn runs(data: &Data, out: &mut Vec<Row>) {
     }
 }
 
-pub fn plan(data: &Data) -> Vec<Row> {
+pub fn plan(data: &Data) -> Vec<DebugRow> {
     if let Some(ask) = &data.asking {
         return choices(ask);
     }
