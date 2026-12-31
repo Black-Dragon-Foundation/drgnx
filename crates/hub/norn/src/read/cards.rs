@@ -51,6 +51,40 @@ macro_rules! row {
     };
 }
 
+/// An answer of the user to a matrix card about a command of a project.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub command: String,
+    /// The checkout that the command was asked in.
+    pub checkout: String,
+    pub yes: bool,
+    /// Seconds since the epoch.
+    pub at: f64,
+}
+
+/// The answers of PROJECT (its `n`) since SINCE that the user gave, newest first: not those that a rule gave, and not
+/// those that keep no command (private text, older than the retention, or forgotten).
+pub fn answers(conn: &Tx, project: i64, since: f64) -> Result<Vec<Answer>, CoordError> {
+    let mut st = conn.prepare(
+        "select json_extract(data, '$.facts.command'), json_extract(data, '$.place.checkout'), choice, settled_at \
+         from card where kind = 'matrix' and state = 'settled' and settled_at >= ?2 and json_valid(data) \
+         and json_extract(data, '$.place.project') = ?1 and json_extract(data, '$.facts.command') is not null \
+         and json_extract(data, '$.by_rule') is null order by settled_at desc limit ?3",
+    )?;
+    let rows = st.query_map((project, since, MOST_ANSWERS), |r| {
+        Ok(Answer {
+            command: r.get(0)?,
+            checkout: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            yes: r.get::<_, Option<String>>(2)?.as_deref() == Some("allow"),
+            at: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The most answers that one count reads.
+const MOST_ANSWERS: i64 = 500;
+
 /// Whether card C waits on the user: open, or settled with a failed follow-up (`norn::lifecycle::card`).
 pub fn waits_on_the_user(c: &Card) -> bool {
     match c.state.as_deref() {

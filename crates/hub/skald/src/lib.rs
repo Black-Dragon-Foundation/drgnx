@@ -21,6 +21,7 @@ pub mod fetch;
 pub mod highlights;
 pub mod installed;
 pub mod job;
+pub mod list;
 pub mod lock;
 pub mod manifest;
 pub mod operate;
@@ -28,7 +29,9 @@ pub mod operate;
 mod read_tests;
 pub mod registry;
 pub mod reserved;
+pub mod signature;
 pub mod state;
+pub mod store;
 
 pub use check::{Claims, Problem, ProblemKind, Source, check};
 pub use dir::{Report, check_dir};

@@ -12,6 +12,12 @@ pub(crate) enum Stands {
     Update,
     /// The newer version wants more than this one: nothing of it runs before the user allows it.
     AsksMore,
+    /// The hub fetches, checks or builds it.
+    Working,
+    /// The last operation failed.
+    Failed,
+    /// The list withdrew the installed version.
+    Withdrawn,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,6 +46,10 @@ pub(crate) struct Language {
     pub reach: Vec<(String, String)>,
     /// Each version on this machine or in the list: the version and its words.
     pub versions: Vec<(String, String)>,
+    /// What the hub does with it now, in words; empty: nothing.
+    pub doing: String,
+    /// Why it failed or was withdrawn; empty: it did not.
+    pub reason: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,7 +139,9 @@ fn language_row(l: &Language, picked: &str) -> Row {
         Stands::Available => "Install",
         Stands::Update => "Update",
         Stands::AsksMore => "Review\u{2026}",
-        Stands::Installed => "",
+        Stands::Installed | Stands::Withdrawn => "",
+        Stands::Working => "Stop",
+        Stands::Failed => "Try again",
     };
     Row {
         id: id_of("language", &l.id),
@@ -140,15 +152,25 @@ fn language_row(l: &Language, picked: &str) -> Row {
         version,
         about: l.about.clone(),
         signed: l.signed,
-        chip: if l.stands == Stands::AsksMore {
-            "asks for more".to_owned()
-        } else {
-            String::new()
+        chip: match l.stands {
+            Stands::AsksMore => "asks for more".to_owned(),
+            Stands::Working => l.doing.clone(),
+            Stands::Failed => "failed".to_owned(),
+            Stands::Withdrawn => "withdrawn".to_owned(),
+            Stands::Available | Stands::Installed | Stands::Update => String::new(),
         },
         button: button.to_owned(),
         open: false,
         picked: l.id == picked,
     }
+}
+
+/// The user has something to decide about L.
+fn needs_you(l: &Language) -> bool {
+    matches!(
+        l.stands,
+        Stands::AsksMore | Stands::Failed | Stands::Withdrawn
+    )
 }
 
 /// Which languages a section takes.
@@ -168,10 +190,7 @@ pub(crate) fn list(
         .filter(|l| tab.holds(l) && matches(l, &query))
         .collect();
     let sections: [(&str, Takes); 2] = match tab {
-        Tab::Installed => [
-            ("Needs you", |l| l.stands == Stands::AsksMore),
-            ("Languages", |l| l.stands != Stands::AsksMore),
-        ],
+        Tab::Installed => [("Needs you", needs_you), ("Languages", |l| !needs_you(l))],
         Tab::Updates => [
             ("Needs you", |l| l.stands == Stands::AsksMore),
             ("Ready", |l| l.stands == Stands::Update),

@@ -457,18 +457,25 @@ pub fn rename_file(from: &Path, to: &Path) -> Result<(), FsError> {
 /// missing (an old kernel, a file system without it), `Unsupported` names it; there is no fallback. Both parents are
 /// synced.
 pub(crate) fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
-    let (a_dir, b_dir) = exchange_dirs(a, b)?;
+    let (a_dir, b_dir) = exchange_dirs(a, b, FileType::RegularFile)?;
     sync_dir(b_dir.fd.as_fd())?;
     sync_dir(a_dir.fd.as_fd())
 }
 
 /// [`exchange`] with no sync: an error says that nothing moved. The caller syncs both parents.
 pub(crate) fn exchange_unsynced(a: &Path, b: &Path) -> Result<(), FsError> {
-    exchange_dirs(a, b).map(|_| ())
+    exchange_dirs(a, b, FileType::RegularFile).map(|_| ())
+}
+
+/// [`exchange`] of two folders: a tree takes another's place with no moment with none.
+pub(crate) fn exchange_folders(a: &Path, b: &Path) -> Result<(), FsError> {
+    let (a_dir, b_dir) = exchange_dirs(a, b, FileType::Directory)?;
+    sync_dir(b_dir.fd.as_fd())?;
+    sync_dir(a_dir.fd.as_fd())
 }
 
 /// The exchange of [`exchange`]: the two parents.
-fn exchange_dirs(a: &Path, b: &Path) -> Result<(Pinned, Pinned), FsError> {
+fn exchange_dirs(a: &Path, b: &Path, kind: FileType) -> Result<(Pinned, Pinned), FsError> {
     let (Some(a_parent), Some(a_name), Some(b_parent), Some(b_name)) =
         (a.parent(), a.file_name(), b.parent(), b.file_name())
     else {
@@ -480,7 +487,7 @@ fn exchange_dirs(a: &Path, b: &Path) -> Result<(Pinned, Pinned), FsError> {
     for (fd, name, path) in [(a_fd, a_name, a), (b_fd, b_name, b)] {
         let st = statat(fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
         match FileType::from_raw_mode(st.st_mode) {
-            FileType::RegularFile => {}
+            found if found == kind => {}
             FileType::Symlink => {
                 return Err(FsError::Link {
                     path: path.to_path_buf(),

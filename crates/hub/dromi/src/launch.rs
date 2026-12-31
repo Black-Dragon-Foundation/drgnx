@@ -109,6 +109,7 @@ pub fn worktree_launch(
         sockets: vec![],
         browser: None,
         resume: None,
+        view: None,
     };
     (plan, shape)
 }
@@ -140,6 +141,7 @@ pub async fn spawn_plain(
         sockets: vec![],
         browser,
         resume,
+        view: None,
     };
     launch_with(sb, env, plan, &shape).await.map(with_stdin)
 }
@@ -150,7 +152,7 @@ pub async fn spawn_chat(
     env: &Env,
     plan: &LaunchPlan,
     sid: &str,
-    project: &Path,
+    (project, view): (&Path, Option<PathBuf>),
     browser: Option<sandbox::BrowserShape>,
     resume: Option<crate::Grant>,
 ) -> Result<Launch, Refusal> {
@@ -161,6 +163,7 @@ pub async fn spawn_chat(
         project.to_path_buf(),
     );
     let (plan, mut shape) = on_fs(move |b| chat_launch(b, &env2, &plan, &sid, &project)).await?;
+    shape.view = view;
     shape.browser = browser;
     shape.resume = resume;
     launch_with(sb, env, &plan, &shape).await.map(with_stdin)
@@ -197,6 +200,7 @@ pub fn chat_launch(
         sockets: vec![],
         browser: None,
         resume: None,
+        view: None,
     };
     Ok((plan, shape))
 }
@@ -306,7 +310,11 @@ fn launch_in(
     plan: &LaunchPlan,
     shape: &SessionShape,
 ) -> Result<Launch, Refusal> {
-    let ctx = sandbox::context(b, env);
+    let mut ctx = sandbox::context(b, env);
+    // the view's folder lies beside the sessions' folders, which the sandbox otherwise never gets
+    if let Some(views) = shape.view.as_deref().and_then(Path::parent) {
+        ctx.open_inside_closed.push(views.to_path_buf());
+    }
     let scratch = scratch_dir(b, env, &shape.sid)?;
     let on = sandbox::On {
         b,

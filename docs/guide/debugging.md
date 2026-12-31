@@ -7,6 +7,11 @@ Run and Debug is a view of the left dock. Press `Ctrl+Shift+D` to show it.
 The view lists the run configurations of the project: those of `launch.json`, your own (the setting
 `debug.configurations`) and the defaults for the language of the file. Press one to start it.
 
+A task of a start, and a program that asks for a terminal, run in a terminal tab.
+
+A configuration whose adapter is not installed says what it needs. Where drgnx can install the adapter, the row has a
+button for it.
+
 A start can ask first. The view shows the question:
 
 - Trust: a configuration runs programs of the folder. Press `Trust the folder` to allow this and to start.
@@ -35,6 +40,14 @@ not stop.
 
 Where the adapter gives them, a variable has a button that reads its memory, and a frame has a button that shows its
 machine code. Both open a tab with one screen of lines; its arrows show the screen before and after.
+
+## Objects and recorded runs
+
+The graph button of a scope or of a local opens a tab with the objects that it reaches: each object, its fields and
+what they refer to. A `+` marks a new object and a `*` a changed one since the last read.
+
+With no session, "Recorded Runs" lists the runs of the project. A press shows the stops of a run; a press on a stop
+shows its call stack and variables as they were. The pin keeps a run.
 
 ## Keys
 

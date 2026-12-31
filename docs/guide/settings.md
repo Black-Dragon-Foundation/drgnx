@@ -127,7 +127,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `search.gpus-noticed` | no | what you answered |
 | `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy`, `search.engine.keep-warm`, `search.fresh-ms` | no | a resource limit of the machine |
 | `search.ignore-rules` | no | whether dot paths (except `.drgnx/`, `.githooks/`, `.cargo/`) and secret files are left out of the index |
-| `retention.outbox-days`, `retention.req-days`, `jobs.ended-days`, `retention.job-check-days`, `retention.disk-evictions-days`, `retention.disk-evictions-rows`, `retention.graph-event-days`, `retention.event-days`, `retention.event-rows`, `retention.step-detail-days`, `retention.step-days`, `retention.spend-days`, `retention.message-days` | no | what the hub's stores keep |
+| `retention.outbox-days`, `retention.req-days`, `jobs.ended-days`, `retention.job-check-days`, `retention.disk-evictions-days`, `retention.disk-evictions-rows`, `retention.graph-event-days`, `retention.event-days`, `retention.event-rows`, `retention.step-detail-days`, `retention.step-days`, `retention.spend-days`, `retention.message-days`, `retention.answer-days` | no | what the hub's stores keep |
 
 An editor override of one of the "no" keys is not applied at once either: the hub holds it and asks you first.
 
@@ -334,6 +334,7 @@ a row that is still needed stays whatever the key says. A repository's settings 
 | `retention.step-days` | 180 | the steps of ended sessions (a step a history operation names stays) |
 | `retention.spend-days` | 90 | spend rows; older rows are summed into one row per day, job, task, agent, provider and model, so a budget's sum does not change |
 | `retention.message-days` | 180 | sent messages; older ones are first appended to `<data>/archive/messages-YYYY-MM.jsonl` (queued and sending ones never go) |
+| `retention.answer-days` | 30 | the command, the paths and the folder of an answered permission question; the answer and its time stay. A value under 30 counts as 30, because the counts of a project's rules look back over 30 days |
 
 ## Language servers
 

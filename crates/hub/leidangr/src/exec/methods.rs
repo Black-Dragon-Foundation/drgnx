@@ -131,7 +131,7 @@ pub async fn placement<H: Host>(
         Some(_) => {
             let cwd = p.cwd.clone().unwrap_or_default();
             matches!(
-                decide_session_job(f, call, &cwd, &p.argv, norn::matrix::Action::Machines).await?,
+                decide_session_job(f, call, &cwd, norn::matrix::Action::Machines, p).await?,
                 Verdict::Allow { .. }
             )
         }
@@ -213,7 +213,7 @@ pub(super) async fn job_keys<H: Host>(
     crate::runners::keys::on_the_project_list(names, &list)
         .map_err(|why| error(ErrorCode::InvalidParams, format!("keys: {why}")))?;
     if c.sid.is_some() {
-        gate_session_job(f, call, cwd, &p.argv, norn::matrix::Action::JobKeys).await?;
+        gate_session_job(f, call, cwd, norn::matrix::Action::JobKeys, p).await?;
     }
     Ok(())
 }
@@ -224,10 +224,10 @@ pub(super) async fn gate_session_job<H: Host>(
     f: &H,
     call: &H::Call,
     cwd: &std::path::Path,
-    argv: &[String],
     action: norn::matrix::Action,
+    ask: &Ask,
 ) -> Result<(), Error> {
-    match decide_session_job(f, call, cwd, argv, action).await? {
+    match decide_session_job(f, call, cwd, action, ask).await? {
         Verdict::Allow { .. } => Ok(()),
         Verdict::Never { why } => Err(error(ErrorCode::NotAllowed, why)),
         Verdict::Ask { card } => Err(error(
@@ -242,12 +242,14 @@ pub(super) async fn decide_session_job<H: Host>(
     f: &H,
     call: &H::Call,
     cwd: &std::path::Path,
-    argv: &[String],
     action: norn::matrix::Action,
+    ask: &Ask,
 ) -> Result<Verdict, Error> {
     let facts = Facts {
-        command: Some(argv.join(" ")),
+        command: Some(ask.argv.join(" ")),
         paths: vec![cwd.to_path_buf()],
+        question: ask.question.clone(),
+        start: ask.start.clone(),
     };
     f.judge(call, action, facts).await.map_err(unanswered)
 }
@@ -446,8 +448,7 @@ pub async fn start_as<H: Host>(
     // and the review overtook it)
     let mut phases = Phases::new();
     if c.sid.is_some() {
-        let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-        gate_session_job(f, call, &cwd, &argv, action).await?;
+        gate_session_job(f, call, &cwd, action, &ask).await?;
         phases.end("matrix");
     }
     job_keys(f, call, c, &ask, &cwd).await?;
@@ -468,8 +469,7 @@ pub async fn start_as<H: Host>(
     // finds it and makes no second).  A job the user starts has no cell: it gets the proxy only when it asks.
     let net = match (&c.sid, kind) {
         (Some(_), CheckKind::Container) => {
-            let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-            match decide_session_job(f, call, &cwd, &argv, norn::matrix::Action::Network).await? {
+            match decide_session_job(f, call, &cwd, norn::matrix::Action::Network, &ask).await? {
                 Verdict::Allow { .. } => Some(crate::agents::launch::NetCell::ProviderAndPackages),
                 Verdict::Never { .. } => None,
                 Verdict::Ask { card } => {

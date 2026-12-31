@@ -182,6 +182,11 @@ impl Search {
         methods::deny_status(&self.doors.get()?.deny)
     }
 
+    /// The hub's one deny list; none before the search is set up.
+    pub(super) fn deny_shared(&self) -> Option<SharedDeny> {
+        self.doors.get().map(|d| d.deny.clone())
+    }
+
     /// Moves when the list that [`Search::refusals`] asks changes, and when a look at it has an answer again. None before
     /// the search is set up.
     pub(super) fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {

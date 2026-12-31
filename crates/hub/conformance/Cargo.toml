@@ -25,6 +25,9 @@ getrandom.workspace = true
 # `-p domr` build wrote ratatoskr-mock's logs with sorted keys and a row matching a logged object as text missed it
 serde_json = { workspace = true, features = ["preserve_order"] }
 libc.workspace = true
+# `ratatoskr-mock keyring`, a made-up keyring on a bus of a test, and the mock `agy` that reads it. The harness and no
+# shipped program use it; already in the lock file through skyggna.
+zbus = { version = "6.10", default-features = false, features = ["tokio", "proxy", "service", "p2p", "bus-impl"] }
 draugr = { path = "../draugr", version = "0.1.0" }  # `exit::ends`: the one wait for a process to end
 rustls.workspace = true      # ratatoskr-mock llm --tls (already in the lock file through bifrost)
 # ratatoskr-mock llm --tls: the CA and the leaf are made at start (no key file is ever committed or written). Already

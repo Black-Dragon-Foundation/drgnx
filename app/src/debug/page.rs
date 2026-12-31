@@ -71,16 +71,47 @@ impl mynd::Present for Row {
                         ui.text(move |r| row.get(r).value)
                             .style(mynd::Style::Muted)
                             .cut();
+                        ui.spacer();
                         if memory {
-                            ui.spacer();
                             action(ui, "layers", "Read its memory", "debug.memory-row", row);
                         }
+                        // a scope's locals, or a local by its name
+                        if kind == "scope" || (depth == 1 && more) {
+                            action(ui, "workflow", "Object graph", "debug.heap-row", row);
+                        }
+                    }
+                    "run" => {
+                        chevron(ui, row, true);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.spacer();
+                        let pin = if current {
+                            "Let it be removed"
+                        } else {
+                            "Keep it"
+                        };
+                        action(ui, "pin", pin, "debug.pin-row", row);
+                    }
+                    "stop" => {
+                        ui.tree_lead(|_| 2, |_| 0);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.spacer();
+                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
                     }
                     "config" => {
                         ui.icon(|_| mynd::Icon("play")).colour(T::Ok);
                         ui.text(move |r| row.get(r).name).cut();
                         ui.spacer();
                         ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        if memory {
+                            action(
+                                ui,
+                                "package",
+                                "Install the adapter",
+                                "debug.install-row",
+                                row,
+                            );
+                        }
                     }
                     "frame" => {
                         ui.tree_lead(|_| 1, |_| 0);
@@ -159,6 +190,9 @@ impl mynd::Present for Row {
 
     fn commands(c: &mut mynd::Commands<Self>) {
         c.default("debug.open-row")
+            .add("debug.heap-row")
+            .add("debug.pin-row")
+            .add("debug.install-row")
             .add("debug.memory-row")
             .add("debug.code-row")
             .add("debug.edit-row")

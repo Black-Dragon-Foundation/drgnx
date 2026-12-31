@@ -866,6 +866,35 @@ fn install_refuses_what_does_not_read() {
     .unwrap();
 }
 
+// [D] pure: a replace that cannot be made leaves the plugin that was there; one that is made takes its place
+#[test]
+fn a_replace_that_fails_keeps_the_old_plugin() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (stage, dest) = (dir.path().join("stage"), dir.path().join("alpha"));
+        eitri::fs::create_dir(b, &dest).unwrap();
+        eitri::fs::write(b, dest.join("plugin.wasm"), b"old").unwrap();
+        // the new files are not there
+        assert!(put_in_place(b, &stage, &dest).is_err());
+        assert_eq!(
+            eitri::fs::read(b, dest.join("plugin.wasm")).unwrap(),
+            b"old"
+        );
+        eitri::fs::create_dir(b, &stage).unwrap();
+        eitri::fs::write(b, stage.join("plugin.wasm"), b"new").unwrap();
+        put_in_place(b, &stage, &dest).unwrap();
+        assert_eq!(
+            eitri::fs::read(b, dest.join("plugin.wasm")).unwrap(),
+            b"new"
+        );
+        assert_eq!(
+            eitri::fs::read(b, stage.join("plugin.wasm")).unwrap(),
+            b"old"
+        );
+    })
+    .unwrap();
+}
+
 // [D] pure: remove deletes the folder; a name that is no plugin's is refused
 #[test]
 fn remove_deletes_the_folder() {

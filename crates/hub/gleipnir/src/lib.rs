@@ -28,6 +28,8 @@ pub mod spec;
 pub mod toolchain;
 pub mod trace;
 pub mod validate;
+#[cfg(target_os = "linux")]
+pub mod view;
 
 // What a caller needs to run something in the sandbox (docs/develop/gleipnir.md, "Using it").
 #[cfg(feature = "test-hooks")]

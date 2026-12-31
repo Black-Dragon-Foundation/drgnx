@@ -96,6 +96,24 @@ pub const LANDLOCK_FLOOR_BROWSER: u8 = 9;
 /// ABI-9 rule set.
 pub const LANDLOCK_ABI_MAX: u8 = 9;
 
+/// Files below one folder that the program may not read, by the pattern of their names; macOS only, where no view can
+/// stand in a folder's place. A pattern is relative to `root`: `**/` is any folders (also none), a last `**` is all
+/// below, `*` is any letters of one name, `?` one letter, and every other character stands for itself, in any case.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Private {
+    pub root: PathBuf,
+    /// The names of secret files.
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// What of `names` may be read after all (an example file).
+    #[serde(default)]
+    pub except: Vec<String>,
+    /// The entries of the user's deny list; nothing takes one out again.
+    #[serde(default)]
+    pub listed: Vec<String>,
+}
+
 /// What a sandboxed program may see and do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +127,9 @@ pub struct Spec {
     /// Hidden inside: a file reads as empty, a directory as an empty one. One that does not exist is dropped.
     #[serde(default)]
     pub hide: Vec<PathBuf>,
+    /// Files kept from the program by their names; refused but on macOS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<Private>,
     /// The Unix sockets the program may connect to. Each lies inside `run`'s source.
     #[serde(default)]
     pub sockets: Vec<PathBuf>,

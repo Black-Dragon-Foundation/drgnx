@@ -1,0 +1,14 @@
+{"scenario": "agents/agy-with-a-locked-keyring-does-not-start", "requires": ["v1", "test-hooks"], "doc": "[C] A locked keyring cannot serve Antigravity CLI's sign-in: `agents/profiles` and the start say so in the same words, the keyring is not asked to unlock and no secret is read."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "spawn", "capture": "bus", "argv": ["$MOCK", "keyring", "--socket", "$ROOT/bus", "--locked", "--log", "$ROOT/keyring.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-KEYRING-READY (\\d+)", "name": "ready"}}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agy = { command = [\"$MOCK\", \"acp\", \"--as\", \"agy\", \"--keyring\", \"--log\", \"$ROOT/acp.log\"], provider = \"agy\" } }\n"}
+{"do": "start", "hub": "h", "env": {"DBUS_SESSION_BUS_ADDRESS": "unix:path=$ROOT/bus"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/profiles"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"profiles": {"$contains": [{"name": "mock-agy", "no_sign_in": {"$text": "Your keyring is locked"}}]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-agy", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"message": {"$text": "Your keyring is locked. Unlock it, then start Antigravity again."}}}, "within_ms": 30000}
+{"do": "file_grep", "paths": ["$ROOT/keyring.log"], "absent": "GetSecret"}
+{"do": "file_grep", "paths": ["$ROOT/keyring.log"], "absent": "Unlock"}

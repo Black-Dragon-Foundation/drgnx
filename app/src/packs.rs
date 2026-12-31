@@ -32,7 +32,7 @@ pub(crate) struct Offers {
     /// The hub's rows, by pack name; none while the hub did not answer. The hub is their one writer.
     pub(crate) rows: Option<BTreeMap<String, PackRow>>,
     /// The packs that the setting says not to ask about, in the open project.
-    refused: BTreeSet<String>,
+    pub(crate) refused: BTreeSet<String>,
     /// The packs that the user said no to for a file outside the open project: for this session only.
     here: BTreeSet<String>,
     /// The packs that the user closed the question of with "Not now": asked again at the next start of the editor.
@@ -137,6 +137,8 @@ impl App {
             }
         })
         .detach("a read ends with the hub's answer");
+        // once for each project: what it lacks of the signed list
+        self.ask_missing();
     }
 
     /// The rows of the read NUMBER; whether they changed what the editor knows.
@@ -262,9 +264,20 @@ impl App {
             return Ok(());
         };
         let project = project.root().to_string_lossy().into_owned();
+        self.save_refused(project, [name].into())
+    }
+
+    /// Do not ask about NAMES in the open project.
+    pub(crate) fn refuse_languages(&mut self, names: BTreeSet<String>) -> villa::Result<()> {
+        let project = self.project.as_ref();
+        let project = project.ok_or_else(|| villa::Error::refused("No project is open."))?;
+        let project = project.root().to_string_lossy().into_owned();
+        self.save_refused(project, names)
+    }
+
+    fn save_refused(&mut self, project: String, mut names: BTreeSet<String>) -> villa::Result<()> {
         let link = self.ready_link()?;
-        let mut names = self.offers.refused.clone();
-        names.insert(name);
+        names.extend(self.offers.refused.iter().cloned());
         let params =
             json!({"key": REFUSED, "value": names, "level": "project-local", "project": project});
         let call = link

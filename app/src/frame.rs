@@ -1082,6 +1082,9 @@ impl App {
                         tracing::warn!("the grammars were not read again: {e}");
                     }
                     self.read_packs();
+                    if !self.extensions_tabs().is_empty() || self.languages_coming() {
+                        self.read_shelf();
+                    }
                 }
                 Msg::PackRows(number, rows) => shown |= self.rows_came(*number, rows),
                 Msg::Refused(number, value) => shown |= self.refused_came(*number, value),
@@ -1091,6 +1094,7 @@ impl App {
                 Msg::Term(told) => shown |= self.term_told(told),
                 Msg::Scm(told) => shown |= self.scm_told(told),
                 Msg::Debug(told) => shown |= self.debug_told(told),
+                Msg::Extensions(told) => shown |= self.extensions_told(told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                     // the files that quick open shows from the Explorer are these

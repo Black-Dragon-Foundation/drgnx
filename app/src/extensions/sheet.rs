@@ -22,6 +22,9 @@ pub(crate) struct Offered {
     /// The language's server, or why there is none.
     pub server: String,
     pub server_size: String,
+    /// What the language and its servers bring, in bytes.
+    pub bytes: u64,
+    pub server_bytes: u64,
     /// The box of the language; none where nothing can be chosen.
     pub on: Option<bool>,
     /// The box of the server; none where nothing can be chosen.
@@ -59,6 +62,31 @@ impl Offer {
         if let Some(on) = on {
             *on = !*on;
         }
+        if self.kind == "first" {
+            self.primary = self.total_words();
+        }
+    }
+
+    /// The words of the button that installs what is chosen, with what that brings.
+    pub(crate) fn total_words(&self) -> String {
+        let bytes = |l: &Offered| {
+            if l.on == Some(true) {
+                l.bytes
+                    + if l.server_on == Some(true) {
+                        l.server_bytes
+                    } else {
+                        0
+                    }
+            } else {
+                0
+            }
+        };
+        let all = self.lines.iter().all(|l| l.on != Some(false));
+        let words = if all { "Install all" } else { "Install" };
+        match super::live::size_words(self.lines.iter().map(bytes).sum()) {
+            size if size.is_empty() => words.to_owned(),
+            size => format!("{words} \u{b7} {size}"),
+        }
     }
 }
 
@@ -72,6 +100,8 @@ tafl::model! {
         pub note: String,
         pub primary: String,
         pub close: String,
+        /// The button that stops the question for good is there.
+        pub never: bool,
     }
 }
 
@@ -113,6 +143,7 @@ pub(super) fn parts(offer: Option<&Offer>) -> (Sheet, Vec<(u64, Item)>) {
         note: o.note.clone(),
         primary: o.primary.clone(),
         close: o.close.clone(),
+        never: o.kind == "first",
     };
     let lines = (0u64..)
         .zip(&o.lines)
@@ -246,9 +277,12 @@ pub(super) fn dialog(ui: &mut Ui, head: Obj<Sheet>, items: List<Item>) {
                     ui.switch(
                         move |r| {
                             let h = head.get(r);
-                            (h.primary, h.close)
+                            (h.primary, h.close, h.never)
                         },
-                        |ui, (primary, close)| {
+                        |ui, (primary, close, never)| {
+                            if *never {
+                                ui.command_button("extensions.sheet-never").quiet();
+                            }
                             ui.command_button("extensions.sheet-close").words(close);
                             if !primary.is_empty() {
                                 ui.command_button("extensions.sheet-go")

@@ -79,7 +79,7 @@ fn profiles(scene: &str) -> villa::Result<Profiles> {
     if scene.starts_with("newnosign") {
         all[0]["default"] = json!(false);
         all[2]["default"] = json!(true);
-        all[2]["no_sign_in"] = json!(true);
+        all[2]["no_sign_in"] = json!("Run `agy` one time in a terminal and sign in.");
     }
     let tree = scene == "newmissing";
     from_value(json!({ "profiles": all, "folders": [

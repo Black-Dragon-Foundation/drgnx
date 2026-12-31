@@ -318,6 +318,22 @@ can have a mode that lets edits through. Claude still asks drgnx for each use of
 
 A chat that reads a file through drgnx gets no text of a file with the name of a secret (such as `.env`) and none of
 a file on your deny list, also through a link. While drgnx cannot read your deny list, it reads no file for a chat.
+A name with an accent can be stored in two ways in Unicode (one letter, or a letter and a mark); an entry of your list
+holds for both. An entry that is too long for a macOS sandbox stops the start, and drgnx names it: shorten the name, or
+list its folder.
+
+On Linux a chat in a project reads the project through a view that keeps these files back from every program that the
+chat starts: the name and the size are there, and opening one says `Permission denied`. A file that git ignores is not
+private by itself: put it on your deny list to hide it. The chat needs `/dev/fuse` and `fusermount3` (the package
+`fuse3`); without them it does not start.
+
+What stays open:
+
+- git's history and objects: `git log -p`, `git show` and a stash give the text of a private file that was committed once;
+- a hard link with a normal name, and a copy of a secret under a normal name, also in a build's output;
+- the names and sizes of private files;
+- what an agent has read before a file became private;
+- a worker of a plan sees a private file that is committed.
 
 ## What an agent's command can reach
 
@@ -374,6 +390,27 @@ drgnx transcripts clean --apply --count N    # N: the number that the first run 
 ```
 
 The text that is taken out cannot come back. No conversation is deleted.
+
+## What drgnx keeps of your answers
+
+When drgnx asks you about a step, it keeps the question with the command, your answer and its time, on your computer
+only. No agent can read it. A command with private text (a key, a password, the name of a private file, or a file
+that drgnx cannot judge) is not kept: the row says "a command with private text". You still see the command: the hub
+holds it in memory until you answer. After a restart of the hub the command is gone, and you cannot allow the card;
+start the job again.
+
+After 30 days the command, the paths and the folder are removed; the answer and its time stay. `retention.answer-days`
+can make this longer, not shorter. When you delete a conversation, the same is removed from its questions at once. A
+copy of the store that was made before still has the text.
+
+drgnx counts these answers for one checkout, to help you with a rule:
+
+- **On the card** of a question: how many of your answers of the last 7 days the rule would have given. `Show` lists
+  the commands.
+- **In `Allowed without a question`**, the group "You say yes to these again and again": a command that you allowed
+  5 times or more in 7 days, with no no. `Allow in this project…` makes the rule; drgnx adds none by itself.
+- A command that you denied in the days that are kept is in no proposal.
+- **`Forget them…`** on the same page removes the commands of all these answers for this project.
 
 ## Running a scripted session
 

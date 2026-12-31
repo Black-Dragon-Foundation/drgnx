@@ -192,6 +192,11 @@ pub struct SessionNet {
     /// A test launch's far end of the socketpair, held so its broker's host never ends (no browser is behind it).
     #[allow(dead_code, reason = "held for the session's life; dropped with it")]
     held: Option<std::os::unix::net::UnixStream>,
+    /// The guard of Antigravity CLI's keyring entry on `secrets.sock` (`crate::agy_guard`), for a session whose plan asks
+    /// for it (`LaunchPlan::secrets_bus`).
+    guard: Option<crate::agy_guard::Guard>,
+    /// The private view of a chat's project.
+    view: Option<crate::view_server::ViewServer>,
     /// [`SessionNet::end`] ran.
     ended: bool,
 }
@@ -378,6 +383,8 @@ impl SessionNet {
             web: None,
             broker: None,
             held: None,
+            guard: None,
+            view: None,
             ended: false,
         })
     }
@@ -385,6 +392,12 @@ impl SessionNet {
     /// The network's end: the listeners and the tasks stop, the broker closes, and the sockets that
     /// are still this one's are removed on a blocking thread (never on a runtime worker).
     pub async fn end(mut self) {
+        if let Some(guard) = self.guard.take() {
+            guard.end().await;
+        }
+        if let Some(view) = self.view.take() {
+            view.end().await;
+        }
         let files = self.close();
         annall::done(
             crate::clock::blocking(move |b| remove_ours(b, &files)).await,
@@ -411,6 +424,20 @@ impl SessionNet {
     /// The socket the session's relay reaches.
     pub fn socket(&self) -> &Path {
         &self.socket
+    }
+
+    /// The project's private view, which goes with the session from now on.
+    pub(crate) fn set_view(&mut self, view: crate::view_server::ViewServer) {
+        self.view = Some(view);
+    }
+
+    /// The session's keyring guard, which goes with the session from now on.
+    pub(crate) fn set_guard(&mut self, guard: crate::agy_guard::Guard) {
+        self.guard = Some(guard);
+    }
+
+    pub(crate) fn guard(&mut self) -> Option<&mut crate::agy_guard::Guard> {
+        self.guard.as_mut()
     }
 
     /// The session's web proxy, which goes with the session from now on.

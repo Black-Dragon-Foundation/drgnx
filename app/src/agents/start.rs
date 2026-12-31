@@ -83,8 +83,8 @@ pub(super) enum Problem {
     Reading(String),
     /// drgnx holds no key for its provider: its name and the provider's.
     NoKey(String, String),
-    /// Its sign-in is in the keyring, which no agent reaches, and its profile gives no key: its name.
-    NoSignIn(String),
+    /// It cannot sign in: its name, and the hub's sentence why.
+    NoSignIn(String, String),
     /// It did not start: its name, its own words, and whether they say that nobody is signed in.
     Failed(String, String, bool),
     /// Nobody knows whether it started.
@@ -204,8 +204,10 @@ impl Starts {
     fn lacks(&self, p: &ProfileRow) -> Option<Problem> {
         let known = self.known.as_ref().and_then(|k| k.list.as_ref().ok())?;
         let name = self.name(p);
-        if p.installed && p.no_sign_in {
-            return Some(Problem::NoSignIn(name));
+        if p.installed
+            && let Some(why) = &p.no_sign_in
+        {
+            return Some(Problem::NoSignIn(name, why.clone()));
         }
         match (&p.no_key, p.installed) {
             (_, false) if known.reading => Some(Problem::Reading(name)),
@@ -273,7 +275,7 @@ impl Starts {
         let lacks = match (p.installed, &p.no_key) {
             (false, _) if p.bridged => p.program.as_ref().map(|one| format!("needs {one}")),
             (false, _) => Some("not installed".to_owned()),
-            (true, _) if p.no_sign_in => Some("cannot sign in".to_owned()),
+            (true, _) if p.no_sign_in.is_some() => Some("cannot sign in".to_owned()),
             (true, Some(_)) => Some("no key".to_owned()),
             (true, None) => None,
         };
@@ -520,11 +522,11 @@ fn says(ui: &mut Ui, problem: &Problem) {
             Tone::Warn,
             format!("{name} cannot start: drgnx has no key for {provider}."),
         ),
-        Problem::NoSignIn(name) => (
+        Problem::NoSignIn(name, why) => (
             "triangle-alert",
             Tone::Warn,
             format!(
-                "{name} cannot sign in: drgnx does not open your keyring to agents, so your Google sign-in does not work here for now. Choose another agent, or read what {name} needs."
+                "{name} cannot sign in: {why} Choose another agent, or read what {name} needs."
             ),
         ),
         Problem::Failed(name, words, _) => (
@@ -552,7 +554,7 @@ fn says(ui: &mut Ui, problem: &Problem) {
         Problem::Reading(_) => Some(("Try again", "agent.read-agents")),
         Problem::NoKey(..) => None,
         Problem::Failed(_, _, true) => Some(("How to sign in", "agent.how-to-sign-in")),
-        Problem::NoSignIn(_) => Some(("What you can do", "agent.how-to-sign-in")),
+        Problem::NoSignIn(..) => Some(("What you can do", "agent.how-to-sign-in")),
         Problem::Unread(_) => Some(("Try again", "agent.read-agents")),
         Problem::Failed(..) | Problem::Unsure(_) => None,
     };
@@ -921,7 +923,7 @@ impl App {
             let name = starts.name(p);
             return Err(villa::Error::invalid(match problem {
                 Problem::NoKey(_, provider) => format!("drgnx has no key for {provider}."),
-                Problem::NoSignIn(_) => format!("{name} cannot sign in."),
+                Problem::NoSignIn(..) => format!("{name} cannot sign in."),
                 _ => format!("{name} is not on this machine."),
             }));
         }

@@ -133,6 +133,8 @@ fn language(ui: &mut Ui, row: Obj<Row>, picked: bool) {
                     "" => return,
                     "Install" => "extensions.install",
                     "Update" => "extensions.update",
+                    "Stop" => "extensions.stop",
+                    "Try again" => "extensions.install",
                     _ => "extensions.pick",
                 };
                 ui.button(cmd, row).words(words).small();
@@ -292,6 +294,22 @@ fn buttons(ui: &mut Ui, h: Obj<Head>) {
                         ui.command_button("extensions.update")
                             .words("Allow and update")
                             .primary();
+                    }
+                    "working" => {
+                        ui.command_button("extensions.stop").words("Stop");
+                        return;
+                    }
+                    "failed" | "failed-new" => {
+                        ui.command_button("extensions.install")
+                            .words("Try again")
+                            .primary();
+                        if stands == "failed-new" {
+                            return;
+                        }
+                    }
+                    "withdrawn" => {
+                        ui.command_button("extensions.remove");
+                        return;
                     }
                     _ => {}
                 }

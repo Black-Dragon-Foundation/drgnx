@@ -2626,7 +2626,7 @@ too, and `drgnx methods --markdown` prints it. A row with no word is read as `ne
 is decoded or forwarded to a service (`dispatch::prelude_judged`). The answers are `cards/settle`, `agents/permission`, `pair/answer`, the two answers about a setting
 (`settings/confirm`, `config/settings-confirm`), and those of a job that settle one of its cards (`job/approve`,
 `job/card`, `job/reply`, `job/resume`). A `never` method is refused to a program of an
-agent when it is `tasks/approve` or `agents/rules/add`, `list`, `remove` or `restore`, or when the setting
+agent when it is `tasks/approve` or `agents/rules/add`, `list`, `remove`, `restore` or `forget`, or when the setting
 `agents.programs` is `refuse` and the row names its place in the editor. A row with no place is only counted, and
 `test/conformance/no-place.txt` lists these rows: the list only gets shorter. A count is one line of the agent hook's
 count file, with the method and no argument; `drgnx agents hook stats` shows the sums. The refusal names the act, the
@@ -4181,6 +4181,9 @@ again only for a folder that an Explorer watches. The intake of the editors' jou
 keeps any text ([the streams](streams.md), "Files that the hub keeps no text of"). Equal questions to git that run at the
 same moment (one repository, the same names) are one question (`holl::private::Questions`).
 
+A chat in a project is held to the same words by its sandbox: on Linux it reads the project through a view that refuses
+what is `denied` here ([gleipnir](gleipnir.md), "The private view"). It does not refuse what is only `ignored`.
+
 #### Saved conversations of agents
 
 The transcript of a session (`<state>/hub/transcripts/<id>.jsonl`, mode 0600) holds no text of a private file. The
@@ -4686,17 +4689,29 @@ Rows: `test/conformance/mcp/`.
 
 ### No session reaches the user's keyring
 
-A session gets no session bus and no way to the Secret Service, and on macOS no Keychain service. The service gives a
-caller each item of an unlocked collection, and a proxy cannot bind a caller to one item: it reads a message's header,
-not its body, where the item paths are.
+A session never gets the user's session bus, and on macOS no Keychain service. The Secret Service gives a caller each
+item of an unlocked collection, and a proxy cannot bind a caller to one item: it reads a message's header, not its
+body, where the item paths are.
 
-Antigravity CLI keeps its Google sign-in there, so that sign-in does not work in a session. A profile of it starts only
-when its `env` gives a key (`las::no_sign_in`: `GEMINI_API_KEY`, `GOOGLE_API_KEY` or
-`GOOGLE_APPLICATION_CREDENTIALS`). Else `launch()` refuses the session with the reason, and `agents/profiles` says
-`no_sign_in` for the profile. Not tried with the real `agy`: that it works with the key alone.
+Antigravity CLI keeps its Google sign-in there, under one entry (service `gemini`, user name `antigravity`). A profile
+with no `GEMINI_API_KEY` in its `env` (`las::keyring_sign_in`, Linux only) gets a guard of that one entry, a process of
+its own (`drgnx agy-guard serve`, `skyggna::agyguard`): it answers the calls that `agy`'s keyring library makes, gives
+that entry and nothing else, and takes only a new secret for it (the renewal of the sign-in). The session's
+`DBUS_SESSION_BUS_ADDRESS` is its socket, `secrets.sock` in the session's folder. Only the `agy` that the hub started
+comes in, and nobody after the session's `session/new`, `resume`, `load` or `fork` is answered: the hub tells it
+`close` before the first prompt. It ends with the session's network, and when its input closes (a hub that dies).
 
-Rows: `dromi` `tests::an_antigravity_session_gets_no_session_bus`, `las` `tests::antigravity_needs_a_key_in_its_profile`,
-conformance `agents/agy-with-no-key-says-why`.
+Before a start the hub asks `drgnx agy-guard check`, which reads no secret; `launch()` refuses with the sentence of
+what it found (locked, no entry, no keyring), and `agents/profiles` says the same as `no_sign_in`. A profile with a key
+of another name, and on macOS a profile with no key, is refused (`las::no_sign_in`). The hub has no code that reads the
+sign-in. Not tried with the real `agy`.
+
+Limits: a command that Antigravity runs is in the same sandbox as `agy`. It can read the memory of `agy` there, and
+so reach the sign-in. A wall between them is not in v1.
+
+Rows: `dromi` `tests::an_antigravity_session_never_gets_the_users_session_bus`, `las`
+`tests::antigravity_signs_in_with_its_key_or_the_keyrings_entry`, `skyggna` `tests_agyguard`, conformance
+`agents/agy-signs-in-through-its-guard` and `agents/agy-with-no-key-says-why`.
 
 ### The session's provider proxy (`proxy.sock`)
 

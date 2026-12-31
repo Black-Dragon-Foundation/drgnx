@@ -242,6 +242,8 @@ async fn session(
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
+        starts_apart: false,
     };
     let pinned = pins(&front.settings.current().loaded.values);
     let mut net = SessionNet::start(dir, sid, Vec::new(), pinned, None)

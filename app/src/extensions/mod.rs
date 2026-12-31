@@ -2,6 +2,7 @@
 //! one has and can reach (docs/guide/extensions.md). This module holds what the hub said, one writer, and makes the
 //! rows of it.
 
+mod live;
 mod made;
 mod page;
 mod rows;
@@ -15,6 +16,7 @@ use tafl::{List, Obj, Origin};
 
 use crate::frame::{App, Changed};
 
+pub use live::ExtMsg;
 pub(crate) use rows::Language;
 use rows::{Line, Row, Stands, Tab};
 
@@ -45,6 +47,16 @@ pub(crate) struct Extensions {
     lines: Vec<(u64, Obj<Line>)>,
     /// The tabs that have the page, each with its window.
     open: BTreeMap<u64, u64>,
+    /// For each line of the question: the language and its servers.
+    offered: Vec<(String, Vec<String>)>,
+    /// The languages that a question installs.
+    installing: Vec<String>,
+    /// The project that was asked about.
+    asked_of: Option<std::path::PathBuf>,
+    /// What the open project lacks, as the hub said.
+    lacking: Option<runstav::methods::shelf::Missing>,
+    /// The user said "Not now" over a file: no strip until the next start.
+    later: bool,
 }
 
 fn head_of(x: &Extensions) -> page::Head {
@@ -84,6 +96,9 @@ fn head_of(x: &Extensions) -> page::Head {
         .collect::<Vec<_>>()
         .join("   ");
     head.address = l.address.clone();
+    if head.error.is_empty() {
+        head.error.clone_from(&l.reason);
+    }
     head.signed = l.signed;
     head.trust = if l.signed {
         "Signed by drgnx. It is exactly the file that drgnx checked and signed.".to_owned()
@@ -96,6 +111,10 @@ fn head_of(x: &Extensions) -> page::Head {
         Stands::Installed => "installed",
         Stands::Update => "update",
         Stands::AsksMore => "asks-more",
+        Stands::Working => "working",
+        Stands::Failed if l.version.is_empty() => "failed-new",
+        Stands::Failed => "failed",
+        Stands::Withdrawn => "withdrawn",
     }
     .to_owned();
     head.on_here = l.on_here;
@@ -170,6 +189,119 @@ impl App {
         };
         page::install(self.docs.documents(), name, core);
         self.draw_extensions();
+        self.read_shelf();
+        self.ask_missing();
+    }
+
+    /// What the hub told of the extensions. True when the view changed.
+    pub(crate) fn extensions_told(&mut self, told: &ExtMsg) -> bool {
+        let x = &mut self.extensions;
+        match told {
+            ExtMsg::Shelf(Ok(shelf)) => {
+                x.all = shelf.rows.iter().map(live::language).collect();
+                x.source = match &shelf.list {
+                    Some(l) if l.from_release => {
+                        format!("List of {}, came with drgnx", l.date)
+                    }
+                    Some(l) => format!("List of {}, signed by drgnx", l.date),
+                    None => "This drgnx has no list of extensions.".to_owned(),
+                };
+                // the question of an installation follows the states
+                let asks = x
+                    .offer
+                    .as_ref()
+                    .is_some_and(|o| ["progress", "offline"].contains(&o.kind));
+                if asks {
+                    x.offer = live::progress(&x.all, &x.installing);
+                }
+            }
+            ExtMsg::Missing(Ok(missing)) => {
+                if let Some((offer, ids)) = live::first_question(missing, &self.offers.refused) {
+                    x.offer = Some(offer);
+                    x.offered = ids;
+                }
+                x.lacking = Some(missing.clone());
+            }
+            ExtMsg::Shelf(Err(e)) | ExtMsg::Missing(Err(e)) => x.error.clone_from(&e.1),
+        }
+        // only the project's question knows how many files each language has
+        if let Some(missing) = &x.lacking {
+            for l in &mut x.all {
+                let of = missing.languages.iter().find(|m| m.id == l.id);
+                l.files = of.map_or(0, |m| u32::try_from(m.files).unwrap_or(u32::MAX));
+            }
+        }
+        self.draw_extensions();
+        self.sync_chrome();
+        true
+    }
+
+    /// The button of the question that goes on.
+    fn extensions_go(&mut self) -> villa::Result<()> {
+        let x = &mut self.extensions;
+        let Some(offer) = x.offer.as_ref() else {
+            return Ok(());
+        };
+        let (mut ids, mut servers) = (Vec::new(), Vec::new());
+        if offer.kind == "first" {
+            for (line, (id, of)) in offer.lines.iter().zip(&x.offered) {
+                if line.on == Some(true) {
+                    ids.push(id.clone());
+                    if line.server_on == Some(true) {
+                        servers.extend(of.iter().cloned());
+                    }
+                }
+            }
+        } else {
+            let failed = |id: &&String| {
+                x.all
+                    .iter()
+                    .any(|l| l.id == **id && l.stands == Stands::Failed)
+            };
+            ids = x.installing.iter().filter(failed).cloned().collect();
+        }
+        if ids.is_empty() {
+            x.offer = None;
+            return Ok(());
+        }
+        x.installing.clone_from(&ids);
+        // the answer makes the question of the progress from this one
+        if let Some(o) = x.offer.as_mut() {
+            o.kind = "progress";
+            o.primary = String::new();
+            o.close = "Stop".to_owned();
+        }
+        self.shelf_call(
+            "extensions/install",
+            json!({ "ids": ids, "servers": servers }),
+        )
+    }
+
+    /// The strip over the text of the file PATH while its project lacks languages.
+    pub(crate) fn languages_strip(&self, path: &std::path::Path) -> Option<crate::models::Strip> {
+        let x = &self.extensions;
+        let missing = x.lacking.as_ref().filter(|_| !x.later)?;
+        let root = self.project.as_ref()?.root();
+        let n = missing
+            .languages
+            .iter()
+            .filter(|l| !self.offers.refused.contains(&l.id))
+            .count();
+        (n > 0 && path.starts_with(root)).then(|| crate::models::Strip {
+            ask: "languages".to_owned(),
+            name: n.to_string(),
+            ..crate::models::Strip::default()
+        })
+    }
+
+    /// The status bar's words of an installation; empty: none goes on.
+    pub(crate) fn languages_words(&self) -> String {
+        live::status_words(&self.extensions.all, &self.extensions.installing)
+    }
+
+    /// An installation of this editor's question is not at its end.
+    pub(crate) fn languages_coming(&self) -> bool {
+        !self.languages_words().is_empty()
     }
 
     pub(crate) fn unbind_extensions(&mut self, tab: u64) {
@@ -248,6 +380,28 @@ impl App {
             self.open_extensions(os)?;
             return Ok(self.all_dirty());
         }
+        if id == "extensions.choose" {
+            let x = &mut self.extensions;
+            if x.offer.is_none()
+                && let Some(missing) = &x.lacking
+                && let Some((offer, ids)) = live::first_question(missing, &self.offers.refused)
+            {
+                x.offer = Some(offer);
+                x.offered = ids;
+            }
+            self.open_extensions(os)?;
+            self.draw_extensions();
+            return Ok(self.all_dirty());
+        }
+        if id == "extensions.sheet-never" {
+            let x = &mut self.extensions;
+            x.offer = None;
+            let names = x.offered.iter().map(|(id, _)| id.clone()).collect();
+            self.refuse_languages(names)?;
+            self.draw_extensions();
+            self.sync_chrome();
+            return Ok(self.all_dirty());
+        }
         let x = &mut self.extensions;
         // the line of the question under the press
         let item = arg.and_then(|a| x.items.iter().find(|(_, o)| o.erase() == a));
@@ -275,15 +429,36 @@ impl App {
                     offer.tick(line, id == "extensions.tick-server");
                 }
             }
-            "extensions.sheet-close" => x.offer = None,
-            // the hub does each of these; its methods are not there yet
-            "extensions.add-go"
-            | "extensions.sheet-go"
-            | "extensions.install"
-            | "extensions.update"
-            | "extensions.remove"
-            | "extensions.turn-off-here"
-            | "extensions.refresh" => {
+            "extensions.sheet-close" => {
+                if x.offer.take().is_some_and(|o| o.kind == "progress") {
+                    self.shelf_call("extensions/stop", json!({}))?;
+                }
+            }
+            "extensions.sheet-go" => self.extensions_go()?,
+            "extensions.not-now" => {
+                x.later = true;
+                x.offer = None;
+                self.sync_chrome();
+            }
+            "extensions.install" | "extensions.update" | "extensions.remove" => {
+                let id_of = key.unwrap_or_else(|| x.picked.clone());
+                if id_of.is_empty() {
+                    return Err(villa::Error::invalid("Pick an extension first."));
+                }
+                match id {
+                    "extensions.install" => {
+                        self.shelf_call("extensions/install", json!({ "ids": [id_of] }))?;
+                    }
+                    "extensions.update" => {
+                        self.shelf_call("extensions/update", json!({ "id": id_of }))?;
+                    }
+                    _ => self.shelf_call("extensions/remove", json!({ "id": id_of }))?,
+                }
+            }
+            "extensions.stop" => self.shelf_call("extensions/stop", json!({}))?,
+            "extensions.refresh" => self.shelf_call("extensions/refresh", json!({}))?,
+            // the hub has no method for these two
+            "extensions.add-go" | "extensions.turn-off-here" => {
                 x.error = "The hub cannot do this yet.".to_owned();
             }
             _ => return Ok(Changed::Nothing),
@@ -334,6 +509,24 @@ extensions_command!(
     "extensions.sheet-go",
     "Go on",
     "Install what is chosen, or try again.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.choose",
+    "Choose the languages…",
+    "Show what the project lacks and choose what to install.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.not-now",
+    "Not now",
+    "Ask about the languages of the project again at the next start.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.sheet-never",
+    "Do not ask for these again",
+    "Do not ask about these languages in this project.",
     KeyOnly
 );
 extensions_command!(
@@ -406,6 +599,12 @@ extensions_command!(
     "extensions.turn-off-here",
     "Turn off in this project",
     "Turn the extension off or on for this project.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.stop",
+    "Stop the downloads",
+    "Stop the downloads under way; what is ready stays.",
     KeyOnly
 );
 extensions_command!(

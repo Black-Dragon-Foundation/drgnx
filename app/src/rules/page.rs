@@ -40,6 +40,8 @@ tafl::model! {
         pub chosen: u32,
         pub covers: String,
         pub says: String,
+        /// The counts of a command that the user says yes to again and again (empty: a rule's row).
+        pub again: String,
     }
 }
 
@@ -50,6 +52,9 @@ tafl::model! {
         /// Why there is no row (empty: there are rows).
         pub none: String,
         pub foot: String,
+        /// The words about the kept answers, or the question before they go (empty: none are kept).
+        pub forget: String,
+        pub asks: bool,
         /// The box under the field stands in place of the list.
         pub answers: bool,
         pub icon: &'static str,
@@ -103,6 +108,7 @@ pub(super) fn blank_row() -> RuleRow {
         chosen: 0,
         covers: String::new(),
         says: String::new(),
+        again: String::new(),
     }
 }
 
@@ -111,6 +117,8 @@ pub(super) fn blank_page() -> RulesPage {
         sub: String::new(),
         none: String::new(),
         foot: String::new(),
+        forget: String::new(),
+        asks: false,
         answers: false,
         icon: "circle-check",
         head: String::new(),
@@ -193,6 +201,38 @@ fn body(ui: &mut Ui, core: Core, tab: u64, width: Size) {
                 }
             },
         );
+        ui.switch(move |r| (p.forget(r), p.asks(r), p.answers(r)), {
+            let tag = button(tab);
+            move |ui, (words, asks, answers): &(String, bool, bool)| {
+                if words.is_empty() || *answers {
+                    return;
+                }
+                let (words, asks, tag) = (words.clone(), *asks, tag.clone());
+                ui.row(move |ui| {
+                    ui.label(&words)
+                        .style(Style::Small)
+                        .colour(T::Muted)
+                        .width(Size::Fill(1.0))
+                        .wrap();
+                    if asks {
+                        ui.command_button("rules.forget-yes")
+                            .words("Forget")
+                            .tag(&tag);
+                        ui.command_button("rules.forget-no")
+                            .words("Keep them")
+                            .tag(&tag);
+                    } else {
+                        ui.command_button("rules.forget")
+                            .words("Forget them\u{2026}")
+                            .tag(&tag);
+                    }
+                })
+                .gap(Lp(size::S2))
+                .centre()
+                .pad(Pad::xy(EDGE, size::S2))
+                .width(Size::Fill(1.0));
+            }
+        });
         // the line is over the column, as the words under it are
         ui.row(rule).pad(Pad::xy(EDGE, 0.0)).width(Size::Fill(1.0));
         ui.row(move |ui| {
@@ -293,10 +333,14 @@ fn rule_row(ui: &mut Ui, it: Obj<RuleRow>, tag: &str) {
             move |r| {
                 (
                     (it.chips(r), it.holes(r), it.warn(r), it.when(r)),
-                    (it.open(r), it.says(r)),
+                    (it.open(r), it.says(r), it.again(r)),
                 )
             },
-            move |ui, ((fixed, holes, warn, when), (open, says))| {
+            move |ui, ((fixed, holes, warn, when), (open, says, again))| {
+                if !again.is_empty() {
+                    again_row(ui, it, (fixed, holes), (again, says), *open, &tag);
+                    return;
+                }
                 let (fixed, holes, warn, when) =
                     (fixed.clone(), holes.clone(), warn.clone(), when.clone());
                 let (open, says, tag) = (*open, says.clone(), tag.clone());
@@ -336,6 +380,74 @@ fn rule_row(ui: &mut Ui, it: Obj<RuleRow>, tag: &str) {
             },
         );
     })
+    .width(Size::Fill(1.0));
+}
+
+/// A command that the user says yes to again and again: its words, the counts and the button that opens what a rule
+/// would give.
+fn again_row(
+    ui: &mut Ui,
+    it: Obj<RuleRow>,
+    (fixed, holes): (&str, &str),
+    (counts, says): (&str, &str),
+    open: bool,
+    tag: &str,
+) {
+    let (fixed, holes, counts, says, tag) = (
+        fixed.to_owned(),
+        holes.to_owned(),
+        counts.to_owned(),
+        says.to_owned(),
+        tag.to_owned(),
+    );
+    ui.row(move |ui| {
+        let mut b = ui.item_row(
+            move |_| says.clone(),
+            move |ui| {
+                ui.column(move |ui| {
+                    ui.row(|ui| {
+                        chip_row(ui, &fixed, &holes);
+                        ui.label(&counts).style(Style::Label).colour(T::Muted);
+                        if !open {
+                            ui.button_any("rules.again", Some(it.erase()))
+                                .words("Allow in this project\u{2026}")
+                                .tag(&tag);
+                        }
+                    })
+                    .gap(Lp(size::S2))
+                    .centre()
+                    .width(Size::Fill(1.0));
+                    if open {
+                        ui.label("An agent with its own copy of the project can also change files there.")
+                            .style(Style::Label)
+                            .colour(T::Muted)
+                            .width(Size::Fill(1.0))
+                            .wrap();
+                        ui.row(|ui| {
+                            ui.command_button("rules.again-allow")
+                                .words("Allow in this project")
+                                .primary()
+                                .tag(&tag);
+                            ui.command_button("rules.again-close")
+                                .words("Not now")
+                                .tag(&tag);
+                        })
+                        .gap(Lp(size::S2));
+                    }
+                })
+                .gap(Lp(size::S2))
+                .width(Size::Fill(1.0));
+            },
+        );
+        b.pad(Pad::all(size::S2))
+            .width(Size::Fill(1.0))
+            .height(Size::Fit)
+            .press("rules.again", Some(it.erase()));
+        if open {
+            b.fill(T::Panel).ring(T::Accent);
+        }
+    })
+    .pad(Pad::xy(EDGE - size::S2, 0.0))
     .width(Size::Fill(1.0));
 }
 

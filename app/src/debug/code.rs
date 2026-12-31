@@ -1,5 +1,5 @@
-//! The memory page and the disassembly page (docs/guide/debugging.md): one tab of lines that a session's adapter
-//! reads, a screen at a time. One page holds what was asked last; an answer for another place is dropped.
+//! The page of a debug session's memory, machine code, object graph or past stop (docs/guide/debugging.md): one tab
+//! of lines, read from the hub. One page holds what was asked last; an answer for another place is dropped.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -8,6 +8,8 @@ use mot::Token as T;
 use mynd::Pad;
 use mynd::kit::{Tone, size};
 use runstav::methods::debug::{DebugDisassembly, DebugMemory};
+use runstav::methods::debug_heap::DebugHeapGraph;
+use runstav::methods::debug_runs::DebugPastStop;
 use serde_json::{Value, json};
 use smidja::{How, OpenOpts, Ref};
 use tafl::{List, Obj, Origin};
@@ -38,10 +40,21 @@ tafl::model! {
     }
 }
 
+/// What a page shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Memory,
+    Instructions,
+    /// The objects that the expression REFERENCE reaches; empty: that the frame's locals reach.
+    Graph,
+    /// Stop OFFSET of the recorded run SESSION.
+    Past,
+}
+
 /// What the page reads: SESSION's REFERENCE from OFFSET (bytes of memory, else instructions).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
-    pub memory: bool,
+    pub what: What,
     pub session: String,
     pub reference: String,
     /// The variable's or the frame's name.
@@ -135,6 +148,58 @@ fn instruction_lines(got: &DebugDisassembly) -> Vec<String> {
     }
     if out.is_empty() {
         out.push("The adapter gave no instructions here.".to_owned());
+    }
+    out
+}
+
+/// The object graph: each object with its path and type, then its fields; a mark stands at a new or changed one.
+fn graph_lines(got: &DebugHeapGraph) -> Vec<String> {
+    let mut out = Vec::new();
+    for n in &got.nodes {
+        let mark = if got.added.contains(&n.id) {
+            "+ "
+        } else if got.changed.contains(&n.id) {
+            "* "
+        } else {
+            ""
+        };
+        out.push(format!("{mark}{} : {}", n.path, n.ty));
+        for f in &n.fields {
+            let to =
+                f.to.as_ref()
+                    .and_then(|to| got.nodes.iter().find(|x| x.id == *to));
+            let mut line = format!("    {} = {}", f.name, f.value);
+            if let Some(to) = to {
+                line.push_str(&format!("  \u{2192} {}", to.path));
+            }
+            if let Some(cut) = f.cut {
+                line.push_str(&format!("  (+{cut} not shown)"));
+            }
+            out.push(line);
+        }
+    }
+    if out.is_empty() {
+        out.push("It holds no object.".to_owned());
+    }
+    out
+}
+
+/// A recorded stop: its frames, then each scope with its variables, as they were fetched then.
+fn past_lines(got: &DebugPastStop) -> Vec<String> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut out = vec!["Call stack".to_owned()];
+    for f in list(&got.capture["frames"]) {
+        out.push(format!("    {}  :{}", text(&f["name"]), f["line"]));
+    }
+    for scope in list(&got.capture["scopes"]) {
+        out.push(text(&scope["scope"]["name"]));
+        for v in list(&scope["variables"]) {
+            out.push(format!("    {} = {}", text(&v["name"]), text(&v["value"])));
+        }
+    }
+    if got.capture["cut"].as_u64().is_some_and(|n| n > 0) {
+        out.push(format!("{} values were not kept.", got.capture["cut"]));
     }
     out
 }
@@ -257,7 +322,12 @@ impl App {
         let Some(place) = self.debug_code.place.as_mut() else {
             return;
         };
-        let step = if place.memory { BYTES } else { INSTRUCTIONS };
+        let step = match place.what {
+            What::Memory => BYTES,
+            What::Instructions => INSTRUCTIONS,
+            // a graph and a past stop have one screen
+            What::Graph | What::Past => 0,
+        };
         place.offset = place.offset.saturating_add(by.saturating_mul(step));
         self.debug_code.error.clear();
         self.read_code();
@@ -272,34 +342,69 @@ impl App {
             "session": place.session,
             "reference": place.reference,
         });
-        if place.memory {
-            params["offset"] = json!(place.offset);
-            params["count"] = json!(BYTES);
-            ask!(
-                self,
-                DebugMemory,
-                "debug/read-memory",
-                params,
-                DEADLINE,
-                move |got: Result<DebugMemory, _>| DebugMsg::Code {
-                    place,
-                    got: got.map(|m| memory_lines(&m)),
-                }
-            );
-        } else {
-            params["instruction_offset"] = json!(place.offset);
-            params["count"] = json!(INSTRUCTIONS);
-            ask!(
-                self,
-                DebugDisassembly,
-                "debug/disassemble",
-                params,
-                DEADLINE,
-                move |got: Result<DebugDisassembly, _>| DebugMsg::Code {
-                    place,
-                    got: got.map(|d| instruction_lines(&d)),
-                }
-            );
+        match place.what {
+            What::Memory => {
+                params["offset"] = json!(place.offset);
+                params["count"] = json!(BYTES);
+                ask!(
+                    self,
+                    DebugMemory,
+                    "debug/read-memory",
+                    params,
+                    DEADLINE,
+                    move |got: Result<DebugMemory, _>| DebugMsg::Code {
+                        place,
+                        got: got.map(|m| memory_lines(&m)),
+                    }
+                );
+            }
+            What::Instructions => {
+                params["instruction_offset"] = json!(place.offset);
+                params["count"] = json!(INSTRUCTIONS);
+                ask!(
+                    self,
+                    DebugDisassembly,
+                    "debug/disassemble",
+                    params,
+                    DEADLINE,
+                    move |got: Result<DebugDisassembly, _>| DebugMsg::Code {
+                        place,
+                        got: got.map(|d| instruction_lines(&d)),
+                    }
+                );
+            }
+            What::Graph => {
+                let params = if place.reference.is_empty() {
+                    json!({ "session": place.session, "locals": true })
+                } else {
+                    json!({ "session": place.session, "expr": place.reference })
+                };
+                ask!(
+                    self,
+                    DebugHeapGraph,
+                    "debug/heap",
+                    params,
+                    DEADLINE,
+                    move |got: Result<DebugHeapGraph, _>| DebugMsg::Code {
+                        place,
+                        got: got.map(|g| graph_lines(&g)),
+                    }
+                );
+            }
+            What::Past => {
+                let params = json!({ "run": place.session, "stop": place.offset });
+                ask!(
+                    self,
+                    DebugPastStop,
+                    "debug/run/stop",
+                    params,
+                    DEADLINE,
+                    move |got: Result<DebugPastStop, _>| DebugMsg::Code {
+                        place,
+                        got: got.map(|s| past_lines(&s)),
+                    }
+                );
+            }
         }
     }
 
@@ -329,7 +434,12 @@ impl App {
             title: pages.place.as_ref().map_or_else(
                 || "Open it again from Run and Debug.".to_owned(),
                 |p| {
-                    let what = if p.memory { "Memory" } else { "Machine code" };
+                    let what = match p.what {
+                        What::Memory => "Memory",
+                        What::Instructions => "Machine code",
+                        What::Graph => "Objects",
+                        What::Past => "Recorded stop",
+                    };
                     format!("{what} of {}", p.of)
                 },
             ),

@@ -408,7 +408,13 @@ fn event_row(
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
     let nil = |s: &Option<String>| s.clone().unwrap_or_else(|| "nil".into());
-    let (kind_s, title_s) = (nil(&kind), nil(&title));
+    // the title of a matrix card holds the command: the line of the work log names the card only
+    let title_s = if kind.as_deref() == Some("matrix") {
+        format!("card {id}")
+    } else {
+        nil(&title)
+    };
+    let kind_s = nil(&kind);
     let (agent, ek, summary, data) = match to {
         State::Settled { choice, .. } if settled_now => {
             let summary = format!("{kind_s}: {title_s} -> {choice}");
@@ -514,6 +520,59 @@ pub(crate) fn set_data_keeping_state(
         (data, id, tx.id()),
     )?;
     Ok(())
+}
+
+/// Card ID's answer marked as one that a rule of the project gave, not the user.
+pub(crate) fn mark_by_rule(tx: &Tx<'_>, id: i64) -> Result<(), urdr::SqliteError> {
+    tx.sql().execute(
+        "update card set data = json_set(data, '$.by_rule', json('true')), tx = ?2 \
+         where id = ?1 and json_valid(data)",
+        (id, tx.id()),
+    )?;
+    Ok(())
+}
+
+/// The matrix cards that are no longer open and that WHICH picks (with its value ARG as `?3`) lose their command, their
+/// paths, their folder and their title; the answer and its time stay. How many rows changed.
+fn empty_matrix(tx: &Tx<'_>, which: &str, arg: urdr::Value) -> Result<usize, urdr::SqliteError> {
+    tx.sql().execute(
+        &format!(
+            "update card set title = null, tx = ?1, data = case when json_valid(data) then \
+             json_remove(data, '$.facts.command', '$.facts.paths', '$.place.folder') else data end \
+             where kind = 'matrix' and state <> ?2 and title is not null and {which}"
+        ),
+        (tx.id(), "open", arg),
+    )
+}
+
+/// The answers older than BEFORE (seconds) keep no command ([`empty_matrix`]).
+pub(crate) fn empty_answers_before(tx: &Tx<'_>, before: f64) -> Result<usize, urdr::SqliteError> {
+    empty_matrix(
+        tx,
+        "coalesce(settled_at, at, 0) < ?3",
+        urdr::Value::Real(before),
+    )
+}
+
+/// The answers of SESSION, a conversation that is deleted, keep no command ([`empty_matrix`]).
+pub(crate) fn empty_answers_of(tx: &Tx<'_>, session: &str) -> Result<usize, urdr::SqliteError> {
+    empty_matrix(
+        tx,
+        "json_valid(data) and json_extract(data, '$.session') = ?3",
+        urdr::Value::Text(session.to_owned()),
+    )
+}
+
+/// The answers of PROJECT (its `n`) keep no command ([`empty_matrix`]).
+pub(crate) fn empty_answers_of_project(
+    tx: &Tx<'_>,
+    project: i64,
+) -> Result<usize, urdr::SqliteError> {
+    empty_matrix(
+        tx,
+        "json_valid(data) and json_extract(data, '$.place.project') = ?3",
+        urdr::Value::Integer(project),
+    )
 }
 
 /// Card ID's stored data marked `refused` (after its settle, so the data's `state` gets the mark too).

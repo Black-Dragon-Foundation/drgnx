@@ -37,6 +37,8 @@ pub struct Retention {
     pub spend_days: u64,
     /// `retention.message-days`
     pub message_days: u64,
+    /// `retention.answer-days`
+    pub answer_days: u64,
 }
 
 impl Default for Retention {
@@ -55,6 +57,7 @@ impl Default for Retention {
             step_days: 180,
             spend_days: 90,
             message_days: 180,
+            answer_days: 30,
         }
     }
 }
@@ -113,6 +116,10 @@ pub const KEYS: &[(&str, &str)] = &[
         "retention.message-days",
         "Days a sent message stays in the store; older ones are appended to a monthly archive file first.",
     ),
+    (
+        "retention.answer-days",
+        "Days an answered permission question keeps its command, for the counts of a project's rules (30 or more).",
+    ),
 ];
 
 /// Whether NAME is a retention key.
@@ -136,6 +143,7 @@ pub fn get(name: &str, r: &Retention) -> Option<u64> {
         "retention.step-days" => r.step_days,
         "retention.spend-days" => r.spend_days,
         "retention.message-days" => r.message_days,
+        "retention.answer-days" => r.answer_days,
         _ => return None,
     })
 }
@@ -156,6 +164,7 @@ pub fn set(name: &str, n: u64, r: &mut Retention) -> bool {
         "retention.step-days" => &mut r.step_days,
         "retention.spend-days" => &mut r.spend_days,
         "retention.message-days" => &mut r.message_days,
+        "retention.answer-days" => &mut r.answer_days,
         _ => return false,
     };
     *slot = n;

@@ -9,7 +9,6 @@ directly and shows everything it sends.
 [agents.profiles.antigravity]
 provider = "agy"
 command = ["agy", "acp"]
-env = ["GEMINI_API_KEY=YOUR_KEY"]
 ```
 
 - `provider = "agy"` is optional: drgnx finds the provider from a command named `agy` or `antigravity`.
@@ -19,16 +18,22 @@ env = ["GEMINI_API_KEY=YOUR_KEY"]
 
 ## Sign in
 
-**The Google sign-in does not work in drgnx for now.** `agy` keeps it in your system keychain (GNOME Keyring or
-KWallet). A program that can use the keychain can read every item in it, so drgnx gives no agent a way to it.
+On Linux, drgnx uses the Google sign-in that you already have. Run `agy` one time in a terminal and sign in. `agy` keeps
+the sign-in in your system keyring (GNOME Keyring or KWallet). drgnx gives a session no way into the keyring: it starts
+a small program of its own that gives `agy` that one entry and no other, and takes only a renewal of it. The keyring must
+be unlocked. drgnx never reads the sign-in itself, and never opens a sign-in page for you.
 
-To use `agy`, give it a Gemini API key in the `env` of its profile, as above, in your own settings file
-(`~/.config/drgnx/settings.toml`). The editor has no field for it. The key is plain text in that file, and the agent can
-read it. `GOOGLE_API_KEY` or `GOOGLE_APPLICATION_CREDENTIALS` count too. Without one of them `agy` does not start, and
-"New agent" says so. drgnx has not tried the real `agy` with a key alone.
+> **Use Antigravity only in projects that you trust.** A command that Antigravity runs is in the same sandbox as
+> Antigravity. Such a command can reach your Google sign-in, and a project's files can ask the agent to run one.
 
-The hub never calls the agent's `authenticate` method and never signs in for you. The agent's list of sign-in methods is
-in the session snapshot, field `agent.authMethods`.
+`/logout` in a drgnx session does not sign you out. Use `agy logout` in a terminal.
+
+You can use a Gemini API key instead: put `env = ["GEMINI_API_KEY=YOUR_KEY"]` in the profile, in your own settings file
+(`~/.config/drgnx/settings.toml`). drgnx gives the key to `agy` by its sign-in method `gemini-api-key` at each start. A session with a key gets no way to the keyring. The key is plain text in that file,
+and the agent can read it. A Mac needs the key: the sign-in in the macOS Keychain does not work in drgnx.
+`GOOGLE_API_KEY` and `GOOGLE_APPLICATION_CREDENTIALS` alone do not sign `agy` in, and drgnx says so.
+
+drgnx has not tried either way with the real `agy`.
 
 The session sees two entries of `~/.gemini/antigravity-cli`: `log` (it writes its logs there) and `installation_id`
 (read only).

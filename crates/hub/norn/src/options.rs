@@ -247,6 +247,7 @@ pub mod deny {
         "jobs.quiet-minutes",
         "jobs.wait-limit",
         "recordings.root",
+        "retention.answer-days",
         "retention.disk-evictions-days",
         "retention.disk-evictions-rows",
         "retention.event-days",

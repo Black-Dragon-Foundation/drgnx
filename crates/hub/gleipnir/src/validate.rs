@@ -652,6 +652,9 @@ fn malformed(spec: &Spec, target: Target) -> Result<(), Refusal> {
     if spec.net == Net::None && !spec.extra_tcp_ports.is_empty() {
         return bad("net: none with extra_tcp_ports: there is no network to reach them on".into());
     }
+    if spec.private.is_some() && target != Target::Macos {
+        return bad("private: patterns are macOS's; here a view keeps private files back".into());
+    }
     if let Some(r) = &spec.rlimits {
         if target == Target::Macos {
             return bad("rlimits: macOS has no helper to set them, and a cap that is not enforced is not offered".into());
@@ -1022,6 +1025,7 @@ mod tests {
                 layers: Layers::for_target(target),
                 extra_tcp_ports: vec![8080],
                 rlimits: None,
+                private: None,
                 trace: Default::default(),
                 browser: None,
             }
@@ -1800,6 +1804,7 @@ mod tests {
                     Spec {
                         extra_tcp_ports: vec![0],
                         rlimits: None,
+                        private: None,
                         ..fx.spec(t)
                     },
                     Rule::Malformed,
@@ -1993,6 +1998,19 @@ mod tests {
                     s.env.push((name.into(), "x".into()));
                     refused(b, &fx, name, t, s, Rule::EnvDenied);
                 }
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn patterns_are_refused_for_linux() {
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            for t in [Target::LinuxBwrap, Target::LinuxReduced] {
+                let mut s = fx.spec(t);
+                s.private = Some(crate::spec::Private::default());
+                refused(b, &fx, "patterns", t, s, Rule::Malformed);
             }
         })
         .unwrap();
@@ -2195,6 +2213,7 @@ mod tests {
                     Spec {
                         extra_tcp_ports: vec![8080, 3128],
                         rlimits: None,
+                        private: None,
                         ..change(&|b| b.local_ports.push(3128))
                     },
                     "is a relay port",

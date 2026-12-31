@@ -33,7 +33,8 @@ tafl::model! {
         pub current: bool,
         /// A variable or a scope that has children.
         pub more: bool,
-        /// A variable's place in the program's memory, a frame's place in its machine code; empty: none.
+        /// A variable's place in the program's memory, a frame's place in its machine code, a configuration's adapter
+        /// that drgnx can install; empty: none.
         pub memory: String,
     }
 }
@@ -144,6 +145,10 @@ pub struct Data {
     pub folded: BTreeSet<String>,
     pub functions: Vec<DebugFunctionPoint>,
     pub filters: Vec<DebugExceptionFilter>,
+    /// The recorded runs of the project, newest first, as `debug/runs/list` gave them.
+    pub runs: Vec<Value>,
+    /// The run whose stops show, and the stops.
+    pub run_stops: Option<(String, Vec<Value>)>,
     /// A start that waits for an answer: the rows are its choices.
     pub asking: Option<Ask>,
 }
@@ -252,6 +257,40 @@ fn choices(ask: &Ask) -> Vec<Row> {
     }
 }
 
+/// The recorded runs; the open one has its stops under it.
+fn runs(data: &Data, out: &mut Vec<Row>) {
+    if !section(data, out, "runs", "Recorded Runs") {
+        return;
+    }
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    for run in &data.runs {
+        let id = text(&run["id"]);
+        let mut r = row("run", &id, &text(&run["name"]));
+        let outcome = text(&run["outcome"]);
+        r.value = format!("{} stops", run["stops"].as_u64().unwrap_or(0));
+        if !outcome.is_empty() {
+            r.value.push_str(&format!(" \u{b7} {outcome}"));
+        }
+        r.current = run["pinned"] == true;
+        r.more = true;
+        let stops = data.run_stops.as_ref().filter(|(open, _)| *open == id);
+        r.open = stops.is_some();
+        r.path = id.clone();
+        out.push(r);
+        for stop in stops.iter().flat_map(|(_, s)| s) {
+            let index = stop["index"].as_i64().unwrap_or(0);
+            let mut r = row("stop", (&id, index), &text(&stop["reason"]));
+            let path = text(&stop["path"]);
+            r.line = u32::try_from(stop["line"].as_u64().unwrap_or(0)).unwrap_or(0);
+            r.value = format!("{}:{}", file_name(&path), r.line);
+            r.num = index;
+            r.memory = path;
+            r.path = id.clone();
+            out.push(r);
+        }
+    }
+}
+
 pub fn plan(data: &Data) -> Vec<Row> {
     if let Some(ask) = &data.asking {
         return choices(ask);
@@ -263,6 +302,15 @@ pub fn plan(data: &Data) -> Vec<Row> {
             let mut r = row("config", &c.id, &c.name);
             r.path = c.id.clone();
             r.value = c.ty.clone();
+            // an adapter that is not here: drgnx installs it, or the command says how
+            if let Some(m) = &c.missing {
+                r.value = format!("needs {}", m.name);
+                if matches!(m.install.as_str(), "download" | "pip") {
+                    r.memory = m.adapter.clone();
+                } else if let Some(command) = &m.command {
+                    r.value = format!("needs {}: {command}", m.name);
+                }
+            }
             out.push(r);
         }
         if data.configs.is_empty() {
@@ -341,6 +389,9 @@ pub fn plan(data: &Data) -> Vec<Row> {
                 out.push(r);
             }
         }
+    }
+    if session.is_none() && !data.runs.is_empty() {
+        runs(data, &mut out);
     }
     if !data.console.is_empty() && section(data, &mut out, "console", "Console") {
         for (i, line) in data.console.iter().enumerate() {

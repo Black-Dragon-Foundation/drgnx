@@ -835,6 +835,7 @@ impl App {
                 cursors: file.cursors,
                 outside: file.outside,
                 cursor: file.cursor,
+                languages: self.languages_words(),
                 errors: self.counts.0,
                 warnings: self.counts.1,
                 indent: file.indent,

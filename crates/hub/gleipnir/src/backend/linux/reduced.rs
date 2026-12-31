@@ -119,6 +119,7 @@ mod tests {
             layers: Layers::for_target(Target::LinuxReduced),
             extra_tcp_ports: vec![8080],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         }

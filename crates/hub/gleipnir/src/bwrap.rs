@@ -427,6 +427,7 @@ mod tests {
             layers: Layers::for_target(Target::LinuxBwrap),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         }

@@ -70,7 +70,12 @@ fn insert_card(tx: &mut WTx<'_>, c: NewCard, now: f64) -> Result<i64, CoordError
         c.data.as_ref().map(Value::to_string),
         now,
     )?;
-    let summary = format!("{}: {}", lisp(&c.kind), lisp(&c.title));
+    // the title of a matrix card holds the command: the line of the work log names the card only
+    let summary = if c.kind.as_deref() == Some("matrix") {
+        format!("matrix: card {id}")
+    } else {
+        format!("{}: {}", lisp(&c.kind), lisp(&c.title))
+    };
     if c.kind.as_deref() == Some("ask") {
         let q = event(
             tx,
@@ -118,6 +123,22 @@ fn moved(tx: &mut WTx<'_>, id: i64, event: card::Event, now: f64) -> Result<bool
 /// only in the user's tx (refused otherwise, whatever its state).
 pub fn card_settle(tx: &mut WTx<'_>, id: i64, choice: &str, now: f64) -> Result<bool, CoordError> {
     settle_as(tx, id, choice, false, now)
+}
+
+/// The settled card ID was answered by a rule of the project: its answer does not count as the user's.
+pub fn card_by_rule(tx: &mut WTx<'_>, id: i64) -> Result<(), CoordError> {
+    Ok(card::mark_by_rule(tx, id)?)
+}
+
+/// The conversation SESSION is deleted: its matrix cards keep no command.
+pub fn card_empty_session(tx: &mut WTx<'_>, session: &str) -> Result<(), CoordError> {
+    card::empty_answers_of(tx, session)?;
+    Ok(())
+}
+
+/// The user forgets the answers of PROJECT (its `n`): its matrix cards keep no command. How many rows lost it.
+pub fn card_forget_answers(tx: &mut WTx<'_>, project: i64) -> Result<usize, CoordError> {
+    Ok(card::empty_answers_of_project(tx, project)?)
 }
 
 /// [`card_settle`] whose follow-up runs after this tx (a settings card's allowed change): it settles `pending`, and
@@ -451,6 +472,65 @@ pub fn matrix_card_spend(tx: &mut WTx<'_>, id: i64) -> Result<bool, CoordError> 
     data["spent"] = json!(tx.id());
     card::set_data(tx, id, &data.to_string())?;
     Ok(true)
+}
+
+/// Use the user's newest live yes on the card of exactly this question: a settled card of ACTION and SESSION with the
+/// hash QUESTION, allowed by the user since SINCE and not used. It is used once, by the start START.
+pub fn matrix_yes_spend(
+    tx: &mut WTx<'_>,
+    action: &str,
+    session: Option<&str>,
+    question: &str,
+    since: f64,
+    start: &str,
+) -> Result<bool, CoordError> {
+    let found: Option<i64> = tx
+        .sql()
+        .query_row(
+            "select id from card where kind = 'matrix' and state = 'settled' and choice = 'allow' \
+             and settled_at >= ?1 and json_valid(data) and json_extract(data, '$.action') = ?2 \
+             and json_extract(data, '$.session') is ?3 and json_extract(data, '$.question') = ?4 \
+             and json_extract(data, '$.spent') is null and json_extract(data, '$.by_rule') is null \
+             order by id desc limit 1",
+            (since, action, session, question),
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(id) = found else {
+        return Ok(false);
+    };
+    let Some(c) = matrix_card_get(tx.sql(), id)? else {
+        return Ok(false);
+    };
+    let mut data = c.data;
+    data["spent"] = json!(tx.id());
+    data["spent_by"] = json!(start);
+    card::set_data(tx, id, &data.to_string())?;
+    Ok(true)
+}
+
+/// The start START is refused by another card: the yeses that it used count again.
+pub fn matrix_yes_given_back(tx: &mut WTx<'_>, start: &str) -> Result<(), CoordError> {
+    let ids: Vec<i64> = {
+        let mut st = tx.sql().prepare(
+            "select id from card where kind = 'matrix' and state = 'settled' and json_valid(data) \
+             and json_extract(data, '$.spent_by') = ?1",
+        )?;
+        let rows = st.query_map([start], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for id in ids {
+        let Some(c) = matrix_card_get(tx.sql(), id)? else {
+            continue;
+        };
+        let mut data = c.data;
+        if let Some(o) = data.as_object_mut() {
+            o.remove("spent");
+            o.remove("spent_by");
+        }
+        card::set_data(tx, id, &data.to_string())?;
+    }
+    Ok(())
 }
 
 /// A `matrix` card as stored: its state, the user's choice (`allow` or `deny`) and the hub's record.

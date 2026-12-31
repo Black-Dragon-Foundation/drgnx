@@ -14,6 +14,7 @@ use runstav::methods::debug::{
     DebugChildList, DebugConfigList, DebugConsoleLines, DebugEvaluated, DebugProcessList,
     DebugStarted, DebugStateList, DebugWatchList,
 };
+use runstav::methods::debug_runs::{DebugRunView, DebugRuns};
 use runstav::path_text;
 use serde_json::{Value, json};
 use tafl::{List, Obj, Origin, State};
@@ -79,6 +80,15 @@ pub enum DebugMsg {
     Console(Result<DebugConsoleLines, Why>),
     /// What the process picker offers.
     Processes(Result<DebugProcessList, Why>),
+    /// The recorded runs.
+    Runs(Result<DebugRuns, Why>),
+    /// The stops of the run RUN.
+    RunStops {
+        run: String,
+        got: Result<DebugRunView, Why>,
+    },
+    /// An adapter was installed.
+    Installed(Result<String, Why>),
     /// The folder is trusted now.
     Trusted(Result<Value, Why>),
     /// The lines of the memory or machine code page.
@@ -259,10 +269,21 @@ impl App {
 
     /// Read the configurations and the sessions of the project.
     fn debug_read(&mut self) {
+        // the defaults are those of the language of the file that is open
+        let file = self
+            .wins
+            .keys()
+            .next()
+            .copied()
+            .and_then(|os| self.debug_file(os));
         let Some(d) = self.debugger.as_ref() else {
             return;
         };
-        let params = d.params(json!({}));
+        let mut params = d.params(json!({}));
+        if let Some((file, language)) = file {
+            params["file"] = json!(file);
+            params["language"] = json!(language);
+        }
         ask!(
             self,
             DebugConfigList,
@@ -272,6 +293,22 @@ impl App {
             DebugMsg::Configs
         );
         self.debug_state();
+        self.debug_runs();
+    }
+
+    fn debug_runs(&mut self) {
+        let Some(d) = self.debugger.as_ref() else {
+            return;
+        };
+        let params = d.params(json!({}));
+        ask!(
+            self,
+            DebugRuns,
+            "debug/runs/list",
+            params,
+            DEADLINE,
+            DebugMsg::Runs
+        );
     }
 
     fn debug_state(&mut self) {
@@ -329,6 +366,8 @@ impl App {
         let mut again = false;
         // a start asks for something
         let mut asks = false;
+        // the configurations changed
+        let mut read_again = false;
         match told {
             DebugMsg::Configs(Ok(list)) => d.data.configs.clone_from(&list.configs),
             DebugMsg::State(Ok(state)) => {
@@ -405,6 +444,14 @@ impl App {
                 }
             }
             DebugMsg::Trusted(Ok(_)) => again = true,
+            DebugMsg::Runs(Ok(list)) => d.data.runs.clone_from(&list.runs),
+            DebugMsg::RunStops { run, got: Ok(view) } => {
+                d.data.run_stops = Some((run.clone(), view.stops.clone()));
+            }
+            DebugMsg::Installed(Ok(said)) => {
+                d.data.say(said.clone());
+                read_again = true;
+            }
             DebugMsg::Done(Ok(answer)) => {
                 // a change of a breakpoint answers the file's list
                 match answer["path"].as_str() {
@@ -424,6 +471,9 @@ impl App {
             | DebugMsg::Children { got: Err(e), .. }
             | DebugMsg::Processes(Err(e))
             | DebugMsg::Trusted(Err(e))
+            | DebugMsg::Installed(Err(e))
+            | DebugMsg::Runs(Err(e))
+            | DebugMsg::RunStops { got: Err(e), .. }
             | DebugMsg::Console(Err(e)) => d.error.clone_from(&e.1),
         }
         if asks {
@@ -435,16 +485,34 @@ impl App {
         if reread {
             self.debug_state();
         }
+        if read_again {
+            self.debug_read();
+        }
         self.sync_debugger();
         true
     }
 
     fn debug_event(&mut self, event: &str, data: &Value) -> bool {
+        // a program or a task of a session runs in a terminal of the hub: it shows in a tab
+        if event == "debug-terminal" {
+            let (Some(term), Some(os)) = (data["term"].as_str(), self.wins.keys().next().copied())
+            else {
+                return false;
+            };
+            return self.term_told(&crate::terminal::TermMsg::Opened {
+                os,
+                got: Arc::new(Ok(json!({ "id": term }))),
+            });
+        }
         let Some(d) = self.debugger.as_mut() else {
             return false;
         };
         match event {
-            "debug-state" | "debug-ended" => self.debug_state(),
+            "debug-state" => self.debug_state(),
+            "debug-ended" => {
+                self.debug_state();
+                self.debug_runs();
+            }
             "debug-frame" => {
                 let path = data["path"].as_str().filter(|_| data["open"] == true);
                 let line = data["line"].as_u64();
@@ -580,6 +648,35 @@ impl App {
             .ok_or_else(|| villa::Error::invalid("No debug session runs."))
     }
 
+    /// The file that window OS shows, and its language.
+    fn debug_file(&mut self, os: u64) -> Option<(String, String)> {
+        let (tab, _) = self.shown_view(os)?;
+        let path = self.path_of_tab(tab)?;
+        let doc = self.doc_of_tab(tab)?;
+        let language = self.docs.docs().text_doc(doc, |d| d.language.0.clone());
+        Some((path_text::encode(&path), language.ok()?))
+    }
+
+    /// The adapter of ROW's configuration is installed; the configurations are read again then.
+    fn debug_install(&mut self, row: Row) -> villa::Result<Changed> {
+        let params = json!({ "adapter": row.memory });
+        ask!(
+            self,
+            String,
+            "debug/install",
+            params,
+            START,
+            DebugMsg::Installed
+        );
+        if let Some(d) = self.debugger.as_mut() {
+            d.error = String::new();
+            d.data
+                .say(format!("Installing the adapter for {}.", row.name));
+        }
+        self.sync_debugger();
+        Ok(self.all_dirty())
+    }
+
     /// The file and the line (1-based) of the caret in window OS.
     fn debug_caret(&mut self, os: u64) -> villa::Result<(String, u32)> {
         let none = || villa::Error::invalid("No file is open.");
@@ -593,6 +690,7 @@ impl App {
     /// Start the configuration ID, else the one started last, else the first.
     fn debug_start(&mut self, os: u64, id: Option<String>) -> villa::Result<()> {
         let caret = self.debug_caret(os).ok();
+        let language = self.debug_file(os).map(|(_, l)| l);
         let Some(d) = self.debugger.as_mut() else {
             return Ok(());
         };
@@ -602,10 +700,14 @@ impl App {
         d.error = String::new();
         d.data.console.clear();
         d.data.asking = None;
-        let mut params = d.params(json!({ "config": id }));
+        // the editor has tabs: the tasks of the start run in terminals it shows
+        let mut params = d.params(json!({ "config": id, "terminal": true }));
         if let Some((file, line)) = caret {
             params["file"] = json!(file);
             params["line"] = json!(line);
+        }
+        if let Some(language) = language {
+            params["language"] = json!(language);
         }
         d.pending = Some(params);
         self.debug_send_start();
@@ -854,6 +956,9 @@ impl App {
             ("debug.open-row", Some(row)) => self.debug_open_row(os, row),
             ("debug.remove-row", Some(row)) => self.debug_remove_row(row),
             ("debug.edit-row", Some(row)) => self.debug_edit_row(row),
+            ("debug.heap-row", Some(row)) => self.debug_graph_row(os, row),
+            ("debug.pin-row", Some(row)) => self.debug_pin(row),
+            ("debug.install-row", Some(row)) => self.debug_install(row),
             ("debug.memory-row", Some(row)) => self.debug_code_row(os, row, true),
             ("debug.code-row", Some(row)) => self.debug_code_row(os, row, false),
             _ => self.debug_command(os, id),
@@ -861,11 +966,50 @@ impl App {
         done.unwrap_or_else(|e| self.command_failed_in(os, id, &e))
     }
 
+    /// The objects that ROW's local, or the locals of its scope, reach, in the page.
+    fn debug_graph_row(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+        let session = self.debug_session()?;
+        let locals = row.kind == "scope";
+        let place = code::Place {
+            what: code::What::Graph,
+            session,
+            reference: if locals {
+                String::new()
+            } else {
+                row.name.clone()
+            },
+            of: row.name,
+            offset: 0,
+        };
+        self.open_code(os, place)?;
+        Ok(self.all_dirty())
+    }
+
+    /// The run of ROW is kept past its time, or not any more.
+    fn debug_pin(&mut self, row: Row) -> villa::Result<Changed> {
+        let params = json!({ "run": row.path, "pinned": !row.current });
+        ask!(
+            self,
+            Value,
+            "debug/run/pin",
+            params,
+            DEADLINE,
+            DebugMsg::Done
+        );
+        // the hub does the calls of one connection in their order: the list has the change
+        self.debug_runs();
+        Ok(Changed::Nothing)
+    }
+
     /// The memory (MEMORY) or the machine code that ROW stands at, in the page.
     fn debug_code_row(&mut self, os: u64, row: Row, memory: bool) -> villa::Result<Changed> {
         let session = self.debug_session()?;
         let place = code::Place {
-            memory,
+            what: if memory {
+                code::What::Memory
+            } else {
+                code::What::Instructions
+            },
             session,
             reference: row.memory,
             of: row.name,
@@ -995,6 +1139,29 @@ impl App {
                 }
             }
             "choice" | "process" => self.debug_answer(row.path),
+            "run" if row.open => d.data.run_stops = None,
+            "run" => {
+                let run = row.path;
+                let params = json!({ "run": run });
+                ask!(
+                    self,
+                    DebugRunView,
+                    "debug/run/get",
+                    params,
+                    DEADLINE,
+                    move |got| DebugMsg::RunStops { run, got }
+                );
+            }
+            "stop" => {
+                let place = code::Place {
+                    what: code::What::Past,
+                    session: row.path,
+                    reference: String::new(),
+                    of: format!("{} at {}", row.name, row.value),
+                    offset: row.num,
+                };
+                self.open_code(os, place)?;
+            }
             "bp" => {
                 let file = path_text::decode(&row.path);
                 self.debug_go(os, file.as_ref(), row.line)?;
@@ -1069,6 +1236,9 @@ debug_command!(
 );
 debug_command!(key "debug.ask-ok", "Start", "Take the typed answer.");
 debug_command!(key "debug.ask-cancel", "Cancel", "Do not start.");
+debug_command!(key "debug.heap-row", "Debug: object graph", "Show what the value reaches.");
+debug_command!(key "debug.pin-row", "Debug: keep the run", "Keep the recorded run, or not.");
+debug_command!(key "debug.install-row", "Debug: install the adapter", "Install what the configuration needs.");
 debug_command!(key "debug.memory-row", "Debug: memory", "Read the memory where the variable is.");
 debug_command!(key "debug.code-row", "Debug: machine code", "Read the machine code where the frame stands.");
 debug_command!(key "debug.code-earlier", "Earlier", "Show the screen before.");

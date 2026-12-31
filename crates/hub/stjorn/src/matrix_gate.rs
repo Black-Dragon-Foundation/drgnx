@@ -26,6 +26,7 @@ use norn::matrix::{
 use norn::store::{CoordError, WTx};
 use norn::write::cards::{MatrixAsk, matrix_card, matrix_card_get};
 use runstav::events::CardChoice;
+use runstav::methods::coord::{HiddenCard, PRIVATE_COMMAND};
 use runstav::methods::matrix::{
     CellRow, CheckAnswer, CheckParams, EffectiveRow, Facts, GetParams, MatrixView, OutsideCaps,
     PresenceParams, WhoParam,
@@ -66,6 +67,48 @@ pub struct ActionCtx {
     /// asks about it, the user's yes is a grant of exactly it, used once ([`change_grant`]).  Read only for an
     /// outside agent.
     pub change: Option<grants::Change>,
+    /// The command has private text: its card keeps no command and no path ([`hide_command`]).
+    pub hidden: bool,
+    /// A job's question: the hash of the whole request and the name of the start. The user's yes on the card of this
+    /// question lets one start through.
+    pub question: Option<(String, String)>,
+    /// Where the command was asked (`{project, checkout, folder}`): kept on its card for the counts of the rules.
+    pub place: Option<Value>,
+}
+
+/// What the title of a card says of a command that its row must not hold.
+/// The command of FACTS as a card shows it: the words, and the paths that they do not name.
+fn command_of(facts: &Facts) -> Option<String> {
+    let v = serde_json::to_value(facts).ok()?;
+    v.get("command").and_then(Value::as_str).map(str::to_owned)
+}
+
+/// Whether FACTS hold a key, a password or the name of a file of secrets: what no row of the store may hold.
+fn holds_private(facts: &Facts) -> bool {
+    let v = json!(facts);
+    let command = v.get("command").and_then(Value::as_str);
+    let paths = v.get("paths").and_then(Value::as_array);
+    command
+        .into_iter()
+        .chain(paths.into_iter().flatten().filter_map(Value::as_str))
+        .any(|text| {
+            runstav::secrets::looks_like_secret(text).is_some()
+                || text
+                    .split(|c: char| c.is_whitespace() || "\"'`=;|&<>()".contains(c))
+                    .any(stig::secret::named)
+        })
+}
+
+/// DATA of a card without its command and its paths, and with a number that no other card has: two hidden questions
+/// never look the same, so one yes never answers both.
+fn hide_command(data: &mut Value, now: f64) {
+    static HIDDEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(facts) = data.get_mut("facts").and_then(Value::as_object_mut) {
+        facts.remove("command");
+        facts.remove("paths");
+    }
+    let n = HIDDEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    data["hidden"] = json!(format!("{:x}.{n}", now.to_bits()));
 }
 
 /// Whether CTX is an outside agent's: its session is `ext:…`.  Only `crate::outside::who_for` builds such a ctx, from
@@ -120,6 +163,9 @@ struct State {
 #[derive(Default, Clone)]
 pub struct MatrixGate {
     st: Arc<Mutex<State>>,
+    /// The command of each card whose row keeps none ([`hide_command`]), from the question to the answer. Memory only:
+    /// after a restart it is gone, and such a card cannot be allowed.
+    held: Arc<Mutex<BTreeMap<i64, String>>>,
     /// The away flag's store on the bus: `presence`, once the hub made the gate its owner ([`MatrixGate::publish_to`]).
     bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
 }
@@ -601,6 +647,20 @@ impl MatrixGate {
             Verdict::Never => Gate::Never(why),
             Verdict::Ask if granted(tx.sql(), a, ctx, now) => Gate::Allow,
             Verdict::Ask => {
+                // the user's yes to exactly this job's question: one start, spent in the same tx that lets it go
+                if let Some((question, start)) = &ctx.question {
+                    let since = now - self.once_window() as f64;
+                    if norn::write::cards::matrix_yes_spend(
+                        tx,
+                        a.id(),
+                        ctx.session.as_deref(),
+                        question,
+                        since,
+                        start,
+                    )? {
+                        return Ok(Gate::Allow);
+                    }
+                }
                 // the user's yes to exactly this change: it goes through once, and the card is spent in the same tx
                 if let Some(card) = change_grant(tx.sql(), a, ctx, now)
                     && norn::write::cards::matrix_card_spend(tx, card)?
@@ -627,23 +687,109 @@ impl MatrixGate {
                     }
                 }
                 change_data(&mut data, ctx, self.once_window());
+                if let Some(place) = &ctx.place {
+                    data["place"] = place.clone();
+                }
+                if let Some((question, _)) = &ctx.question {
+                    data["question"] = json!(question);
+                    data["once_window"] = json!(self.once_window());
+                }
+                // the store keeps no private text; the user reads the command from the hub's memory
+                let hidden = !is_browser(a) && (ctx.hidden || holds_private(&ctx.facts));
+                let shown = hidden.then(|| command_of(&ctx.facts)).flatten();
+                let title = if hidden {
+                    hide_command(&mut data, now);
+                    // the hash says which question it is, so a second start while the card is open joins it
+                    if let Some((question, _)) = &ctx.question {
+                        data["hidden"] = json!(question);
+                    }
+                    if let Some(place) = data.get_mut("place").and_then(Value::as_object_mut) {
+                        place.remove("folder");
+                    }
+                    format!("{}: {PRIVATE_COMMAND}", a.id())
+                } else {
+                    card_title(a, who, ctx)
+                };
                 let ask = MatrixAsk {
-                    title: card_title(a, who, ctx),
+                    title,
                     data,
                     job: None,
                 };
                 // an outside agent's change the user said no to stays refused for the card's once window (a
                 // different change asks again; after the window the same one does)
-                if ask.data.get("change").is_some()
+                if (ask.data.get("change").is_some() || ask.data.get("question").is_some())
                     && let Some(card) = norn::write::cards::matrix_card_declined(tx, &ask, now)?
                 {
                     return Ok(Gate::Never(format!(
                         "the user refused this change (card {card}); do not retry it now"
                     )));
                 }
-                Gate::Ask(matrix_card(tx, ask, now)?)
+                // the card of another action refuses this start: the yeses that it used count again
+                if let Some((_, start)) = &ctx.question
+                    && a != Action::Machines
+                {
+                    norn::write::cards::matrix_yes_given_back(tx, start)?;
+                }
+                let card = matrix_card(tx, ask, now)?;
+                if let Some(command) = shown {
+                    saman::lock(&self.held).insert(card, command);
+                }
+                Gate::Ask(card)
             }
         })
+    }
+
+    /// The command of card ID is not needed any more: the user answered it.
+    pub fn forget_command(&self, card: i64) {
+        saman::lock(&self.held).remove(&card);
+    }
+
+    /// The commands of the cards that are still open; those of the others are dropped (answered, ended, cancelled).
+    pub async fn held_commands(&self, writer: &crate::coord::Writer) -> Vec<HiddenCard> {
+        let ids: Vec<i64> = saman::lock(&self.held).keys().copied().collect();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let open = writer
+            .db
+            .read(move |c| {
+                Ok(ids
+                    .into_iter()
+                    .filter(|&id| {
+                        !matches!(matrix_card_get(c, id), Ok(Some(card)) if card.state == "open")
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await;
+        let mut held = saman::lock(&self.held);
+        for id in open.unwrap_or_default() {
+            held.remove(&id);
+        }
+        held.iter()
+            .filter_map(|(&id, command)| {
+                Some(HiddenCard {
+                    card: u64::try_from(id).ok()?,
+                    command: command.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether card ID is an open one that hides its command and that the hub no longer knows: it cannot be allowed.
+    pub async fn command_lost(&self, writer: &crate::coord::Writer, card: i64) -> bool {
+        if saman::lock(&self.held).contains_key(&card) {
+            return false;
+        }
+        writer
+            .db
+            .read(move |c| {
+                Ok(matches!(
+                    matrix_card_get(c, card),
+                    Ok(Some(k)) if k.state == "open" && k.data.get("hidden").is_some()
+                ))
+            })
+            .await
+            .unwrap_or(false)
     }
 
     /// At execution: the card's answer under the matrix as it is now.  A switch that made the action Never refuses
@@ -683,6 +829,9 @@ impl MatrixGate {
                 .data
                 .get("change")
                 .and_then(|ch| serde_json::from_value(ch.clone()).ok()),
+            hidden: false,
+            place: None,
+            question: None,
         };
         let who = who_of(c.data.get("who").unwrap_or(&Value::Null));
         let (v, why) = self.verdict(conn, &who, a, &ctx, now);
@@ -923,6 +1072,9 @@ pub async fn check_method(f: &dyn Host, _: &Caller, p: CheckParams) -> Result<Ch
         facts: Facts::default(),
         own_record: false,
         change: None,
+        hidden: false,
+        place: None,
+        question: None,
     };
     f.writer()
         .db

@@ -72,6 +72,8 @@ impl Fx {
             trace: None,
             ro_files: Vec::new(),
             gateway_url_env: Vec::new(),
+            secrets_bus: false,
+            starts_apart: false,
         }
     }
 
@@ -118,6 +120,7 @@ impl Fx {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         }
     }
 }
@@ -218,20 +221,71 @@ fn an_agent_sessions_stdin_reaches_the_program_inside() {
     .unwrap();
 }
 
+/// A view's rule with the names of secret files and nothing else.
+struct Names;
+
+impl gleipnir::view::Rule for Names {
+    fn refuses(&self, path: PathBuf) -> gleipnir::view::Answer<'_> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let why = stig::secret::named(&name).then(|| "a secret".to_owned());
+        Box::pin(async move { why })
+    }
+
+    fn number(&self) -> u64 {
+        0
+    }
+}
+
+/// A chat in the real sandbox reads its project through the view: it searches the whole project, and no way that it
+/// tries gives it the text of a private file, also of one that comes or is saved after the launch.
+#[test]
+#[ignore = "needs the real sandbox (bwrap with user namespaces) and /dev/fuse: the sandbox lane"]
+fn a_chat_searches_the_whole_project_and_gets_no_private_text() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let put = |rel: &str, text: &str| eitri::fs::write(b, fx.p(rel), text).unwrap();
+        put("wt/ok.txt", "plain text\n");
+        put("wt/.env", "MADE_UP=1\n");
+        eitri::fs::symlink(b, ".env", fx.p("wt/to-env")).unwrap();
+        let at = fx.p("run/view");
+        eitri::fs::create_dir_all(b, &at).unwrap();
+        // not the test's own thread: it waits for the program whose reads the pool answers
+        let pool = saman::Executor::new(2).unwrap();
+        let view = pool
+            .drive(gleipnir::view::View::new(fx.p("wt"), Names))
+            .unwrap();
+        let mounted = gleipnir::view::serve::mount(view, &at, pool.handle()).expect("the view");
+        let script = "grep -rq 'plain text' . || exit 11
+            grep -rq MADE_UP . 2>/dev/null && exit 12
+            cat .e* 2>/dev/null | grep -q MADE_UP && exit 13
+            cat to-env 2>/dev/null | grep -q MADE_UP && exit 14
+            cat late.key 2>/dev/null | grep -q MADE_UP && exit 15
+            [ -e late.key ] || exit 16
+            exit 0";
+        let mut shape = fx.shape(NetCell::ProviderOnly);
+        shape.write = vec![];
+        shape.read = vec![fx.p("wt")];
+        shape.view = Some(at.clone());
+        let code = fx.run_with(b, Tier::Full, &fx.plan(script), &shape, || {
+            put("wt/late.key", "MADE_UP=2\n");
+            put("wt/.env.saving", "MADE_UP=3\n");
+            eitri::fs::rename(b, fx.p("wt/.env.saving"), fx.p("wt/.env")).unwrap();
+        });
+        assert_eq!(code, 0, "see the script for the check that this code is");
+        drop(mounted);
+    })
+    .unwrap();
+}
+
 /// A Messages API request body the mock LLM's script answers (`msg-1`).
 const BODY: &str =
     r#"{"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}"#;
 
-/// `ratatoskr-mock llm` (domr's, built beside this binary: `cargo build -p domr`) on the conformance fixture's script,
+/// `ratatoskr-mock llm` (domr's, built when it is not there) on the conformance fixture's script,
 /// logging to the fixture's `llm.log`: the child, its port and the log.
 fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (draugr::StdChild, u16, PathBuf) {
     use std::io::BufRead;
-    let mock = skuld::workspace_bin("ratatoskr-mock", None, None);
-    assert!(
-        eitri::fs::is_file(b, &mock),
-        "{} is not built: cargo build -p domr",
-        mock.display()
-    );
+    let mock = skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None);
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../test/conformance/fixtures/llm-messages.json");
     let log = fx.p("llm.log");
@@ -372,10 +426,10 @@ send() { printf '%s\n' "$1" >&"${B[1]}"; }
 send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
 read -r l <&"${B[0]}" || exit 13
 send '{"jsonrpc":"2.0","method":"notifications/initialized"}'
-send '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hello","arguments":{}}}'
+send '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work","arguments":{"op":"hello","args":{}}}}'
 read -r l <&"${B[0]}" || exit 14
 echo "hello: $l"
-send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hello","arguments":{"session":"S2"}}}'
+send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work","arguments":{"op":"hello","args":{"session":"S2"}}}}'
 read -r l <&"${B[0]}" || exit 15
 echo "as-other: $l"
 eval "exec ${B[1]}>&-"
@@ -473,14 +527,16 @@ fn hub_socket_identifies_its_session() {
             serde_json::from_str(l).unwrap()
         };
         let hello = line("hello: ");
-        let text = hello["result"]["content"][0]["text"].as_str().unwrap();
-        let answer: serde_json::Value = serde_json::from_str(text).unwrap();
-        assert_eq!(answer["agent"], "agent-one", "{hello}");
+        let said = |v: &serde_json::Value| -> String {
+            let content = v["result"]["content"].as_array().into_iter().flatten();
+            content.filter_map(|c| c["text"].as_str()).collect()
+        };
+        assert!(said(&hello).contains("agent-one"), "{hello}");
         let other = line("as-other: ");
         assert_eq!(other["result"]["isError"], true, "{other}");
-        assert_eq!(
-            other["result"]["content"][0]["text"],
-            "session: tools never take an identity"
+        assert!(
+            said(&other).contains("tools never take an identity"),
+            "{other}"
         );
     })
     .unwrap();
@@ -488,8 +544,7 @@ fn hub_socket_identifies_its_session() {
 
 /// A sandboxed session reaches its provider through its own proxy: the hub's order (the launch makes the session dir,
 /// `agents::net::SessionNet` binds `proxy.sock` in it, then the spawn), and `curl` inside, tunnelling through
-/// `HTTPS_PROXY` (the relay port), reaches `ratatoskr-mock llm` under a pinned name.  The mock is domr's
-/// `ratatoskr-mock`, built beside this binary (`cargo build -p domr`).
+/// `HTTPS_PROXY` (the relay port), reaches `ratatoskr-mock llm` under a pinned name.
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_session_reaches_its_provider_through_the_proxy() {
@@ -792,6 +847,7 @@ fn plain_chat_cannot_read_home() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         // Home lists nothing but the login dir: on the full tier home is the empty folder bwrap makes for that bind, on the
         // reduced tier it cannot be listed at all.
@@ -998,6 +1054,7 @@ fn a_worker_under_the_hub_run_root_cannot_write_the_protected_files() {
         sockets: vec![],
         browser: None,
         resume: None,
+        view: None,
     };
     let code = fx.run(b, Tier::Full, &plan, &shape);
     assert_eq!(code, 0);

@@ -94,8 +94,8 @@ pub fn in_parts<E: From<io::Error>>(
 pub use lock::LockFile;
 pub use open::{Kind, Meta, Pinned};
 pub use token::{
-    exchange, exchange_async, open_path, open_path_async, read_regular, read_regular_async,
-    remove_beneath, remove_beneath_async, rename_new,
+    exchange, exchange_async, exchange_folders, open_path, open_path_async, read_regular,
+    read_regular_async, remove_beneath, remove_beneath_async, rename_new,
 };
 pub use tree::{Slice, TreeSize};
 pub use trusted::TrustedProgram;

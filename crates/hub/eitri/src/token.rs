@@ -80,6 +80,11 @@ pub fn exchange(_b: &Blocking, a: &Path, b: &Path) -> Result<(), FsError> {
     crate::write::exchange(a, b)
 }
 
+/// Swaps the folders A and B in one step (see the module `write`).
+pub fn exchange_folders(_b: &Blocking, a: &Path, b: &Path) -> Result<(), FsError> {
+    crate::write::exchange_folders(a, b)
+}
+
 /// Renames the regular file FROM to TO only when nothing has that name (see the module `write`): whether it did.
 pub fn rename_new(_b: &Blocking, from: &Path, to: &Path) -> Result<bool, FsError> {
     crate::write::rename_new(from, to)

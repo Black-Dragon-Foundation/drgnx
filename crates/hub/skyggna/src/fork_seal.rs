@@ -41,6 +41,8 @@ pub struct DirTrees {
     pub root: PathBuf,
     /// The hub's checkpoints, for the rule of the trees that a fork's restore writes.
     checkpoints: Option<eykt::snapshot::Checkpoints>,
+    /// The user's deny list: what it keeps private now is not written into a tree.
+    deny: norn::deny::SharedDeny,
     made: Mutex<HashMap<PathBuf, BTreeMap<String, u64>>>,
 }
 
@@ -74,10 +76,15 @@ pub fn sweep(b: &saman::Blocking, root: &Path) {
 }
 
 impl DirTrees {
-    pub fn new(root: PathBuf, checkpoints: Option<eykt::snapshot::Checkpoints>) -> DirTrees {
+    pub fn new(
+        root: PathBuf,
+        checkpoints: Option<eykt::snapshot::Checkpoints>,
+        deny: norn::deny::SharedDeny,
+    ) -> DirTrees {
         DirTrees {
             root,
             checkpoints,
+            deny,
             made: Mutex::default(),
         }
     }
@@ -151,12 +158,17 @@ impl Trees for DirTrees {
                 .as_ref()
                 .ok_or_else(|| villa::Error::invalid("the store is not open yet".to_string()))?
                 .at(snap.checkpoints.clone());
+            let list = super::agent::private_list(Some(self.deny.clone())).await?;
             let r = crate::clock::blocking(move |b| {
                 let what = crate::timeline::snapshot::Restore {
                     to: &snap.tree,
                     only: None,
                     extra: &[],
-                    restorable: &|p| las::restorable(p, &[]),
+                    restorable: &|p| {
+                        let at = snap.source.join(p);
+                        let listed = list.refusal(b, &at);
+                        las::restorable(p, &[]) && norn::deny::why_private(b, &at, listed).is_none()
+                    },
                 };
                 crate::timeline::snapshot::restore_into(b, &trees, &snap.source, &target, &what)
             })
@@ -325,6 +337,7 @@ pub fn spec(b: &saman::Blocking, s: &Shape<'_>, target: Target) -> Spec {
         layers: Layers::for_target(target),
         extra_tcp_ports: vec![],
         rlimits: None,
+        private: None,
         trace: Trace::Off,
         browser: None,
     }

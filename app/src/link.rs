@@ -20,6 +20,8 @@ pub enum Msg {
     Scm(Box<crate::scm::ScmMsg>),
     /// What the hub said to Run and Debug (`app::debug`).
     Debug(Box<crate::debug::DebugMsg>),
+    /// What the hub said of the extensions (`app::extensions`).
+    Extensions(Box<crate::extensions::ExtMsg>),
     /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
     Model(Box<glitnir::plan::CostModel>),
     /// A thread read a file or the grammars, or a parse ended (`app::pane`): the UI thread takes it and draws again.

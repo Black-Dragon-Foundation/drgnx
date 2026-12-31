@@ -11,6 +11,7 @@ use runstav::methods::packs::{
     AddParams, InstallParams, MissingPacks, MissingParams, PackList, PackOffer, PackRow,
     PackSource, PackState, RemoveParams,
 };
+use runstav::methods::shelf::{ProjectParams, ShelfId, ShelfInstall};
 use runstav::methods::{Empty, Params};
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
@@ -56,6 +57,8 @@ pub struct Packs {
     env: OnceLock<Env>,
     /// One fetch or build at a time: each can take gigabytes.
     turn: tokio::sync::Semaphore,
+    /// The extensions of the signed list; they tell their changes in the same store.
+    shelf: Arc<crate::shelf::Shelf>,
 }
 
 /// The folders of the packs.
@@ -140,12 +143,22 @@ fn row(name: &str, state: &State, offer: Option<&Offer>) -> PackRow {
 impl Packs {
     /// The owner, publishing its changes on BUS as the store [`STORE`] of INSTANCE.
     pub fn publishing(bus: &straumr::Bus, instance: String) -> Arc<Packs> {
-        Arc::new(Packs {
-            held: Mutex::default(),
-            ops: AtomicU64::new(1),
-            store: straumr::Volatile::new(bus, STORE, instance),
-            env: OnceLock::new(),
-            turn: tokio::sync::Semaphore::new(1),
+        Arc::new_cyclic(|me: &std::sync::Weak<Packs>| {
+            let me = me.clone();
+            let told = Box::new(move |names| {
+                if let Some(packs) = me.upgrade() {
+                    packs.store.transition(straumr::Delta::Packs { names });
+                }
+            });
+            Packs {
+                held: Mutex::default(),
+                ops: AtomicU64::new(1),
+                store: straumr::Volatile::new(bus, STORE, instance),
+                env: OnceLock::new(),
+                turn: tokio::sync::Semaphore::new(1),
+                // the list of the release comes with the move of the packs out of the binary
+                shelf: crate::shelf::Shelf::new(skald::signature::RELEASE_KEYS, None, told),
+            }
         })
     }
 
@@ -157,6 +170,15 @@ impl Packs {
             return;
         }
         let Ok(at) = self.folders() else { return };
+        let (shelf, env) = (self.shelf.clone(), at.env.clone());
+        if let Err(e) = blocking(move |b| {
+            shelf.open(b, env);
+            Ok(())
+        })
+        .await
+        {
+            tracing::warn!("extensions: {}", e.message);
+        }
         let ended = blocking(move |b| {
             let ended: Vec<(String, State)> = operate::interrupted(b, &at.packs)
                 .into_iter()
@@ -496,10 +518,7 @@ impl Packs {
     async fn missing(&self, root: PathBuf) -> Result<MissingPacks, Error> {
         let at = self.folders()?;
         let packs = blocking(move |b| {
-            // the list of names that the search has of a folder, with git or without
-            let caller = hrafn::files::Caller::Agent;
-            let files = hrafn::rank::names(b, &root, false, caller, &[])
-                .map_err(|e| invalid(format!("the files of {}: {e}", root.display())))?;
+            let files = files_of(b, &root)?;
             let lock = at.lock(b)?;
             Ok(operate::missing(files.iter().map(String::as_str), |name| {
                 matches!(operate::shipped_state(&lock, name), State::Installed { .. })
@@ -561,6 +580,45 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
             let index = f.search.owned();
             own(async move { packs.remove(name, index).await }).await
         }
+        Params::ExtensionsInstall(p) => packs.shelf.install(p).await.map(|r| json!(r)),
+        Params::ExtensionsUpdate(ShelfId { id }) => {
+            let p = ShelfInstall {
+                ids: vec![id],
+                servers: Vec::new(),
+                folder: None,
+            };
+            packs.shelf.install(p).await.map(|r| json!(r))
+        }
+        Params::ExtensionsShelf(Empty {}) => on_shelf(&packs, |b, shelf| shelf.shelf(b)).await,
+        Params::ExtensionsRefresh(Empty {}) => on_shelf(&packs, |b, shelf| shelf.refresh(b)).await,
+        Params::ExtensionsStop(Empty {}) => on_shelf(&packs, |b, shelf| shelf.stop(b)).await,
+        Params::ExtensionsRemove(ShelfId { id }) => {
+            on_shelf(&packs, move |b, shelf| shelf.remove(b, &id)).await
+        }
+        Params::ExtensionsMissing(ProjectParams { project }) => {
+            let root = PathBuf::from(project.as_str());
+            on_shelf(&packs, move |b, shelf| {
+                shelf.missing(b, &files_of(b, &root)?)
+            })
+            .await
+        }
         p => return Err(Box::new(p)),
     })
+}
+
+/// DO on the extensions' owner, on a blocking thread.
+async fn on_shelf<T: serde::Serialize + Send + 'static>(
+    packs: &Arc<Packs>,
+    act: impl FnOnce(&saman::Blocking, &crate::shelf::Shelf) -> Result<T, Error> + Send + 'static,
+) -> Result<Value, Error> {
+    let shelf = packs.shelf.clone();
+    let done = blocking(move |b| act(b, &shelf)).await?;
+    Ok(json!(done))
+}
+
+/// The names of the files of the project at ROOT, as the search has them, with git or without.
+fn files_of(b: &saman::Blocking, root: &std::path::Path) -> Result<Vec<String>, Error> {
+    let caller = hrafn::files::Caller::Agent;
+    hrafn::rank::names(b, root, false, caller, &[])
+        .map_err(|e| invalid(format!("the files of {}: {e}", root.display())))
 }

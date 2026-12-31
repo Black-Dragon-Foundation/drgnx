@@ -175,3 +175,19 @@ fn a_manager_agent_gets_no_private_path() {
         assert!(out.contains("notes.txt"), "{out}");
     });
 }
+
+#[test]
+fn a_check_that_cannot_answer_hides_the_command() {
+    saman::block_on_current(async {
+        let dir = folder().await;
+        let names = |host: Option<&'static Table>, text: &str| {
+            names_private(host, dir.path().to_path_buf(), vec![text.to_owned()])
+        };
+        assert!(names(Some(&Table), "cat .env").await);
+        assert!(!names(Some(&Table), "cat notes.txt").await);
+        // nobody can say what the file is: the text may not be stored
+        assert!(names(None, "cat notes.txt").await);
+        // a text that names no file needs nobody
+        assert!(!names(None, "cargo test").await);
+    })
+}

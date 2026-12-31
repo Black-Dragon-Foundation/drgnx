@@ -37,6 +37,7 @@ mod cleanup;
 mod entries;
 mod files;
 mod hub_call;
+mod own_memory;
 mod permission;
 mod resume;
 mod ruled;

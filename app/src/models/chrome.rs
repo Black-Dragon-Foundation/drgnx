@@ -45,6 +45,8 @@ tafl::model! {
         pub warnings: u64,
         pub tests: String,
         pub jobs: u64,
+        /// `Languages 4 of 9` while they are installed, `7 languages wait` after a failure; empty: none goes on.
+        pub languages: String,
         pub hub: String,
         /// `ok`, `warn`, `error` or `muted`: the hub segment's tone.
         pub hub_tone: String,

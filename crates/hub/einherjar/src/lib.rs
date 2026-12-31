@@ -50,6 +50,7 @@ mod work {
 
 mod agent_names;
 pub mod agents_list;
+mod agy_guard;
 pub mod before_tool_tool;
 #[cfg(test)]
 mod claude_real;
@@ -63,11 +64,13 @@ pub mod pair;
 pub mod past;
 pub mod port;
 mod private_entry;
+pub use private_entry::names_private_file;
 pub mod probe;
 pub mod rewind;
 pub mod rules;
 pub mod session;
 pub mod transcript_clean;
+pub mod view_server;
 pub mod wake;
 pub mod web;
 pub mod wheel;

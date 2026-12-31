@@ -955,7 +955,7 @@ What-if tab shows it beside the run. Linux (Gleipnir's full tier: the shim over 
 A partner agent debugs beside the user through six norn tools (`norn/src/tools/debug.rs`), which a session gets once its project debugs (a launch
 configuration, a live session or a recorded run; [coordination.md](coordination.md)), mid-session too;
 each is a thin `CoordTool` whose call reaches the hub as `Hub::debug(sid, op, args)` with the caller's session (an
-outside agent is refused: "the debugger's tools are for agents drgnx runs"). The hub's half is
+outside agent with no binding of the user's is refused, a bound one passes the same gate). The hub's half is
 `crates/hub/skyggna/src/agent.rs`: `tool` maps the op to its matrix row (`action_of`) and asks the hub
 (`Host::gate`; the hub's answer is `holl/src/debug_hub.rs`: it finds the session and gates the call with the
 manager's gate. An Ask makes a card and the call answers "X needs the user's yes (card N)"; Never answers its reason).
@@ -965,6 +965,13 @@ dispatches:
 - `debug op=read` (`debug.read`): the sessions, a session's stop, a recorded run's summary or one stop (`Runs::capture`),
   a fork's view, or (`heap`) a stopped session's heap graph from an expression (`heap::read`, the default limits; not
   recorded, and with the stop's epoch for a later `debug op=live`). `history/*` stays the user's: no tool reads the edit history.
+  A heap graph of an expression runs in the program, so it asks as `debug.live-eval`.
+
+  **One door for every answer.** An agent reads only the sessions, runs and forks of its own project. The deny list and
+  the names of secret files are asked when the answer is read: of a private file it gives no source, no values of a stop
+  or a hit, and `a private file` in the place of its path; a heap of a stop in one is refused; a deny list that cannot be
+  read makes the read an error. A fork's tree is written without the files that are private now. The user's own views ask
+  nothing. **Limit:** a private text that the program read into a variable of a normal file cannot be known by its path.
 - `debug op=probe` (`debug.probe`): adds a probe or breakpoint marked with the agent's session (`Probe.agent`,
   `Bp.agent`; `Probes::mark`, `Debug::mark_breakpoint`) and removes only its own. `debug-probes` tells the editors.
 - `debug op=fork` (`debug.fork`): a value or replay what-if, marked as the agent's (`Forks::mark`, the view's `agent`).
