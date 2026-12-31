@@ -43,7 +43,7 @@ pub enum ExtMsg {
 }
 
 /// `extensions/shelf`'s answer in OF.
-fn shelf_of(mut of: Value) -> Result<(Shelf, Said), Why> {
+pub(super) fn shelf_of(mut of: Value) -> Result<(Shelf, Said), Why> {
     let mut said = Said::new();
     let rows = of.get_mut("rows").and_then(Value::as_array_mut);
     for row in rows.into_iter().flatten().filter_map(Value::as_object_mut) {
@@ -208,24 +208,83 @@ pub(super) fn status_words(all: &[Language], ids: &[String]) -> String {
     }
 }
 
-/// The question while IDS are installed, as ALL says they stand: how each does, then what failed. None when all of
-/// them are there.
-pub(super) fn progress(all: &[Language], ids: &[String]) -> Option<Offer> {
-    let of: Vec<&Language> = all.iter().filter(|l| ids.contains(&l.id)).collect();
+/// The day of the list, `28 December`, with its year when NOW is in another one.
+pub(super) fn list_day(date: &str, now_ms: u64) -> String {
+    let parts: Vec<i64> = date.split('-').filter_map(|p| p.parse().ok()).collect();
+    match parts[..] {
+        [year, month @ 1..=12, day @ 1..=31] => crate::clipboard::rows::date(
+            stund::days_from_civil(year, month, day),
+            stund::local(now_ms / 1000).day,
+        ),
+        _ => date.to_owned(),
+    }
+}
+
+/// `A`, `A and B`, `A, B and C`.
+pub(super) fn listed(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// The question while IDS are installed for the project at ROOT, as ALL says they stand: how each does, then what
+/// failed. None when all of them are there.
+pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) -> Option<Offer> {
+    let mut of: Vec<&Language> = all.iter().filter(|l| ids.contains(&l.id)).collect();
+    // the ready ones first, then those that download, those that wait and those that failed
+    let waiting = step_words("wait");
+    let rank = |l: &Language| match l.stands {
+        Stands::Working if l.doing == waiting => 2,
+        Stands::Working => 1,
+        Stands::Failed => 3,
+        _ => 0,
+    };
+    of.sort_by_key(|l| rank(l));
+    // those that failed for one reason stand together, where the first of them stood
+    let why = |l: &Language| (l.stands == Stands::Failed).then(|| l.reason.clone());
+    let places: Vec<usize> = of
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            why(l).map_or(i, |w| {
+                of.iter()
+                    .position(|o| why(o).as_ref() == Some(&w))
+                    .unwrap_or(i)
+            })
+        })
+        .collect();
+    let mut placed: Vec<(usize, &Language)> = places.into_iter().zip(of).collect();
+    placed.sort_by_key(|(at, _)| *at);
+    of = placed.into_iter().map(|(_, l)| l).collect();
     let working = of.iter().any(|l| l.stands == Stands::Working);
     let failed = of.iter().any(|l| l.stands == Stands::Failed);
     if !working && !failed {
         return None;
     }
+    let ready: Vec<&str> = of
+        .iter()
+        .filter(|l| !matches!(l.stands, Stands::Working | Stands::Failed))
+        .map(|l| l.name.as_str())
+        .collect();
+    let all_of = of.len();
+    // after the end only what failed is listed: the lead names the ready ones
+    if !working {
+        of.retain(|l| l.stands == Stands::Failed);
+    }
     let lines = of
         .iter()
-        .map(|l| Offered {
+        .enumerate()
+        .map(|(i, l)| Offered {
             name: l.name.clone(),
             state: match l.stands {
                 Stands::Working => l.doing.clone(),
-                Stands::Failed => l.reason.clone(),
+                Stands::Failed => "not installed".to_owned(),
                 _ => READY.to_owned(),
             },
+            why: why(l)
+                .filter(|w| of.get(i + 1).and_then(|n| why(n)).as_ref() != Some(w))
+                .unwrap_or_default(),
             warn: l.stands == Stands::Failed,
             size: match l.got {
                 Some(got) if l.stands == Stands::Working => {
@@ -245,23 +304,43 @@ pub(super) fn progress(all: &[Language], ids: &[String]) -> Option<Offer> {
             ..Offered::default()
         })
         .collect();
+    let waits = of.iter().filter(|l| l.stands == Stands::Failed).count();
+    let project = root.and_then(Path::file_name);
     Some(if working {
         Offer {
             kind: "progress",
-            title: "Getting the languages".to_owned(),
-            lead: "You can go on with your work.".to_owned(),
+            title: project.map_or_else(
+                || "Getting the languages".to_owned(),
+                |name| format!("Languages for {}", name.to_string_lossy()),
+            ),
+            lead: format!("{} of {all_of} are ready.", ready.len()),
             lines,
             note: "Each file gets its colours when its language is ready.".to_owned(),
             primary: String::new(),
             close: "Stop".to_owned(),
         }
     } else {
+        let (title, these) = match waits {
+            1 => ("1 language is not installed".to_owned(), "this language"),
+            n => (
+                format!("{n} languages are not installed"),
+                "these languages",
+            ),
+        };
+        let there = match ready.len() {
+            0 => String::new(),
+            1 => format!(" {} is ready.", listed(&ready)),
+            _ => format!(" {} are ready.", listed(&ready)),
+        };
         Offer {
             kind: "offline",
-            title: "Some languages are not installed".to_owned(),
-            lead: "drgnx does not try again by itself. Nothing is half installed.".to_owned(),
+            title,
+            lead: format!("drgnx does not try again by itself.{there} Nothing is half installed."),
             lines,
-            note: String::new(),
+            note: format!(
+                "You can edit, save and search text. The search for definitions tells you, and tells each agent, \
+                 that it does not know {these}."
+            ),
             primary: "Try again".to_owned(),
             close: "Close".to_owned(),
         }
@@ -443,18 +522,19 @@ mod tests {
     fn the_question_follows_the_states_until_all_are_there() {
         let ids = ["a".to_owned(), "b".to_owned()];
         let of = |a, b| [language(&row("a", a, None)), language(&row("b", b, None))];
-        let q = progress(&of(ShelfState::Working, ShelfState::Installed), &ids);
+        let q = progress(&of(ShelfState::Working, ShelfState::Installed), &ids, None);
         assert_eq!(q.as_ref().map(|q| q.kind), Some("progress"));
         let states: Vec<_> = q
             .into_iter()
             .flat_map(|q| q.lines)
             .map(|l| l.state)
             .collect();
-        assert_eq!(states, ["building", "ready"]);
-        let q = progress(&of(ShelfState::Failed, ShelfState::Installed), &ids);
-        assert_eq!(q.map(|q| q.kind), Some("offline"));
+        assert_eq!(states, ["ready", "building"]);
+        let q = progress(&of(ShelfState::Failed, ShelfState::Installed), &ids, None);
+        // only the failed one is listed
+        assert_eq!(q.map(|q| (q.kind, q.lines.len())), Some(("offline", 1)));
         let done = of(ShelfState::Installed, ShelfState::Installed);
-        assert!(progress(&done, &ids).is_none());
+        assert!(progress(&done, &ids, None).is_none());
         let now = of(ShelfState::Working, ShelfState::Installed);
         assert_eq!(status_words(&now, &ids), "Languages 1 of 2");
         let now = of(ShelfState::Failed, ShelfState::Installed);

@@ -1,6 +1,5 @@
-//! The rows of the Extensions view, made from what is known of each language: the list of a tab, and the parts,
-//! reach and versions of the one that is picked (pictures 4, 5 and 6 of the design "Languages and agents come from
-//! extensions").
+//! The rows of the Extensions view, made from what is known of each language: the list of a tab (pictures 4, 5 and
+//! 6 of the design "Languages and agents come from extensions").
 
 /// Where a language stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,14 +42,6 @@ pub(crate) struct Language {
     pub size: u64,
     /// The files of the open project that are in this language.
     pub files: u32,
-    pub license: String,
-    pub commit: String,
-    /// Each part: its name, what it is, and whether it is on.
-    pub parts: Vec<(String, String, bool)>,
-    /// Each thing it can reach: what, and how.
-    pub reach: Vec<(String, String)>,
-    /// Each version on this machine or in the list: the version and its words.
-    pub versions: Vec<(String, String)>,
     /// What the hub does with it now, in words; empty: nothing.
     pub doing: String,
     /// Why it failed or was withdrawn; empty: it did not.
@@ -134,6 +125,31 @@ fn id_of(kind: &str, key: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     (kind, key).hash(&mut h);
     h.finish()
+}
+
+/// What an extension with parts of KINDS (the kinds of `card::parts`) gives, as one sentence; empty: nothing to say.
+/// A language server is not named: drgnx does not install one yet.
+pub(crate) fn gives(kinds: &[String]) -> String {
+    let has = |kind: &str| kinds.iter().any(|k| k == kind);
+    let mut what = Vec::new();
+    if has("colours") {
+        what.extend(["colours", "folding"]);
+    }
+    if has("definitions") {
+        what.push("the search for definitions");
+    }
+    if has("formatter") {
+        what.push("formatting");
+    }
+    if has("debugger") {
+        what.push("debugging");
+    }
+    let said = super::live::listed(&what);
+    let mut chars = said.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
 }
 
 fn language_row(l: &Language, picked: &str) -> ExtensionRow {
@@ -249,43 +265,6 @@ pub(crate) fn list(
     out
 }
 
-/// The boxes of the picked one's page: its parts, what it can reach, and its versions.
-pub(crate) fn lines(l: &Language) -> Vec<ExtensionLine> {
-    let mut out = Vec::new();
-    let line = |name: &str, words: &str, state: &str| ExtensionLine {
-        kind: "line".to_owned(),
-        name: name.to_owned(),
-        words: words.to_owned(),
-        state: state.to_owned(),
-    };
-    let head = |name: &str| ExtensionLine {
-        kind: "head".to_owned(),
-        name: name.to_owned(),
-        ..ExtensionLine::default()
-    };
-    if !l.parts.is_empty() {
-        out.push(head("Parts"));
-        let installed = l.stands != Stands::Available;
-        out.extend(l.parts.iter().map(|(name, words, on)| {
-            let state = match (installed, on) {
-                (false, _) => "",
-                (true, true) => "on",
-                (true, false) => "off",
-            };
-            line(name, words, state)
-        }));
-    }
-    if !l.reach.is_empty() {
-        out.push(head("What it can reach"));
-        out.extend(l.reach.iter().map(|(name, words)| line(name, words, "")));
-    }
-    if !l.versions.is_empty() {
-        out.push(head("Versions"));
-        out.extend(l.versions.iter().map(|(name, words)| line(name, words, "")));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -345,15 +324,5 @@ mod tests {
         assert_eq!(got.len(), 5002);
         let ids: BTreeSet<u64> = got.iter().map(|r| r.id).collect();
         assert_eq!(ids.len(), got.len());
-    }
-
-    /// Catches: a part of a language that is not installed shown as on.
-    #[test]
-    fn a_part_is_on_only_when_installed() {
-        let mut l = language("rust", Stands::Available, 0);
-        l.parts = vec![("Formatter".to_owned(), "rustfmt".to_owned(), true)];
-        assert_eq!(lines(&l)[1].state, "");
-        l.stands = Stands::Installed;
-        assert_eq!(lines(&l)[1].state, "on");
     }
 }
