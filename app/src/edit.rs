@@ -127,6 +127,7 @@ impl App {
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         match id {
             "edit.undo-in-selection" => return self.undo_in_selection(os, view),
+            "edit.toggle-comment" => return self.toggle_comment(b, os, view),
             "edit.kill-to-letter" => {
                 self.zap = Some(view);
                 let words = "Type the letter to delete up to";
@@ -176,6 +177,34 @@ impl App {
                 docs.edit_lines(b, e, view, op)?;
             }
         }
+        Ok(self.edited(os, view))
+    }
+
+    /// `edit.toggle-comment` in view VIEW, with the signs of the file's language; a notice when it has none.
+    fn toggle_comment(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+    ) -> villa::Result<Changed> {
+        let path = self.file_of_view(view).unwrap_or_default();
+        let signs = skald::builtin::language_of(&path)
+            .and_then(skald::builtin::get)
+            .and_then(|m| m.comments.as_ref());
+        let Some(signs) = signs else {
+            self.notices.post(Notice {
+                source: "editor".into(),
+                level: Level::Info,
+                title: "No comment sign".to_owned(),
+                text: "drgnx knows no comment sign for this kind of file.".to_owned(),
+                key: Some(DedupTag("edit:comment".to_owned())),
+                ..Notice::default()
+            });
+            return Ok(self.all_dirty());
+        };
+        let block = signs.block.as_ref().map(|[a, z]| (a.as_str(), z.as_str()));
+        let (docs, e) = (self.docs.documents(), &mut self.engine);
+        docs.toggle_comment(b, e, view, signs.line.as_deref(), block)?;
         Ok(self.edited(os, view))
     }
 
@@ -462,6 +491,11 @@ edit_command!(
     "edit.insert-line-above",
     "Insert a line above",
     "Start a new line above the line of the cursor, with its indent."
+);
+edit_command!(
+    "edit.toggle-comment",
+    "Comment or uncomment the lines",
+    "Make the lines of the cursor or the selection a comment, or take the comment signs away."
 );
 edit_command!(
     "edit.swap-letters",

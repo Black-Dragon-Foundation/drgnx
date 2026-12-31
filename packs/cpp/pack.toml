@@ -41,3 +41,8 @@ id = "cpptools"
 name = "C, C++ (cpptools)"
 types = ["cppdbg", "cppvsdbg"]
 not_built_in = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "//"
+block = ["/*", "*/"]

@@ -119,6 +119,12 @@ A bracket is found by the text alone: a bracket in a comment or in quotes counts
 With VS Code keys these commands are in the command palette. Case changes the selection; with none, the rest of the
 word. In a one-line field the exchanges and the case work too; `edit.kill-to-letter` does not yet.
 
+## Comment lines
+
+`edit.toggle-comment` (`ctrl+/`, `M-;` in Emacs keys) puts the comment sign of the language before each selected line that
+has text, at the smallest indent of them. When all of them are comments already, it takes the signs away. A language with
+no sign for one line, such as CSS or HTML, gets its two signs round the lines.
+
 ## Several cursors
 
 | To | Command | VS Code | Emacs |

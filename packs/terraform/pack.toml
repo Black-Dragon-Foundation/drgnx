@@ -12,3 +12,8 @@ classic = "terraform-mode"
 formatter = "terraform"
 command = ["terraform", "fmt", "-"]
 standard = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"
+block = ["/*", "*/"]

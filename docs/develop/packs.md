@@ -487,3 +487,8 @@ The code index records the stamp the files were parsed under (`hrafn::chunk::lan
 language's pack data, its manifest, `chunks.scm` and `tags.scm`, and whether its grammar is built). When it moves (a
 pack changed, a grammar was built after the hub indexed the files as text, or one went missing), the next refresh parses
 every file again; a chunk whose text did not change keeps its key and so its vector, so nothing is embedded twice.
+
+## Comment signs
+
+The table `[comments]` of a language part says the sign before a comment line (`line`) and the two signs round a
+block (`block`). The command `edit.toggle-comment` reads it from the built-in packs.

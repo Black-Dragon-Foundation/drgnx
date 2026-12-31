@@ -306,6 +306,84 @@ fn drop_chars(r: Range<usize>) -> Edit {
     }
 }
 
+/// The lines of SELS as comments, or with every one a comment already as text again. With the sign LINE it goes before
+/// each line that has text, at the smallest indent of them; with only the signs BLOCK they go round each block of lines.
+fn commented(
+    body: &Body<'_>,
+    sels: &[Sel],
+    line: Option<&str>,
+    block: Option<(&str, &str)>,
+) -> Option<Typed> {
+    let mut edits = Vec::new();
+    let blocks = body.blocks(sels, true);
+    // of each line with text: where its text starts, its end, and its indent
+    let text = |l: usize| {
+        let (start, end) = (body.range(l).start, body.end_of(l));
+        let at = body.text_from(start, end);
+        (at < end).then_some((at, end, at - start))
+    };
+    if let Some(sign) = line {
+        let lines: Vec<(usize, usize, usize)> = blocks
+            .iter()
+            .flat_map(|(a, b)| (*a..=*b).filter_map(text))
+            .collect();
+        let n = sign.chars().count();
+        let starts = |at: usize, end: usize| body.buf.slice(at..end.min(at + n)) == sign;
+        if lines.iter().all(|(at, end, _)| starts(*at, *end)) {
+            for (at, end, _) in lines {
+                let blank = at + n < end && body.buf.slice(at + n..at + n + 1) == " ";
+                edits.push(drop_chars(at..at + n + usize::from(blank)));
+            }
+        } else {
+            let indent = lines.iter().map(|l| l.2).min()?;
+            for (at, _, own) in lines {
+                edits.push(put(at - own + indent, format!("{sign} ")));
+            }
+        }
+    } else if let Some((open, close)) = block {
+        let (n, m) = (open.chars().count(), close.chars().count());
+        for (a, b) in blocks {
+            let lines: Vec<(usize, usize, usize)> = (a..=b).filter_map(text).collect();
+            let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+                continue;
+            };
+            let (from, to) = (first.0, last.1);
+            let inside = to >= from + n + m
+                && body.buf.slice(from..from + n) == open
+                && body.buf.slice(to - m..to) == close;
+            if inside {
+                let blank_in = body.buf.slice(from + n..from + n + 1) == " ";
+                let blank_out = to - m > from + n + 1 && body.buf.slice(to - m - 1..to - m) == " ";
+                edits.push(drop_chars(from..from + n + usize::from(blank_in)));
+                edits.push(drop_chars(to - m - usize::from(blank_out)..to));
+            } else {
+                edits.push(put(from, format!("{open} ")));
+                edits.push(put(to, format!(" {close}")));
+            }
+        }
+    }
+    let moved = Moved::by(&edits);
+    let after = sels.iter().map(|s| moved.sel(s)).collect();
+    step(edits, after)
+}
+
+impl Documents {
+    /// Comment the lines of view V's selections, or take their comment signs away: one step.
+    pub fn toggle_comment(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        line: Option<&str>,
+        block: Option<(&str, &str)>,
+    ) -> villa::Result<()> {
+        self.step_view(b, e, v, |d, sels| {
+            let typed = commented(&Body::of(d), sels, line, block)?;
+            Some(typed.made_as(Made::Command("edit.toggle-comment".to_owned())))
+        })
+    }
+}
+
 /// Enter at each of SELS: the new line has the blanks that the line before starts with. After an opening bracket with its
 /// closing one next to it there is a line of one level more, where the cursor goes; with nothing after it in the line, the
 /// new line has one level more. A line that has only blanks keeps none of them.

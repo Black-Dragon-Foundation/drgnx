@@ -64,3 +64,7 @@ find = { path = "pyright-langserver" }
 ready = { rule = "initialized" }
 project_code = "nothing"
 memory = 768
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

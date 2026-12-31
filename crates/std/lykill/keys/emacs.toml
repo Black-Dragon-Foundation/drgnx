@@ -645,6 +645,11 @@ command = "fold.toggle"
 keys = "C-c C-f"
 when = "fileOnly"
 
+[[bind]]
+command = "edit.toggle-comment"
+keys = "M-;"
+when = "fileText"
+
 # The Clipboard. The last row that applies wins, so its keys go before those of the text of a piece.
 [[bind]]
 command = "clipboard.open"

@@ -460,6 +460,11 @@ command = "cursor.each-line"
 keys = "alt+shift+i"
 when = "fileText"
 
+[[bind]]
+command = "edit.toggle-comment"
+keys = "ctrl+/"
+when = "fileText"
+
 # The Clipboard. The last row that applies wins, so its keys go before those of the text of a piece.
 [[bind]]
 command = "clipboard.open"
