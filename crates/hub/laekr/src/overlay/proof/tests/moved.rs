@@ -245,6 +245,13 @@ fn nothing() -> serde_json::Value {
     serde_json::json!({})
 }
 
+/// No file of the overlay changed, and none was made.
+async fn untouched(svc: &Service, seat: &Seat, err: &villa::Error) {
+    let held = svc.overlay_files(seat).await.unwrap();
+    let held: Vec<String> = held.into_iter().map(|c| c.path).collect();
+    assert_eq!(held, Vec::<String>::new(), "{err}");
+}
+
 /// The refusal of the move of `area` over FILES, which must have written nothing.
 fn refusal(
     files: &[(&str, &str)],
@@ -255,9 +262,7 @@ fn refusal(
     run(async {
         let (svc, seat, made) = moved(d.path(), files, "def area(r):", said, change).await;
         let err = made.expect_err("refused");
-        for (file, _) in files {
-            assert_eq!(text_of(&svc, &seat, file).await, None, "{err}");
-        }
+        untouched(&svc, &seat, &err).await;
         err.message().to_owned()
     })
 }
@@ -371,13 +376,66 @@ fn a_nested_definition_and_a_use_in_the_target_refuse_the_move() {
     run(async {
         let a = "class K:\n    def area(r):\n        return r\n";
         let files = [("a.py", a), ("c.py", "")];
-        let (_, _, made) = moved(d.path(), &files, "    def area(r):", nothing(), as_it_is).await;
+        let (svc, seat, made) =
+            moved(d.path(), &files, "    def area(r):", nothing(), as_it_is).await;
         let err = made.unwrap_err();
         assert!(err.message().contains("top level"), "{err}");
+        untouched(&svc, &seat, &err).await;
     });
     let c = "from a import area\nx = area(1)\n";
     let err = refusal(&[("a.py", A), ("c.py", c)], nothing(), as_it_is);
     assert!(err.contains("above the end"), "{err}");
+}
+
+#[test]
+fn more_uses_than_can_be_proven_refuse_the_move() {
+    let b = format!(
+        "from a import area\n{}",
+        "x = area(1)\n".repeat(ASKED_MAX + 1)
+    );
+    let err = refusal(
+        &[("a.py", A), ("b.py", &b), ("c.py", "")],
+        nothing(),
+        as_it_is,
+    );
+    assert!(err.contains("uses are proven"), "{err}");
+}
+
+#[test]
+fn an_import_that_the_server_is_silent_on_refuses_the_move() {
+    // the target gets an import of the old file, and the server says nothing of where it goes
+    let a = "K = 2\n\n\ndef area(r):\n    return K\n";
+    let err = refusal(
+        &[("a.py", a), ("b.py", B), ("c.py", "")],
+        nothing(),
+        |ask, said| {
+            let import = ask.path.ends_with("c.py") && ask.line == 0;
+            if import && ask.what == ServerWhat::Definition {
+                said.places.clear();
+            }
+        },
+    );
+    assert!(err.contains("does not say where"), "{err}");
+    assert!(err.contains("import each other"), "{err}");
+}
+
+#[test]
+fn a_moved_text_that_an_import_action_rewrites_refuses_the_move() {
+    let files = [("a.py", A), ("b.py", B), ("c.py", "")];
+    let err = refusal(&files, nothing(), |ask, said| {
+        let adds = matches!(&ask.what, ServerWhat::Source(k) if k == "source.addMissingImports");
+        if adds && ask.path.ends_with("c.py") {
+            said.places.push(place(&ask.root, "c.py", 0, 4, "AREA"));
+        }
+    });
+    assert!(err.contains("rewrites the moved text"), "{err}");
+}
+
+// The design: a target that is missing is refused, and no file is made; the agent makes it first.
+#[test]
+fn a_target_that_is_not_there_is_refused_and_not_made() {
+    let err = refusal(&[("a.py", A), ("b.py", B)], nothing(), as_it_is);
+    assert!(err.contains("make it first"), "{err}");
 }
 
 #[test]
