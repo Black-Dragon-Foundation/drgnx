@@ -63,7 +63,7 @@ pub const FOLDERS: &[(&str, Folder)] = &[
     pack!("swift": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
     pack!("terraform": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("toml": "extension.toml", "pack.toml", "queries/highlights.scm"),
-    pack!("tsv": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("tsv": "extension.toml", "pack.toml"),
     pack!("tsx": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("typescript": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("wit": "extension.toml", "pack.toml", "queries/highlights.scm"),
@@ -145,6 +145,7 @@ pub fn units(pack: &str) -> Option<Vec<ShippedUnit>> {
                     commit: g.commit.clone()?,
                     tree_sha256: g.tree_sha256.clone()?,
                     src: g.src.clone().unwrap_or_else(|| "src".into()),
+                    part_bytes_most: g.part_bytes_most,
                 }))
             })
             .collect(),
