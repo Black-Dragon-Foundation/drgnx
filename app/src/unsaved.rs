@@ -12,7 +12,7 @@ use serde_json::json;
 use skjal::{DocState, Kept, Unread, WhyUnread};
 use skra::Trouble;
 use smidja::{How, OpenOpts, Origin, Ref, WinId, WorkbenchRead};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,8 +50,8 @@ pub(crate) struct Unsaved {
     made: Option<Trouble>,
     /// The last window, which closes when the saves have ended.
     closing: Option<u64>,
-    /// The project that is read now is the first one of this run: its text is of the last time.
-    starts: bool,
+    /// The first project of this run: its text is of the last time.
+    starts: Option<PathBuf>,
 }
 
 impl Unsaved {
@@ -142,15 +142,14 @@ impl App {
 
     /// A project opened: the journals are read off this thread for its files that have text from the last time
     /// ([`Msg::Unsaved`]).
-    pub(crate) fn scan_unsaved(&mut self) {
-        self.unsaved.kept.clear();
-        self.unsaved.waiting.clear();
-        self.unsaved.starts = self.first_project();
-        let (journals, shown) = (self.unsaved.journals.clone(), self.open_projects.shown());
-        let (Some(journals), Some(project)) = (journals, shown) else {
+    pub(crate) fn scan_unsaved(&mut self, root: &Path) {
+        if self.first_project() {
+            self.unsaved.starts = Some(root.to_path_buf());
+        }
+        let Some(journals) = self.unsaved.journals.clone() else {
             return;
         };
-        let root = project.root().to_path_buf();
+        let root = root.to_path_buf();
         let post = self.post.clone();
         self.io.run("app:unsaved", move |b| {
             let mut found = skjal::unsaved_files(b, &journals)?;
@@ -170,7 +169,7 @@ impl App {
     /// notice says so, and their tabs come. A journal that cannot be read has a notice of its own. Whether something shows.
     pub(crate) fn unsaved_found(&mut self, root: &Path, found: &Kept) -> bool {
         self.journals_left(found.saved.iter().cloned());
-        if self.open_projects.shown().map(|p| p.root()) != Some(root) {
+        if !self.open_projects.roots().any(|held| held == root) {
             return false;
         }
         for u in &found.unread {
@@ -186,17 +185,24 @@ impl App {
         if back.is_empty() {
             return !found.unread.is_empty();
         }
-        self.unsaved.kept = back
+        let unread: Vec<PathBuf> = back
             .iter()
             .filter(|p| self.text_came_back(p).is_none())
             .cloned()
             .collect();
-        if self.unsaved.starts {
+        self.unsaved.kept.extend(unread);
+        if self.unsaved.starts.as_deref() == Some(root) {
             self.say_text_is_back(back.len());
         }
-        self.unsaved.waiting = back;
+        self.unsaved.waiting.extend(back);
         self.show_unsaved();
         true
+    }
+
+    /// No window shows the project at ROOT any more: its files that no tab has read are not held.
+    pub(crate) fn forget_unsaved_of(&mut self, root: &Path) {
+        self.unsaved.kept.retain(|p| !p.starts_with(root));
+        self.unsaved.waiting.retain(|p| !p.starts_with(root));
     }
 
     /// The notice of a start that has the text of N files from the last time.
@@ -211,19 +217,27 @@ impl App {
         });
     }
 
-    /// The files that wait for a window have their tabs in the first one. The user has the keys where they were: only an
-    /// empty window shows one of the files.
+    /// The files that wait for a window have their tabs in the first one that shows their project. The user has the keys
+    /// where they were: only an empty window shows one of the files.
     pub(crate) fn show_unsaved(&mut self) {
         if self.unsaved.waiting.is_empty() {
             return;
         }
-        let Some(os) = self.wins.keys().next().copied() else {
+        let windows: Vec<u64> = self.wins.keys().copied().collect();
+        let Some(first) = windows.first().copied() else {
             return;
         };
-        let files = std::mem::take(&mut self.unsaved.waiting);
-        let empty = self.current_tab(os).is_none();
-        if let Err(e) = self.open_tabs_of(os, &files, empty) {
-            tracing::warn!("the files that are not saved have no tabs: {e}");
+        let mut by: BTreeMap<u64, Vec<PathBuf>> = BTreeMap::new();
+        for file in std::mem::take(&mut self.unsaved.waiting) {
+            let shows = |os: &&u64| self.root_at(**os).is_some_and(|r| file.starts_with(r));
+            let os = windows.iter().find(shows).copied().unwrap_or(first);
+            by.entry(os).or_default().push(file);
+        }
+        for (os, files) in by {
+            let empty = self.current_tab(os).is_none();
+            if let Err(e) = self.open_tabs_of(os, &files, empty) {
+                tracing::warn!("the files that are not saved have no tabs: {e}");
+            }
         }
     }
 

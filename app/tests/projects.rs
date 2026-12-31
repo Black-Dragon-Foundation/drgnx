@@ -147,8 +147,10 @@ fn a_link_in_a_heading_and_in_a_table_is_followed_and_the_copy_button_takes_the_
         common::turn(&mut app, b, W);
         for words in ["Up", "Cell"] {
             common::draw(&mut app, b, W);
-            let at = common::middle(&mut app, W, words);
-            common::click(&mut app, b, W, at);
+            // the words stand at the start of their line, whose box is as wide as the page
+            let boxes = app.window_boxes(W);
+            let r = boxes.iter().find(|x| x.text == words).unwrap().rect;
+            common::click(&mut app, b, W, (r.x.0 + 4.0, r.y.0 + r.h.0 / 2.0));
         }
         assert_eq!(
             app.asked_outside(),

@@ -624,18 +624,19 @@ impl App {
         self.team.starts.cores.push(f.core);
     }
 
-    /// Another project opens: the forms choose again. A start that is on its way goes on.
-    pub(super) fn close_starts(&mut self) {
+    /// Another project opens in the windows CHANGED: their forms choose again. A start that is on its way goes on. What
+    /// the hub said of a project that is not in HELD any more is let go.
+    pub(super) fn close_starts(&mut self, changed: &[u64], held: &BTreeSet<PathBuf>) {
         let mut forms = std::mem::take(&mut self.team.starts.forms);
-        for f in forms.values_mut() {
+        for (_, f) in forms.iter_mut().filter(|(os, _)| changed.contains(os)) {
             self.start_field(f, None);
             (f.agent, f.folder) = (None, None);
         }
         self.team.starts.forms = forms;
         let starts = &mut self.team.starts;
-        starts.known.clear();
-        starts.flight.clear();
-        starts.again.clear();
+        starts.known.retain(|root, _| held.contains(root));
+        starts.flight.retain(|root, _| held.contains(root));
+        starts.again.retain(|root| held.contains(root));
     }
 
     /// The documents were made again: the views of the old ones are gone.

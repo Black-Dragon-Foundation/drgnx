@@ -760,8 +760,16 @@ The agents keep one feed of rows for each open project: a panel and the form of 
 window, and an agent is found by its session in all of them. Work keeps the tasks of each project the same way; each
 window has the `work` view of its own, and a Work tab shows the project of its window.
 
-`OpenProjects::shown` is for the parts that still hold one state for one project (the index, the Clipboard view).
-Each stops to call it when its state is per project. New code does not call it.
+When a window goes to another project, `App::open_agents` is told which windows changed: only their conversations,
+start forms, pages of earlier conversations and Work selections let go of what was of the project before. A feed, a
+draft and what the hub said of a project go when no window holds that project any more.
+
+The read of the index and the branch are held for each project that a window shows (`app/src/project_state.rs`), and
+no project that no window shows has a state. The question about languages, the packs that are not asked about and the
+files whose text is not saved are kept by the root too. A status line says the project of its window.
+
+`OpenProjects::shown` is for the parts that still hold one state for one project (the Clipboard view, what is turned
+off on the extensions page). Each stops to call it when its state is per project. New code does not call it.
 
 ## The document host
 

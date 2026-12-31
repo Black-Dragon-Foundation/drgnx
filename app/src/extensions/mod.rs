@@ -50,8 +50,10 @@ pub(crate) struct Extensions {
     offered: Vec<(String, Vec<String>)>,
     /// The languages that a question installs.
     installing: Vec<String>,
-    /// The project that was asked about.
-    asked_of: Option<std::path::PathBuf>,
+    /// The projects that were asked about.
+    asked_of: std::collections::BTreeSet<std::path::PathBuf>,
+    /// The project whose lack the question is of.
+    offered_of: Option<std::path::PathBuf>,
     /// The card that a yes is asked with, over the page.
     card: Option<card::Card>,
     /// The picked one's page: the id and what the hub said of it.
@@ -60,10 +62,10 @@ pub(crate) struct Extensions {
     off: Option<Vec<String>>,
     /// The field for an address is there.
     adding: bool,
-    /// What the open project lacks, as the hub said.
-    lacking: Option<runstav::methods::shelf::Missing>,
-    /// The user said "Not now" over a file: no strip until the next start.
-    later: bool,
+    /// What each project lacks, as the hub said, by its root.
+    lacking: BTreeMap<std::path::PathBuf, runstav::methods::shelf::Missing>,
+    /// The projects where the user said "Not now" over a file: no strip until the next start.
+    later: std::collections::BTreeSet<std::path::PathBuf>,
 }
 
 fn head_of(x: &Extensions) -> page::Head {
@@ -287,12 +289,14 @@ impl App {
                     x.offer = live::progress(&x.all, &x.installing);
                 }
             }
-            ExtMsg::Missing(Ok(missing)) => {
-                if let Some((offer, ids)) = live::first_question(missing, &self.offers.refused) {
+            ExtMsg::Missing(root, Ok(missing)) => {
+                let refused = self.offers.refused.get(root).cloned().unwrap_or_default();
+                if let Some((offer, ids)) = live::first_question(missing, &refused) {
                     x.offer = Some(offer);
                     x.offered = ids;
+                    x.offered_of = Some(root.clone());
                 }
-                x.lacking = Some(missing.clone());
+                x.lacking.insert(root.clone(), missing.clone());
             }
             ExtMsg::Card(Ok(said)) => {
                 x.card = card::card(said);
@@ -306,7 +310,7 @@ impl App {
             ExtMsg::Off(off) => x.off.clone_from(off),
             ExtMsg::OffSet(Ok(_)) => self.read_off(),
             ExtMsg::Shelf(Err(e))
-            | ExtMsg::Missing(Err(e))
+            | ExtMsg::Missing(_, Err(e))
             | ExtMsg::Card(Err(e))
             | ExtMsg::OffSet(Err(e)) => x.error.clone_from(&e.1),
         }
@@ -315,9 +319,13 @@ impl App {
             let id = x.picked.clone();
             self.read_page(id);
         }
+        let here = self
+            .root_here()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
         let x = &mut self.extensions;
         // only the project's question knows how many files each language has
-        if let Some(missing) = &x.lacking {
+        if let Some(missing) = x.lacking.get(&here) {
             for l in &mut x.all {
                 let of = missing.languages.iter().find(|m| m.id == l.id);
                 l.files = of.map_or(0, |m| m.files);
@@ -375,18 +383,27 @@ impl App {
         path: &std::path::Path,
     ) -> Option<crate::models::chrome::Strip> {
         let x = &self.extensions;
-        let missing = x.lacking.as_ref().filter(|_| !x.later)?;
-        let root = self.open_projects.shown()?.root();
+        let root = self.open_projects.holding(path)?.root();
+        let missing = x.lacking.get(root).filter(|_| !x.later.contains(root))?;
+        let refused = self.refused_of(Some(root));
         let n = missing
             .languages
             .iter()
-            .filter(|l| !self.offers.refused.contains(&l.id))
+            .filter(|l| !refused.contains(&l.id))
             .count();
-        (n > 0 && path.starts_with(root)).then(|| crate::models::chrome::Strip {
+        (n > 0).then(|| crate::models::chrome::Strip {
             ask: "languages".to_owned(),
             name: n.to_string(),
             ..crate::models::chrome::Strip::default()
         })
+    }
+
+    /// No window shows the project at ROOT any more: what it lacks and what was said of it are not held.
+    pub(crate) fn forget_offers_of(&mut self, root: &std::path::Path) {
+        self.offers.refused.remove(root);
+        self.extensions.lacking.remove(root);
+        self.extensions.asked_of.remove(root);
+        self.extensions.later.remove(root);
     }
 
     /// The status bar's words of an installation; empty: none goes on.
@@ -487,13 +504,17 @@ impl App {
             return Ok(self.all_dirty());
         }
         if id == "extensions.choose" {
+            let root = self.root_at(os).map(std::path::Path::to_path_buf);
+            let refused = self.refused_of(root.as_deref());
             let x = &mut self.extensions;
             if x.offer.is_none()
-                && let Some(missing) = &x.lacking
-                && let Some((offer, ids)) = live::first_question(missing, &self.offers.refused)
+                && let Some(root) = root
+                && let Some(missing) = x.lacking.get(&root)
+                && let Some((offer, ids)) = live::first_question(missing, &refused)
             {
                 x.offer = Some(offer);
                 x.offered = ids;
+                x.offered_of = Some(root);
             }
             self.open_extensions(os)?;
             self.draw_extensions();
@@ -503,7 +524,8 @@ impl App {
             let x = &mut self.extensions;
             x.offer = None;
             let names = x.offered.iter().map(|(id, _)| id.clone()).collect();
-            self.refuse_languages(names)?;
+            let root = x.offered_of.clone();
+            self.refuse_languages(root.as_deref(), names)?;
             self.draw_extensions();
             self.sync_chrome();
             return Ok(self.all_dirty());
@@ -594,8 +616,10 @@ impl App {
             }
             "extensions.sheet-go" => self.extensions_go()?,
             "extensions.not-now" => {
-                x.later = true;
                 x.offer = None;
+                if let Some(root) = self.root_at(os).map(std::path::Path::to_path_buf) {
+                    self.extensions.later.insert(root);
+                }
                 self.sync_chrome();
             }
             "extensions.install" | "extensions.update" | "extensions.remove" => {

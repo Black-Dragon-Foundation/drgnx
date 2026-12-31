@@ -1499,16 +1499,33 @@ impl Explorer {
             .collect()
     }
 
-    /// The one writer of the list: it holds [`Explorer::plan`] after this. True when it changed.
+    /// The list holds [`Explorer::plan`] after this. True when it changed.
     pub fn sync(&self, e: &mut Engine) -> bool {
         // one walk of the tree for the rows and for what the head says of them
         let want = self.plan(e);
-        let head = self.head_of(e, &want);
+        self.work.set(self.work.get() + want.len() as u64);
+        self.show(e, &want)
+    }
+
+    /// Whether OTHER shows the same rows: the same files with the same folders open, filter and marks. The windows of one
+    /// project that look alike walk the tree once.
+    fn shows_as(&self, other: &Explorer, e: &Engine) -> bool {
+        Rc::ptr_eq(&self.files, &other.files)
+            && self.open == other.open
+            && self.shut == other.shut
+            && self.holds == other.holds
+            && self.changed_only == other.changed_only
+            && self.back.is_empty() == other.back.is_empty()
+            && self.query(e) == other.query(e)
+    }
+
+    /// The one writer of the list and the head: they hold WANT, the rows of [`Explorer::plan`]. True when it changed.
+    fn show(&self, e: &mut Engine, want: &[File]) -> bool {
+        let head = self.head_of(e, want);
         let head_changed = e.pull(self.head_now) != head;
         if head_changed {
             e.write(Origin::Model, |w| self.head.update(w, |m| *m = head));
         }
-        self.work.set(self.work.get() + want.len() as u64);
         let have = e.pull(self.shown);
         if have.iter().map(|(_, f)| f).eq(want.iter()) {
             return head_changed;
@@ -1688,16 +1705,9 @@ impl App {
     /// on the bus.
     pub(crate) fn open_explorer(&mut self) {
         self._explorer_watch = None;
-        // what quick open was told is of the project that was, and so is the branch
+        // what quick open was told is of the project that was
         self.quick.forget();
         let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
-        let had = self
-            .explorers
-            .values()
-            .any(|x| Some(x.root()) == root.as_deref());
-        if !had {
-            self.branch = Default::default();
-        }
         self.sync_explorers();
         let Some(folder) = root else {
             return;
@@ -1801,10 +1811,27 @@ impl App {
             moved |= x.put_marks(unsaved, gone);
         }
         if moved {
-            for x in self.explorers.values() {
-                x.sync(&mut self.engine);
+            self.sync_rows();
+        }
+    }
+
+    /// Each window's rows follow their state; two that look alike are walked once. True when one changed.
+    fn sync_rows(&mut self) -> bool {
+        let mut walked: Vec<(&Explorer, Vec<File>)> = Vec::new();
+        let mut changed = false;
+        for x in self.explorers.values() {
+            let like = walked.iter().position(|(y, _)| x.shows_as(y, &self.engine));
+            match like {
+                Some(at) => changed |= x.show(&mut self.engine, &walked[at].1),
+                None => {
+                    let want = x.plan(&self.engine);
+                    x.work.set(x.work.get() + want.len() as u64);
+                    changed |= x.show(&mut self.engine, &want);
+                    walked.push((x, want));
+                }
             }
         }
+        changed
     }
 
     /// The view OLD ends; with it the watches of a project that no window shows any more.
@@ -1869,17 +1896,15 @@ impl App {
         if self.explorers.is_empty() {
             return false;
         }
-        let shown = self.open_projects.shown().map(|p| p.root().to_path_buf());
-        let mut on = None;
+        let mut on = Vec::new();
         for os in self.explorer_projects() {
             let Some(x) = self.explorers.get_mut(&os) else {
                 continue;
             };
             match m {
                 Msg::Listed(t) => {
-                    let branch = x.answered(t);
-                    if Some(x.root()) == shown.as_deref() {
-                        on = on.or(branch);
+                    if let Some(head) = x.answered(t) {
+                        on.push((x.root().to_path_buf(), head));
                     }
                 }
                 Msg::Folders(dirs) => x.changed(dirs),
@@ -1887,7 +1912,10 @@ impl App {
                 _ => return false,
             }
         }
-        let moved = on.is_some_and(|on| std::mem::replace(&mut self.branch, on.clone()) != on);
+        let mut moved = false;
+        for (root, head) in on {
+            moved |= self.branch_came(&root, head);
+        }
         self.explorer_step() || moved
     }
 
@@ -1984,10 +2012,9 @@ impl App {
                 }
             }
         }
-        let mut changed = false;
+        let changed = self.sync_rows();
         let mut came_back = false;
         for x in self.explorers.values_mut() {
-            changed |= x.sync(&mut self.engine);
             let came = x.take_back();
             came_back |= !came.is_empty();
             for (os, kept) in &came {
@@ -2086,6 +2113,12 @@ impl App {
         first.map(|x| x.shown(&mut self.engine)).unwrap_or_default()
     }
 
+    /// The rows of the Explorer of window OS now (a test reads them).
+    pub fn explorer_rows_in(&mut self, os: u64) -> Vec<File> {
+        let x = self.explorers.get(&os);
+        x.map(|x| x.shown(&mut self.engine)).unwrap_or_default()
+    }
+
     /// The row objects now (a test's handle to run a command on).
     pub fn explorer_objects(&mut self) -> Vec<(Obj<File>, File)> {
         let first = self.explorers.values().next();
@@ -2177,11 +2210,7 @@ impl App {
         for x in self.explorers.values_mut() {
             x.set_away(&away);
         }
-        let mut changed = false;
-        for x in self.explorers.values() {
-            changed |= x.sync(&mut self.engine);
-        }
-        changed
+        self.sync_rows()
     }
 
     /// A click on a part of the Explorer: the command ID of a row (a click, a menu) or of its head and cards, with the

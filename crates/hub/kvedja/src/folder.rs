@@ -112,11 +112,3 @@ fn watch_exit(pid: i32, within: Duration, tx: Sender<Heard>) -> villa::Result<()
     })
     .map(drop)
 }
-
-/// The nearest folder that exists on the way to PATH (its parent, or higher).
-pub fn nearest_existing(b: &saman::Blocking, path: &Path) -> PathBuf {
-    path.ancestors()
-        .skip(1)
-        .find(|d| eitri::fs::present(b, d))
-        .map_or_else(|| PathBuf::from("/"), Path::to_path_buf)
-}

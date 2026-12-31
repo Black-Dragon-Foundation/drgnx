@@ -53,6 +53,8 @@ struct Held {
     pic: Pic,
     /// The width in device pixels of the read that runs.
     asked: Option<u32>,
+    /// The file changed while that read ran: what it brings may be old, so the file is read once more.
+    again: bool,
     /// The colour that a clear part of the pixels was laid over.
     ground: u32,
     watches: Vec<eitri::watch::Watch>,
@@ -405,6 +407,7 @@ impl App {
         };
         match told {
             Told::Changed(_) => {
+                held.again = held.asked.is_some();
                 held.pic.why = "";
                 held.pic.shown.pixels = None;
                 true
@@ -427,6 +430,9 @@ impl App {
                         held.pic.shown.pixels = None;
                         held.pic.why = why;
                     }
+                }
+                if std::mem::take(&mut held.again) {
+                    (held.pic.why, held.pic.shown.pixels) = ("", None);
                 }
                 let old = std::mem::replace(&mut held.watches, watches);
                 self.drop_watches(old);

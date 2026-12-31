@@ -865,8 +865,8 @@ impl App {
             };
             return Some((want, Some(rope)));
         }
-        let window = self.window_of_tab(tab);
-        let project = window.and_then(|os| self.project_at(os));
+        // a page's tab has no pane of a file: the view knows its window
+        let project = self.project_at(v.os);
         let project = project.map(|p| p.root().to_path_buf());
         let root = match (&v.file, project) {
             (_, Some(root)) if v.file.as_ref().is_none_or(|p| p.starts_with(&root)) => root,

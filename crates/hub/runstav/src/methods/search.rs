@@ -2679,7 +2679,7 @@ fn of_the_search() -> Vec<Method> {
         method!(
             "search/text-model", SearchTextModel(TextModelParams) -> TextModelAnswer,
             size: Small,
-            classes: [User], writes: false, program: Never,
+            classes: [User], writes: false, program: Never at "settings",
             doc: "the model of the AI text: its licence, source and size, and whether it is here or being downloaded",
         ),
         method!(

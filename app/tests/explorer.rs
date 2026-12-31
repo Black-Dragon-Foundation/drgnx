@@ -1071,11 +1071,18 @@ fn the_explorers_filter_takes_the_keys_of_its_own_window_only(b) {
     common::draw(&mut app, b, 2);
     app.run_id(b, 2, "explorer.filter", serde_json::Value::Null);
     common::turn(&mut app, b, 2);
-    let all = lines(&mut app);
+    // each window has its own filter, and its own rows
+    let in_window = |app: &mut App, os| -> Vec<String> {
+        let rows = app.explorer_rows_in(os);
+        rows.iter().map(|f| f.line()).collect()
+    };
+    let all = in_window(&mut app, 1);
     common::type_keys(&mut app, b, 1, "fr");
-    assert_eq!(lines(&mut app), all, "window 1's keys went into the filter");
+    assert_eq!(in_window(&mut app, 1), all, "window 1's keys went into the filter");
+    assert_eq!(in_window(&mut app, 2), all, "window 1's keys went into the filter");
     common::type_keys(&mut app, b, 2, "fr");
-    assert_eq!(lines(&mut app).len(), 1, "{:?}", lines(&mut app));
+    assert_eq!(in_window(&mut app, 2).len(), 1, "{:?}", in_window(&mut app, 2));
+    assert_eq!(in_window(&mut app, 1), all, "the other window is not filtered");
     (stub, app, rt)
 }
 
@@ -1451,8 +1458,10 @@ fn a_row_that_comes_from_a_kept_listing_is_marked_in_each_window(b) {
     app.run_id(b, 2, "file.open", serde_json::json!({ "path": second }));
     read_done(b, &rt, &mut app, &second);
     assert_eq!(app.marked_folder_rows(), ["docs"]);
-    // the folder opens from its kept listing: no message of the hub follows
+    // the folder opens from its kept listing: no message of the hub follows. Each window opens its own
     click_row(b, &mut app, "docs");
+    let at = common::middle(&mut app, 2, "docs");
+    common::click(&mut app, b, 2, at);
     assert_eq!(app.selected_explorer_row(1).as_deref(), Some("a.rs"));
     assert_eq!(app.selected_explorer_row(2).as_deref(), Some("b.rs"));
     assert!(app.marked_folder_rows().is_empty());

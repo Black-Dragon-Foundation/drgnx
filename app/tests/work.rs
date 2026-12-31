@@ -109,3 +109,35 @@ fn a_label_is_taken_off_from_the_list_of_choices() {
     })
     .unwrap();
 }
+
+fn outline(title: &str) -> serde_json::Value {
+    let answer = OutlineAnswer {
+        version: 1,
+        rows: Capped::new(vec![row("task:a", title, &[])]).0,
+        ..OutlineAnswer::default()
+    };
+    serde_json::to_value(&answer).expect("an answer")
+}
+
+// Proves: two windows on two projects: each Work tab shows the tasks of its window's project, and a window that goes
+// to another project leaves the tasks of the other window as they are.
+#[test]
+fn each_window_shows_the_tasks_of_its_own_project() {
+    saman::entry(|b| {
+        let mut t = Bench::start(b, WIDE, &[]);
+        t.stub.answer("tasks/outline", outline("Release two"));
+        t.press(1, "work.open");
+        t.until("the task", |app| app.window_text(1).contains("Release two"));
+        t.second_window();
+        t.stub.answer("tasks/outline", outline("Another plan"));
+        t.goes_to(2, "other");
+        t.press(2, "work.open");
+        t.until("its task", |app| {
+            app.window_text(2).contains("Another plan")
+        });
+        assert!(!t.app.window_text(2).contains("Release two"));
+        assert!(t.app.window_text(1).contains("Release two"));
+        assert!(!t.app.window_text(1).contains("Another plan"));
+    })
+    .unwrap();
+}
