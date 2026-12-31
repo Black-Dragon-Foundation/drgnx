@@ -62,7 +62,11 @@ fn all_in(ink: Ink, text: &str) -> Vec<Part> {
 }
 
 /// ROWS of a table as lines of code: each column is as wide as its widest cell.
-fn in_columns(rows: &[Vec<String>]) -> String {
+fn in_columns(rows: &[Vec<markdown::Cell>]) -> String {
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| r.iter().map(markdown::Cell::words).collect())
+        .collect();
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let wide = |c: usize| {
         let cells = rows.iter().filter_map(|r| r.get(c));

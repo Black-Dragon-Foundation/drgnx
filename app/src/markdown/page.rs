@@ -11,7 +11,7 @@ use mynd::{Ink, Obj, Pad, Role, Size, Style, Ui};
 use smidja::{Origin as By, TabId};
 use tafl::List;
 
-use super::{Block, Row};
+use super::{Block, Cell, Row};
 use crate::frame::App;
 use crate::models::Keep;
 
@@ -101,14 +101,14 @@ fn install(docs: &mut mynd::Documents, name: &str, list: List<PageRow>) {
 fn draw(ui: &mut Ui, it: Obj<PageRow>) {
     ui.switch(
         move |r| it.row(r),
-        |ui, row| {
+        move |ui, row| {
             let Keep(row) = row;
             let left = f32::from(row.quote) * size::S3;
             let inside = |ui: &mut Ui| {
                 if let Some(note) = row.note {
                     ui.label(note).style(Style::LabelStrong).colour(T::Accent);
                 }
-                block(ui, &row.block);
+                block(ui, it, &row.block);
             };
             // a quote has its bar at the left, from row to row with no gap
             let quoted = row.quote > 0;
@@ -160,20 +160,68 @@ fn lines(ui: &mut Ui, lines: &[String]) {
     .round(T::RBtn);
 }
 
-fn block(ui: &mut Ui, block: &Block) {
+/// The words of a cell or a heading in STYLE, which makes the strong runs: the part PART of the row for a selection
+/// and for a click on a link.
+fn styled(ui: &mut Ui, runs: &[(Ink, String)], style: Style, part: usize) {
+    let runs: Vec<(Ink, String)> = runs
+        .iter()
+        .map(|(ink, t)| {
+            let ink = if *ink == Ink::Strong {
+                Ink::Plain
+            } else {
+                *ink
+            };
+            (ink, t.clone())
+        })
+        .collect();
+    ui.rich(&runs)
+        .style(style)
+        .width(Size::Fill(1.0))
+        .wrap()
+        .selectable(part);
+}
+
+/// A table: a row of cells for each row, the first one the header's. Each cell is a part of the page's row.
+fn table(ui: &mut Ui, rows: &[Vec<Cell>]) {
+    ui.column(|ui| {
+        let mut part = 0;
+        for (i, row) in rows.iter().enumerate() {
+            let mut drawn = ui.row(|ui| {
+                for cell in row {
+                    let style = if i == 0 {
+                        Style::LabelStrong
+                    } else {
+                        Style::Label
+                    };
+                    styled(ui, &cell.runs, style, part);
+                    part += 1;
+                }
+            });
+            drawn.gap(Lp(size::S3)).width(Size::Fill(1.0));
+            if i == 0 {
+                drawn.rule_below(T::BorderSubtle);
+            }
+        }
+    })
+    .gap(Lp(size::S1))
+    .width(Size::Fill(1.0));
+}
+
+fn block(ui: &mut Ui, it: Obj<PageRow>, block: &Block) {
     match block {
         Block::Words {
             head: head @ 1..,
             runs,
             ..
         } => {
-            let text: String = runs.iter().map(|(_, t)| t.as_str()).collect();
             let style = match head {
                 1 => Style::Display,
                 2 => Style::State,
                 _ => Style::LabelStrong,
             };
-            ui.label(&text).style(style).role(Role::Heading).wrap();
+            ui.column(|ui| styled(ui, runs, style, 0))
+                .role(Role::Heading)
+                .width(Size::Fill(1.0));
         }
         Block::Words {
             runs,
@@ -204,30 +252,21 @@ fn block(ui: &mut Ui, block: &Block) {
             })
             .width(Size::Fill(1.0));
         }
-        Block::Code { lines: code, .. } => lines(ui, code),
-        Block::Html(html) => lines(ui, html),
-        Block::Table(rows) => {
-            ui.column(|ui| {
-                for (i, row) in rows.iter().enumerate() {
-                    let mut drawn = ui.row(|ui| {
-                        for cell in row {
-                            let style = if i == 0 {
-                                Style::LabelStrong
-                            } else {
-                                Style::Label
-                            };
-                            ui.label(cell).style(style).width(Size::Fill(1.0)).wrap();
-                        }
-                    });
-                    drawn.gap(Lp(size::S3)).width(Size::Fill(1.0));
-                    if i == 0 {
-                        drawn.rule_below(T::BorderSubtle);
-                    }
-                }
-            })
-            .gap(Lp(size::S1))
-            .width(Size::Fill(1.0));
+        Block::Code {
+            lines: code, first, ..
+        } => {
+            if *first {
+                ui.row(|ui| {
+                    ui.label("Copy").style(Style::LinkSmall);
+                })
+                .press("view.copy-code", Some(it.erase()))
+                .role(Role::Button)
+                .label("Copy the code");
+            }
+            lines(ui, code);
         }
+        Block::Html(html) => lines(ui, html),
+        Block::Table(rows) => table(ui, rows),
         Block::Picture { alt, target } => {
             let name = if alt.is_empty() { "Picture" } else { alt };
             ui.label(&format!("{name}: {target}"))
@@ -527,6 +566,15 @@ bod::command! {
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
     handler: |_cx, _args| Ok(serde_json::json!({ "view": "page-beside" })),
+}
+
+bod::command! {
+    id: "view.copy-code",
+    title: "Copy the code",
+    doc: "Copy the code block of a Markdown page, from its button.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::KeyOnly,
+    handler: |_cx, _args| Ok(serde_json::json!({ "view": "copy-code" })),
 }
 
 bod::command! {

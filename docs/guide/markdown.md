@@ -10,9 +10,10 @@ beside a page moves with it. The tab of a page has the book and "(page)" in its 
 The editor gets nothing from the network for a page: a picture shows its name and address, and HTML shows as its own
 text. The page is for reading.
 
-- **Select and copy:** drag over the words; `Ctrl+C` copies them as read, `Ctrl+A` takes the whole page. Headings,
-  tables and code are copied when a selection goes over them; a selection does not start in them.
-- **Links:** a click follows a link. A web or mail address goes to your browser and a notice shows the address. When
+- **Select and copy:** drag over the words; `Ctrl+C` copies them as read, `Ctrl+A` takes the whole page. A selection
+  starts in the words, a heading or a table's cell; code is copied when a selection goes over it, or with the Copy
+  button above the block.
+- **Links:** a click follows a link, also in a heading or a table. A web or mail address goes to your browser and a notice shows the address. When
   the words of a link name another host than it goes to, or the host has letters that are not ASCII, the first click
   only tells you and the second one opens it. A path opens the file in drgnx, at its line for `#L12`; a link does not
   leave the project, and no file is started. `#heading` goes to a heading of the same page. Other kinds of address

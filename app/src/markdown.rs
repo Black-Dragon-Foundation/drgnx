@@ -34,11 +34,13 @@ pub(crate) enum Block {
         task: Option<bool>,
         deep: u32,
     },
+    /// FIRST: the block's first row (a long block is several rows); the copy button stands there.
     Code {
         language: String,
         lines: Vec<String>,
+        first: bool,
     },
-    Table(Vec<Vec<String>>),
+    Table(Vec<Vec<Cell>>),
     /// HTML of the file as its own text: nothing in a file is hidden from the reader.
     Html(Vec<String>),
     Picture {
@@ -46,6 +48,41 @@ pub(crate) enum Block {
         target: String,
     },
     Rule,
+}
+
+/// One cell of a table: its words, and the targets of the runs that are links, by the run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Cell {
+    pub runs: Runs,
+    pub links: Vec<(usize, String)>,
+}
+
+impl Cell {
+    /// The words of the cell.
+    pub(crate) fn words(&self) -> String {
+        self.runs.iter().map(|(_, t)| t.as_str()).collect()
+    }
+}
+
+/// TEXT goes to RUNS in the look INK, joined to the last run when its look and its TARGET are the same.
+fn add(
+    runs: &mut Runs,
+    links: &mut Vec<(usize, String)>,
+    ink: Ink,
+    text: &str,
+    target: Option<String>,
+) {
+    let goes_on = links.last().filter(|(n, _)| *n + 1 == runs.len());
+    let same_target = goes_on.map(|(_, t)| t) == target.as_ref();
+    match runs.last_mut() {
+        Some((last, said)) if *last == ink && same_target => said.push_str(text),
+        _ => {
+            if let Some(target) = target {
+                links.push((runs.len(), target));
+            }
+            runs.push((ink, text.to_owned()));
+        }
+    }
 }
 
 /// One row and the lines of the source that it came from, from 0; `to` is after the last one.
@@ -153,16 +190,17 @@ struct Reads {
     task: Option<bool>,
     /// The open code or HTML block: its language, its text and its first line.
     code: Option<(Option<String>, String, u32)>,
-    table: Option<(Vec<Vec<String>>, u32)>,
+    table: Option<(Vec<Vec<Cell>>, u32)>,
     picture: Option<(String, String, u32)>,
 }
 
 impl Reads {
     fn ink(&self) -> Ink {
-        if self.strong > 0 {
-            Ink::Strong
-        } else if self.link.last().is_some_and(|t| links::followable(t)) {
+        // a link looks like one, also in strong words, headings and tables
+        if self.link.last().is_some_and(|t| links::followable(t)) {
             Ink::Link
+        } else if self.strong > 0 {
+            Ink::Strong
         } else if self.italic > 0 {
             Ink::Italic
         } else if self.gone > 0 {
@@ -177,26 +215,16 @@ impl Reads {
             alt.push_str(text);
             return;
         }
+        let target = self.link.last().filter(|t| links::followable(t)).cloned();
         if let Some((rows, _)) = &mut self.table
             && let Some(cell) = rows.last_mut().and_then(|r| r.last_mut())
         {
-            cell.push_str(text);
+            add(&mut cell.runs, &mut cell.links, ink, text, target);
             return;
         }
         let at = self.at.get_or_insert((from, to));
         at.1 = at.1.max(to);
-        let target = self.link.last().filter(|t| links::followable(t)).cloned();
-        let goes_on = self.links.last().filter(|(n, _)| *n + 1 == self.runs.len());
-        let same_target = goes_on.map(|(_, t)| t) == target.as_ref();
-        match self.runs.last_mut() {
-            Some((last, said)) if *last == ink && same_target => said.push_str(text),
-            _ => {
-                if let Some(target) = target {
-                    self.links.push((self.runs.len(), target));
-                }
-                self.runs.push((ink, text.to_owned()));
-            }
-        }
+        add(&mut self.runs, &mut self.links, ink, text, target);
     }
 
     fn push(&mut self, block: Block, from: u32, to: u32) {
@@ -243,12 +271,13 @@ impl Reads {
     fn block_of_lines(&mut self, language: Option<String>, text: &str, from: u32, fence: u32) {
         let lines: Vec<String> = text.trim_end().split('\n').map(shown).collect();
         let mut at = from + fence;
-        for some in lines.chunks(LINES) {
+        for (n, some) in lines.chunks(LINES).enumerate() {
             let to = at + some.len() as u32;
             let block = match &language {
                 Some(language) => Block::Code {
                     language: language.clone(),
                     lines: some.to_vec(),
+                    first: n == 0,
                 },
                 None => Block::Html(some.to_vec()),
             };
@@ -319,7 +348,7 @@ impl Reads {
             }
             Tag::TableCell => {
                 if let Some(row) = self.table.as_mut().and_then(|t| t.0.last_mut()) {
-                    row.push(String::new());
+                    row.push(Cell::default());
                 }
             }
             Tag::FootnoteDefinition(label) => {

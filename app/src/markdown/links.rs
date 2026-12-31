@@ -9,7 +9,7 @@ use smidja::{Origin as By, TabId};
 use tidindi::{DedupTag, Level, Notice};
 
 use super::page::KIND;
-use super::{Block, Row};
+use super::{Block, Cell, Row};
 use crate::frame::{App, Changed};
 
 /// The words of a row as they are copied.
@@ -18,12 +18,29 @@ fn words_of(block: &Block) -> String {
         Block::Words { runs, .. } => runs.iter().map(|(_, t)| t.as_str()).collect(),
         Block::Code { lines, .. } | Block::Html(lines) => lines.join("\n"),
         Block::Table(rows) => {
-            let lines: Vec<String> = rows.iter().map(|r| r.join("\t")).collect();
+            let lines: Vec<String> = rows
+                .iter()
+                .map(|r| r.iter().map(Cell::words).collect::<Vec<_>>().join("\t"))
+                .collect();
             lines.join("\n")
         }
         Block::Picture { alt, target } => format!("{alt}: {target}"),
         Block::Rule => "---".to_owned(),
     }
+}
+
+/// The lines of the code block that starts in row AT, over all of its rows.
+fn code_from(rows: &[Row], at: usize) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for (i, row) in rows.iter().enumerate().skip(at) {
+        match &row.block {
+            Block::Code { lines, first, .. } if i == at || !first => {
+                out.extend(lines.iter().map(String::as_str));
+            }
+            _ => break,
+        }
+    }
+    out.join("\n")
 }
 
 /// What a copy of the rows from FROM to TO (each a row and a byte in its words) is: each row is a line, and a row of a
@@ -47,11 +64,52 @@ fn between(rows: &[Row], (first, start): (usize, usize), (last, end): (usize, us
     out.join("\n")
 }
 
+/// Where byte AT of the part PART of a row is in the row's words: a table's cells are its parts.
+fn in_words(block: &Block, part: usize, at: usize) -> usize {
+    let Block::Table(rows) = block else {
+        return at;
+    };
+    let before = rows.iter().flatten().take(part);
+    before.map(|c| c.words().len() + 1).sum::<usize>() + at
+}
+
+/// The part and the byte of the last place of a row.
+fn last_place(block: &Block) -> (usize, usize) {
+    match block {
+        Block::Table(rows) => {
+            let cells = rows.iter().flatten().count();
+            let last = rows.iter().flatten().last();
+            (cells.saturating_sub(1), last.map_or(0, |c| c.words().len()))
+        }
+        block => (0, words_of(block).len()),
+    }
+}
+
 /// The words and the target of the link at byte AT of the row's words.
 fn link_at(block: &Block, at: usize) -> Option<(&str, &str)> {
-    let Block::Words { runs, links, .. } = block else {
-        return None;
-    };
+    match block {
+        Block::Words { runs, links, .. } => run_link(runs, links, at),
+        Block::Table(rows) => {
+            let mut start = 0;
+            for cell in rows.iter().flatten() {
+                let len = cell.words().len();
+                if at >= start && at < start + len {
+                    return run_link(&cell.runs, &cell.links, at - start);
+                }
+                start += len + 1;
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The words and the target of the link at byte AT of RUNS.
+fn run_link<'a>(
+    runs: &'a [(mynd::Ink, String)],
+    links: &'a [(usize, String)],
+    at: usize,
+) -> Option<(&'a str, &'a str)> {
     let mut end = 0;
     let n = runs.iter().position(|(_, t)| {
         end += t.len();
@@ -188,7 +246,7 @@ impl App {
     fn page_spot(&self, tab: u64, spot: Spot) -> Option<(usize, usize)> {
         let v = self.readings.open.get(&tab)?;
         let row = v.own.iter().position(|(_, o)| o.key() == spot.row)?;
-        Some((row, spot.at))
+        Some((row, in_words(&v.rows.get(row)?.block, spot.part, spot.at)))
     }
 
     /// A press on the words of window OS was held by the list NAME: when it is a page, its tab works from now on.
@@ -402,10 +460,10 @@ impl App {
         if ev.ctrl && !ev.shift && matches!(ev.key, KeyCode::Char('a')) {
             let v = self.readings.open.get(&tab)?;
             let (first, last) = (v.own.first()?.1.key(), v.own.last()?.1.key());
-            let end = words_of(&v.rows.last()?.block).len();
-            let spot = |row, at| Spot { row, part: 0, at };
+            let (part, end) = last_place(&v.rows.last()?.block);
+            let spot = |row, part, at| Spot { row, part, at };
             let docs = self.docs.documents();
-            docs.pick_words(os, &name, spot(first, 0), spot(last, end));
+            docs.pick_words(os, &name, spot(first, 0, 0), spot(last, part, end));
             return Some(self.dirty(os));
         }
         if ev.ctrl {
@@ -431,6 +489,18 @@ impl App {
                 Some(self.dirty(os))
             }
             _ => None,
+        }
+    }
+
+    /// `view.copy-code`: the code block whose first row is the object ARG, to the clipboard of window OS.
+    pub(crate) fn copy_code(&mut self, os: u64, arg: Option<tafl::AnyObj>) -> Changed {
+        let found = self.readings.open.values().find_map(|v| {
+            let at = v.own.iter().position(|(_, o)| Some(o.erase()) == arg)?;
+            Some(code_from(&v.rows, at))
+        });
+        match found {
+            Some(code) => self.copied_words(os, &code),
+            None => Changed::Nothing,
         }
     }
 

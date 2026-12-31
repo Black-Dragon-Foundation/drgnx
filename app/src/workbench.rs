@@ -1418,6 +1418,7 @@ impl App {
                     Err(e) => self.command_failed_in(os, id, &e),
                 }
             }
+            "view.copy-code" => self.copy_code(os, arg),
             "view.edit-here" => match self.edit_here(os) {
                 Ok(()) => self.all_dirty(),
                 Err(e) => self.command_failed_in(os, id, &e),
