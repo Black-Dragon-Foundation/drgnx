@@ -1025,7 +1025,8 @@ impl App {
                     view,
                     ..
                 } => {
-                    let mut r = row(command, title).on(view.is_some() && view == shown);
+                    let own = view.map(|v| self.side_doc(os, &v));
+                    let mut r = row(command, title).on(own.is_some() && own == shown);
                     r.icon = icon;
                     Some(r)
                 }

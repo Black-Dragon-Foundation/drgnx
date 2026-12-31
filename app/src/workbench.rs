@@ -25,6 +25,7 @@ use crate::models::workbench::Tab;
 use crate::nav::FileStatus;
 use crate::project::Wanted;
 use crate::restore::kept;
+use crate::side::SideView;
 
 /// What a file command says that the editor cannot do yet.
 fn not_yet() -> villa::Error {
@@ -481,6 +482,11 @@ impl App {
     /// OS window ID is gone: its documents, its view and its workbench window go.
     pub(crate) fn close_window_docs(&mut self, id: u64) {
         self.docs.close_window(&mut self.engine, id);
+        if let Some(&w) = self.wins.get(&id) {
+            for name in SideView::ALL.into_iter().filter_map(|k| k.own(w)) {
+                self.docs.documents().unregister(&name);
+            }
+        }
         self.views.close(&mut self.engine, id);
         self.chrome.close(id);
         // the layout forgets the window and its tabs; the places of the run have them already. The last one stays: the
