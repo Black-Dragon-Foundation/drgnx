@@ -1,0 +1,21 @@
+# The language part of the Tree-sitter query extension.
+schema = 1
+summary = "Tree-sitter query support"
+
+[files]
+extensions = ["scm"]
+
+[[grammars]]
+name = "query"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-query"
+commit = "c92c0dc9a685373e0e74cd81efc38dd19dd85199"
+tree_sha256 = "56d17552c001a73546078fb31b26d7db455b6611e798a687883bd51e95d593ed"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = ";"

@@ -1,0 +1,22 @@
+# The language part of the WIT extension.
+schema = 1
+summary = "WIT support"
+
+[files]
+extensions = ["wit"]
+
+[[grammars]]
+name = "wit"
+repo = "https://github.com/bytecodealliance/tree-sitter-wit"
+commit = "da195e4e3a670187abdddee948a115dbe30ebc21"
+tree_sha256 = "98f57913af5f6105edb3e15fea2b0254a62010201240439cee711037fe381b2a"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "//"
+block = ["/*", "*/"]

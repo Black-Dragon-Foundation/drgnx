@@ -1,0 +1,10 @@
+# What every part of the Diff and patch extension shares.
+schema = 1
+id = "diff"
+name = "Diff and patch"
+version = "1"
+license = "GPL-3.0-or-later"
+maintainers = ["drgnx"]
+
+[parts]
+language = "pack.toml"
