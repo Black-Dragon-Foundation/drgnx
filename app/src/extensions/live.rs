@@ -124,6 +124,8 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         "A newer one comes with the download. Yours stays.".to_owned()
     } else if row.needs_compiler {
         "Not for this computer yet.".to_owned()
+    } else if let Some(note) = &row.note {
+        note.clone()
     } else if row.parser_missing {
         "No parser yet: no colours or definitions.".to_owned()
     } else if stands == Stands::Available && !size.is_empty() {
@@ -513,6 +515,7 @@ mod tests {
             size: 2_900_000,
             needs_compiler: false,
             parser_missing: false,
+            note: None,
             reason: (state == ShelfState::Failed).then(|| "no answer".to_owned()),
             address: None,
             asks_more: None,
