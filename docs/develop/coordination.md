@@ -1436,7 +1436,8 @@ to the gate (`set_cap`) before it reads any cell, and records it in the session'
 whether the lock is held). A hub that did not start a session reads the row at its own start, before it serves
 (`manager::restore_locks`), so a job's socket, a settled card and a queued step of that session are judged as before. A
 manager's worker gets its delegation back with it; with no delegation to read it stays chat only. A session with no
-row, or a row that says no lock, can only chat until its next start.
+row, or a row that says no lock, can only chat until its next start. A job that still runs after its manager's worker
+ended can only chat after a restart of the hub.
 
 **Grant records (the browser rows).** A matrix card is otherwise one answer to one question, so a retry after a yes
 would make a new card. For `browser`, `browser.web` and `browser.private` the user's yes is a `grant` entity of

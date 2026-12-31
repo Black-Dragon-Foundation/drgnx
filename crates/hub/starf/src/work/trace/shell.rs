@@ -271,20 +271,56 @@ impl Traces {
     }
 }
 
+/// The most offers of one session that hold a thread of the hub's blocking pool at once. A thread is held by a
+/// hand-off and then by its trace, which lives as long as its command does (a background command's too; a whole tree's
+/// as long as the session). All of the hub's blocking work shares that pool, and a program in the sandbox can open
+/// connections and say nothing.
+pub(super) const OFFERS_MOST: usize = 32;
+
 /// Accept on SESSION's socket until it ends; each offer is answered off the async threads.
 async fn serve(listener: tokio::net::UnixListener, st: Arc<SessionTrace>) {
+    let places = Arc::new(tokio::sync::Semaphore::new(OFFERS_MOST));
+    accept_offers(listener, st.sid.clone(), places, move || {
+        let open = st.open_command();
+        let me = st.clone();
+        move |b: &saman::Blocking, stream| me.offered(b, stream, open)
+    })
+    .await;
+}
+
+/// Accept on LISTENER until it ends. A connection that finds one of PLACES free gets a thread of its own, which runs
+/// what ANSWER makes for it and holds the place until that ends. Any other is closed at once: the traced side reads an
+/// end of the stream and runs untraced, as with no supervisor.
+pub(super) async fn accept_offers<F>(
+    listener: tokio::net::UnixListener,
+    sid: String,
+    places: Arc<tokio::sync::Semaphore>,
+    mut answer: impl FnMut() -> F,
+) where
+    F: FnOnce(&saman::Blocking, std::os::unix::net::UnixStream) + Send + 'static,
+{
+    let mut told = false;
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             return;
         };
+        let Ok(place) = places.clone().try_acquire_owned() else {
+            if !std::mem::replace(&mut told, true) {
+                tracing::warn!(
+                    sid,
+                    "trace: {OFFERS_MOST} commands of the session are traced or wait; more run untraced"
+                );
+            }
+            continue;
+        };
         let Ok(stream) = stream.into_std() else {
             continue;
         };
-        let open = st.open_command();
-        let me = st.clone();
+        let offered = answer();
         saman::spawn_blocking("trace:offer", move |b| {
+            let _place = place;
             if stream.set_nonblocking(false).is_ok() {
-                me.offered(b, stream, open);
+                offered(b, stream);
             }
         })
         .detach("the offer is answered on its own thread");

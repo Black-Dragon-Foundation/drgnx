@@ -529,6 +529,30 @@ async fn block_a_worker() -> (std::sync::mpsc::Sender<()>, Spawned<()>) {
     (hold, blocker)
 }
 
+/// F as a task named NAME, and when it was first polled, counted from BEGAN: a red then says whether the task ran at
+/// all. It is spawned from the test's thread, so it goes to the runtime's queue, which the free worker takes from, and
+/// not to the blocked one.
+fn spawn_noted<F>(
+    name: &'static str,
+    began: stund::real::Instant,
+    f: F,
+) -> (Arc<std::sync::OnceLock<Duration>>, Spawned<F::Output>)
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let polled = Arc::new(std::sync::OnceLock::new());
+    let mine = polled.clone();
+    let task = spawn_untracked(name, async move {
+        annall::done(
+            mine.set(stund::real::instant().saturating_duration_since(began)),
+            "set",
+        );
+        f.await
+    });
+    (polled, task)
+}
+
 /// A worker held by a blocking call in a task the clock does not track never parks, and the worker that runs the
 /// settle parks between its looks, which wakes the settle each time (and, through the runtime, the other worker). That
 /// worker polled no tracked task, so it holds no wake of one: the settle ends at once, nothing named busy (it held the
@@ -539,10 +563,18 @@ fn a_settle_ends_at_once_while_an_untracked_task_holds_a_worker() {
         on_virtual(async {
             let (hold, _blocker) = block_a_worker().await;
             let began = stund::real::instant();
-            let settle = spawn_untracked("test:settle", settle_real(Duration::from_secs(2), &[]));
+            let (polled, settle) = spawn_noted(
+                "test:settle",
+                began,
+                settle_real(Duration::from_secs(2), &[]),
+            );
             let out = real_timeout(Duration::from_secs(4), settle).await;
             hold.send(()).unwrap();
-            let settled = out.expect("the settle ends").unwrap();
+            let settled = out
+                .unwrap_or_else(|e| {
+                    panic!("the settle ends: {e:?}, first polled {:?}", polled.get())
+                })
+                .unwrap();
             assert!(settled.busy.is_empty(), "{settled:?}");
             assert!(
                 stund::real::instant().saturating_duration_since(began) < Duration::from_secs(1),
@@ -560,10 +592,14 @@ fn an_advance_ends_at_once_while_an_untracked_task_holds_a_worker() {
         on_virtual(async {
             let (hold, _blocker) = block_a_worker().await;
             let began = stund::real::instant();
-            let moved = spawn_untracked("test:advance", advance(Duration::ZERO));
+            let (polled, moved) = spawn_noted("test:advance", began, advance(Duration::ZERO));
             let out = real_timeout(BUSY_AFTER * 2, moved).await;
             hold.send(()).unwrap();
-            let advanced = out.expect("the advance ends").unwrap();
+            let advanced = out
+                .unwrap_or_else(|e| {
+                    panic!("the advance ends: {e:?}, first polled {:?}", polled.get())
+                })
+                .unwrap();
             assert!(advanced.busy.is_empty(), "{advanced:?}");
             assert!(
                 stund::real::instant().saturating_duration_since(began) < BUSY_AFTER,
