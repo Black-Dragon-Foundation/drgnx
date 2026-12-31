@@ -101,7 +101,8 @@ Each move has a twin that selects: `cursor.NAME` and `select.NAME`. With several
 | put the cursor in the middle of the view, then at the top, then at the bottom | `cursor.view-spot` | | `M-r` |
 | select the line | `select.line` | `ctrl+k l` | |
 | select the paragraph | `select.paragraph` | | `M-h` |
-| fold or unfold the block | `fold.toggle`, `fold.close`, `fold.open` | `ctrl+k ctrl+l`, `ctrl+{`, `ctrl+}` | `C-c C-f` |
+| fold or unfold the block | `fold.toggle`, `fold.close`, `fold.open` | `ctrl+k ctrl+l`, `ctrl+{`, `ctrl+}` | `C-c C-f`, `C-c @ C-h`, `C-c @ C-s` |
+| fold or unfold every block | `fold.all`, `fold.none` | `ctrl+k ctrl+0`, `ctrl+k ctrl+j` | `C-c @ C-t`, `C-c @ C-a` |
 
 A bracket is found by the text alone: a bracket in a comment or in quotes counts too. With the cursor at no bracket,
 `cursor.bracket` goes to the end of the pair around it.
