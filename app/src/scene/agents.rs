@@ -87,6 +87,23 @@ pub(super) fn asks(name: &str, minutes: u32, commands: &[&str]) -> villa::Result
     agent(name, minutes, more)
 }
 
+/// The agent NAME asks to run a command with values that its card does not show.
+fn asks_values(name: &str) -> villa::Result<AgentRow> {
+    let own = json!({
+        "id": 1, "title": MIGRATE, "kind": "execute", "options": options(),
+        "unshown": [
+            "description: Move the store to version 14",
+            "run_in_background: true",
+            "timeout: 600000",
+        ],
+    });
+    agent(
+        name,
+        0,
+        json!({ "needs_you": true, "working": true, "requests": [own] }),
+    )
+}
+
 /// The agent NAME asks for a change of LINES lines in a file.
 pub(super) fn asks_change(name: &str, lines: usize) -> villa::Result<AgentRow> {
     let mut change = vec![
@@ -193,6 +210,11 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
                 20,
                 json!({ "life": { "state": "did-not-start", "why": "login expired" } }),
             )?,
+        ],
+        "values" | "valuesopen" => vec![
+            asks_values("Claude")?,
+            codex?,
+            works("Antigravity", 6, "Running tests")?,
         ],
         "ask" | "askkeys" => vec![
             asks("Claude", 0, &[MIGRATE, "delete old-table.sql?"])?,
@@ -443,6 +465,9 @@ pub(super) fn draw(
         }
         "raise" => {
             app.agents_command(WINDOW, "agent.raise-budget", None)?;
+        }
+        "valuesopen" => {
+            app.agents_command(WINDOW, "agent.ask-values", None)?;
         }
         "end" => app.ask_before_end(WINDOW, "Codex", &runs()?),
         "endone" => app.ask_before_end(WINDOW, "Codex", &runs()?[..1]),

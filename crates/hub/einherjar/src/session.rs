@@ -147,6 +147,8 @@ struct Pending {
     pass: Option<verk::pair::PairWrite>,
     /// What the card says besides the request.
     note: Option<&'static str>,
+    /// The values of the input that the card does not show ([`hub_call::unshown`]).
+    unshown: Vec<String>,
 }
 
 impl Pending {
@@ -226,6 +228,8 @@ pub(crate) struct RequestFacts {
     /// The change that it asks for, line by line.
     pub change: Vec<String>,
     pub note: Option<String>,
+    /// The values of the input that the card does not show, secrets masked.
+    pub unshown: Vec<String>,
 }
 
 /// The files a tool call's `locations` name.
@@ -1254,6 +1258,7 @@ impl Session {
                     options: p.public.options.clone(),
                     change: hub_call::change_lines(tool.and_then(|t| t.get("content"))),
                     note: p.note.map(str::to_owned),
+                    unshown: p.unshown.clone(),
                 })
             })
             .collect();

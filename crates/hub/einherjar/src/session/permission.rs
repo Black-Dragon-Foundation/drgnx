@@ -3,7 +3,7 @@
 
 use sha2::Digest as _;
 
-use super::hub_call::HubCall;
+use super::hub_call::{HubCall, change_lines, unshown};
 use super::*;
 
 impl Session {
@@ -396,6 +396,24 @@ impl Session {
 
     /// A request the user answers: it waits in the snapshot, under CARD's id when the matrix asked through one.  When
     /// TURN, the turn it came in, was cancelled or is over by now, nobody would answer it: it is answered cancelled.
+    /// [`unshown`] of the tool call CALL of a request. A request can name a call with no input of its own (Codex, for
+    /// a tool of a server): then the input is the one of the call as it was reported.
+    fn values_not_shown(&self, call: &Value) -> Vec<String> {
+        let raw = call.get("rawInput").cloned().or_else(|| {
+            let id = call.get("toolCallId").and_then(Value::as_str)?;
+            let st = lock(&self.state);
+            let entry = st.tools.get(id).and_then(|&i| st.entries.get(i))?;
+            entry.rest.get("rawInput").cloned()
+        });
+        let title = call
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let paths = call.as_object().map(super::locations).unwrap_or_default();
+        let change = change_lines(call.get("content"));
+        unshown(raw.as_ref(), title, &paths, &change)
+    }
+
     pub(super) fn hold_permission(
         self: &Arc<Self>,
         req: &Value,
@@ -409,8 +427,10 @@ impl Session {
             Held::Pairing => (true, false, None),
             Held::Step { listed_file, pass } => (false, listed_file, pass),
         };
-        // an editor never gets a tool call's raw input (a Write carries the file)
+        // an editor never gets a tool call's raw input (a Write carries the file), only the values that its card
+        // would not show otherwise
         let asked = self.grant_step(req.get("toolCall"));
+        let unshown = req.get("toolCall").map(|t| self.values_not_shown(t));
         let tool = req.get("toolCall").cloned().map(|mut t| {
             if let Some(o) = t.as_object_mut() {
                 o.remove("rawInput");
@@ -456,6 +476,7 @@ impl Session {
             once,
             pass,
             note,
+            unshown: unshown.unwrap_or_default(),
         };
         // the request is this process's doing: the row takes it only while it runs this process; held, it is in the
         // snapshot under the same lock as the core's step

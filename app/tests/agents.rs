@@ -522,6 +522,37 @@ fn a_long_command_says_that_more_follows(b) {
     t
 }
 
+// Proves: a card says how many values of the request it does not show; a click on the line adds them, another one hides
+// them, the next question starts with them hidden, and no click answers.
+fn a_card_opens_the_values_that_it_does_not_show(b) {
+    let ask = |id: u64| {
+        json!({"id": id, "title": format!("cargo test -p {id}"), "kind": "execute",
+            "unshown": ["description: Run the tests", "timeout: 600000"],
+            "options": [{"id": "yes", "name": "Yes", "kind": "allow_once"}]})
+    };
+    let row = |id| agent("a", "Claude", &json!({"needs_you": true, "requests": [ask(id)]}));
+    let mut t = Bench::start(b, WIDE, &[row(1)]);
+    let line = "2 more values that this card does not show";
+    t.says(line);
+    assert!(!says(&t.app, 1, "description: Run the tests"));
+    t.click(1, line);
+    t.turn();
+    assert!(says(&t.app, 1, "description: Run the tests"));
+    assert!(says(&t.app, 1, "timeout: 600000"));
+    t.click(1, line);
+    t.turn();
+    assert!(!says(&t.app, 1, "description: Run the tests"));
+    t.click(1, line);
+    t.turn();
+    t.answers(&[row(2)], &[]);
+    t.event(&["a"]);
+    t.says("cargo test -p 2");
+    t.says(line);
+    assert!(!says(&t.app, 1, "description: Run the tests"));
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
 // Proves: the agents of another project take one line, and are not in the list; the line says that there are more such
 // projects.
 fn agents_of_another_project_are_one_line(b) {

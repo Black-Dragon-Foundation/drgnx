@@ -163,6 +163,7 @@ impl App {
                     docs.want_list(os, &list::card(os));
                 }
             }
+            "agent.ask-values" => self.toggle_ask_values(os)?,
             "agent.dialog-no" => {
                 self.close_question(os);
             }
@@ -523,6 +524,17 @@ impl App {
             key: Some(DedupTag("agents:connect".to_owned())),
             ..Notice::default()
         });
+    }
+
+    /// The card of the question of the selected agent shows the values that it leaves out, or hides them again.
+    fn toggle_ask_values(&mut self, os: u64) -> villa::Result<()> {
+        let row = self.agent_of(os, None)?;
+        let key = self.team.asked(&row).next().map(|a| super::key_of(&row, a));
+        if let Some(v) = self.team.views.get_mut(&os) {
+            v.values = if v.values == key { None } else { key };
+            v.dirty = true;
+        }
+        Ok(())
     }
 
     /// The question over the panel of window OS closes, and the panel has the keys.
@@ -1308,6 +1320,12 @@ agent_command!(
     "agent.show-more",
     "Show more of what the agent asks for",
     "Go on in a command that is longer than the card of the question. Only while the question shows.",
+    KeyOnly
+);
+agent_command!(
+    "agent.ask-values",
+    "Show the values that the card leaves out",
+    "Add to the card of the question the values of the request that it does not show, or hide them again.",
     KeyOnly
 );
 agent_command!(

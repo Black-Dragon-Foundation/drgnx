@@ -249,6 +249,9 @@ pub struct RowRequest {
     /// What the user should know before the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The values of the request that title, detail and change do not show, each as `name: value`, secrets masked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unshown: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

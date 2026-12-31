@@ -671,6 +671,21 @@ pub(crate) fn ask_lines(ask: &RowRequest) -> Vec<(String, bool)> {
     lines
 }
 
+/// The line of the card of ASK about the values that it does not show; empty when it shows all.
+pub(crate) fn more_values(ask: &RowRequest) -> String {
+    match ask.unshown.len() {
+        0 => String::new(),
+        1 => "1 more value that this card does not show".to_owned(),
+        n => format!("{n} more values that this card does not show"),
+    }
+}
+
+/// The lines of those values, for a card that the user opened them in.
+pub(crate) fn value_lines(ask: &RowRequest) -> Vec<(String, bool)> {
+    let lines = ask.unshown.iter().flat_map(|v| v.lines());
+    lines.map(|l| (super::words::shown(l), false)).collect()
+}
+
 /// An answer that the user can give: the option's id, the words of its button, and its command.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Answer {

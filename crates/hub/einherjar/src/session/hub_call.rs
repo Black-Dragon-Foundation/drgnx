@@ -204,6 +204,68 @@ pub(super) fn change_lines(content: Option<&Value>) -> Vec<String> {
     out
 }
 
+/// The most values that a card does not show which it opens, and the most characters of one of them.
+const UNSHOWN_VALUES: usize = 64;
+const UNSHOWN_CHARS: usize = 2000;
+
+/// The values of the input RAW of a request that its card does not show, each as `name: value` with what looks like a
+/// secret masked. The card shows the title TITLE, the files PATHS and the lines CHANGE ([`change_lines`]): a text
+/// that stands there is shown. Every other value counts, also a number or a `false`, because one yes answers it too.
+pub(super) fn unshown(
+    raw: Option<&Value>,
+    title: &str,
+    paths: &[String],
+    change: &[String],
+) -> Vec<String> {
+    let side = |mark: &str| {
+        let of = |l: &String| {
+            let kept = l.strip_prefix(mark).or_else(|| l.strip_prefix("  "));
+            kept.map(str::to_owned)
+        };
+        change.iter().filter_map(of).collect::<Vec<_>>().join("\n")
+    };
+    let (old, new) = (side("\u{2212} "), side("+ "));
+    let on_card = |v: &Value| match v {
+        Value::Null => true,
+        Value::String(s) => {
+            let s = s.trim_matches('\n');
+            let blocks = [title, old.as_str(), new.as_str()].into_iter();
+            let mut blocks = blocks.chain(paths.iter().map(String::as_str));
+            s.is_empty() || blocks.any(|b| b.contains(s))
+        }
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    };
+    let values: Vec<(&str, &Value)> = match raw {
+        Some(Value::Object(o)) => o.iter().map(|(k, v)| (k.as_str(), v)).collect(),
+        Some(other) => vec![("input", other)],
+        None => Vec::new(),
+    };
+    let mut out: Vec<String> = values
+        .into_iter()
+        .filter(|(_, v)| !on_card(v))
+        .map(|(name, v)| {
+            let text = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+            // masked before it is cut: a cut secret is one that the mask does not know
+            let line = crate::agents_list::redact(&format!("{name}: {text}"));
+            match line.char_indices().nth(UNSHOWN_CHARS) {
+                Some((at, _)) => {
+                    let more = line[at..].chars().count();
+                    format!("{} ({more} more characters)", &line[..at])
+                }
+                None => line,
+            }
+        })
+        .collect();
+    let over = out.len().saturating_sub(UNSHOWN_VALUES);
+    if over > 0 {
+        out.truncate(UNSHOWN_VALUES);
+        out.push(format!("{over} more values are not shown here."));
+    }
+    out
+}
+
 impl Session {
     /// The tool call TOOL of a permission request, in the standard form when it calls a tool of the hub's own server.
     pub(super) fn read_hub_call(&self, tool: &mut Value) -> Option<HubCall> {
@@ -265,6 +327,53 @@ mod tests {
     }
 
     const PREFIX: &str = "mcp__drgnx__";
+
+    #[test]
+    fn a_card_counts_the_values_that_it_does_not_show() {
+        let raw = json!({"command": "cargo test", "description": "Run the tests", "timeout": 600_000,
+            "run_in_background": false, "env": {}, "note": "", "cwd": null});
+        let got = unshown(Some(&raw), "`cargo test`", &[], &[]);
+        assert_eq!(
+            got,
+            [
+                "description: Run the tests",
+                "timeout: 600000",
+                "run_in_background: false"
+            ]
+        );
+        // what the change and the file say is shown
+        let change = change_lines(Some(&json!([{"type": "diff", "path": "/p/a",
+            "oldText": "one\ntwo\n", "newText": "one\nthree\n"}])));
+        let raw = json!({"file_path": "/p/a", "old_string": "two", "new_string": "three\n"});
+        let paths = ["/p/a".to_owned()];
+        assert_eq!(unshown(Some(&raw), "Edit a", &paths, &change), [""; 0]);
+        // a text that only the other side of the change holds is not shown as this one
+        let raw = json!({"new_string": "three\nfour"});
+        assert_eq!(
+            unshown(Some(&raw), "Edit a", &paths, &change),
+            ["new_string: three\nfour"]
+        );
+        assert_eq!(
+            unshown(Some(&json!("rm x")), "Edit files", &[], &[]),
+            ["input: rm x"]
+        );
+        assert_eq!(unshown(None, "t", &[], &[]), [""; 0]);
+    }
+
+    #[test]
+    fn a_value_that_the_card_opens_is_masked_and_cut() {
+        let secret = format!("ghp_{}", "a1B2".repeat(9));
+        let raw = json!({"token": secret, "long": "x".repeat(UNSHOWN_CHARS + 10)});
+        let got = unshown(Some(&raw), "t", &[], &[]).join("\n");
+        assert!(!got.contains(&secret), "{got}");
+        assert!(got.contains(" more characters)"), "{got}");
+        let many: Map<String, Value> = (0..UNSHOWN_VALUES + 3)
+            .map(|n| (format!("k{n:03}"), json!(n)))
+            .collect();
+        let got = unshown(Some(&Value::Object(many)), "t", &[], &[]);
+        assert_eq!(got.len(), UNSHOWN_VALUES + 1);
+        assert_eq!(got[UNSHOWN_VALUES], "3 more values are not shown here.");
+    }
 
     /// The request as Claude's adapter sends it: a title and an input, no kind.
     #[test]

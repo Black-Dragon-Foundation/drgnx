@@ -118,6 +118,8 @@ pub(super) struct View {
     pub dirty: bool,
     pub side: Side,
     pub dialog: Option<Open>,
+    /// The question whose card shows the values that it leaves out at first.
+    pub values: Option<AskKey>,
     /// The lines that are drawn, and their objects.
     items: Vec<Pick>,
     own: Vec<(u64, Obj<AgentLine>)>,
@@ -145,6 +147,7 @@ impl View {
             dirty: true,
             side: Side::List,
             dialog: None,
+            values: None,
             items: Vec::new(),
             own: Vec::new(),
             code: Vec::new(),
@@ -209,6 +212,7 @@ impl View {
             // conversations" only a search. An open menu (`crate::menus`) is not kept either
             side: _,
             dialog: _,
+            values: _,
         } = self;
         let left = left.get(root).cloned().or(now).unwrap_or_default();
         let of = |pick: &Pick| match pick {
@@ -619,6 +623,7 @@ impl App {
                     | "agent.deny"
                     | "agent.answer"
                     | "agent.show-more"
+                    | "agent.ask-values"
             )
         };
         tag.is_some_and(|t| *t == list::card(os))
@@ -791,7 +796,12 @@ impl App {
         line: Option<&Line>,
     ) {
         let ask = line.and_then(|l| self.team.asked(&l.row).next());
-        let code = ask.map(rows::ask_lines).unwrap_or_default();
+        let mut code = ask.map(rows::ask_lines).unwrap_or_default();
+        if let (Some(line), Some(ask)) = (line, ask)
+            && v.values == Some(super::key_of(&line.row, ask))
+        {
+            code.extend(rows::value_lines(ask));
+        }
         let code = code
             .into_iter()
             .map(|(text, prose)| CodeLine { text, prose });
@@ -958,6 +968,7 @@ impl App {
                 n => format!("1 of {n}"),
             },
             reason: rows::ask_reason(&row.name, ask),
+            more: rows::more_values(ask),
             then: open.get(1).map_or_else(String::new, |next| {
                 rows::sentence(
                     &RowState::NeedsYou {

@@ -27,6 +27,8 @@ pub(crate) struct Card {
     /// "1 of 2", when more than one waits.
     pub place: String,
     pub reason: String,
+    /// The line about the values that the card does not show; empty when it shows all.
+    pub more: String,
     /// The question after it.
     pub then: String,
     /// What Ctrl Enter and Esc do, with their keys; empty when the agent has no such option.
@@ -86,6 +88,22 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                 move |r| p.ask_keys(r),
                 list::code_line,
             );
+            if !c.more.is_empty() {
+                ui.row(|ui| {
+                    ui.icon(|_| mynd::Icon("chevron-right"))
+                        .width(Lp(size::CHEVRON))
+                        .height(Lp(size::KEY))
+                        .colour(T::Muted);
+                    ui.label(&c.more)
+                        .style(Style::Label)
+                        .colour(T::Muted)
+                        .width(Size::Fill(1.0))
+                        .wrap();
+                })
+                .gap(Lp(size::TREE_GAP))
+                .width(Size::Fill(1.0))
+                .press("agent.ask-values", None);
+            }
             if !c.reason.is_empty() {
                 ui.row(|ui| {
                     ui.icon(|_| mynd::Icon("shield"))
