@@ -835,7 +835,7 @@ impl App {
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.sync_project_states(there);
         self.open_explorer();
-        self.open_agents();
+        self.open_agents(&shows);
         self.open_work();
         self.sync_chrome();
         self.all_dirty();

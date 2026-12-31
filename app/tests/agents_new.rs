@@ -322,6 +322,65 @@ fn a_repeated_start_makes_one_agent(b) {
     t
 }
 
+// Proves: two windows on two projects: a window that goes to another project shows the agents of that one; the start
+// form of the other window, what is written in it and its agents stay.
+fn a_window_that_goes_to_another_project_leaves_the_start_form_of_the_other(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    let here = root(&t);
+    t.stub.answer("agents/profiles", profiles(&here, true));
+    t.says("1 running");
+    t.second_window();
+    form(&mut t, 1);
+    typed(&mut t, 1, "repair it");
+    t.answers(&[agent("b", "Codex", &json!({}))], &[]);
+    t.goes_to(2, "other");
+    t.until("its agents", |app| says(app, 2, "Codex"));
+    assert!(!says(&t.app, 2, "Claude"));
+    assert!(!says(&t.app, 1, "Codex"));
+    assert_eq!(first(&t), "repair it");
+    t
+}
+
+// Proves: two windows on one project: one goes to another project, and the conversation that the other has open stays
+// open, with its unsent message.
+fn a_window_that_leaves_a_shared_project_leaves_the_conversation_of_the_other(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.says("1 running");
+    t.second_window();
+    t.click(1, "Claude");
+    t.until("its conversation", |app| app.agents_reads(1));
+    t.until("its field", |app| app.agents_draft("a").is_some());
+    t.turn();
+    typed(&mut t, 1, "and test it");
+    t.answers(&[], &[]);
+    t.goes_to(2, "other");
+    t.turn();
+    assert!(t.app.agents_reads(1));
+    assert_eq!(t.app.agents_draft("a").as_deref(), Some("and test it"));
+    assert!(says(&t.app, 1, "Claude"));
+    t
+}
+
+// Proves: a message that was not sent stays when the only window goes to another project: it is in the field again when
+// the window comes back.
+fn an_unsent_message_is_there_when_the_window_comes_back_to_its_project(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    // as the editor does at its start: a message has its journal
+    t.app.keep_unsaved(b).unwrap();
+    t.says("1 running");
+    t.click(1, "Claude");
+    t.until("its field", |app| app.agents_draft("a").is_some());
+    t.turn();
+    typed(&mut t, 1, "and test it");
+    t.goes_to(1, "other");
+    assert_eq!(t.app.agents_draft("a"), None);
+    t.goes_to(1, "proj");
+    t.says("1 running");
+    t.click(1, "Claude");
+    t.until("its text", |app| app.agents_draft("a").as_deref() == Some("and test it"));
+    t
+}
+
 // Proves: the keys that a user presses before the text of a field is read are all in it, in their order, and none of them
 // is in the file.
 fn keys_before_the_draft_is_read_are_not_lost(b) {

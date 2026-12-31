@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::RecordingCommand;
 use crate::client::{self, Client};
-use crate::folder::{Folder, Heard, nearest_existing};
+use crate::folder::{Folder, Heard};
 
 /// One `agents run` against the run's hub: a line of `runs.jsonl`.
 #[derive(Debug, Clone, PartialEq)]
@@ -202,9 +202,10 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
     let socket = runstav::paths::socket_path(b, &hub_env);
     // the hub's socket (or its cap file) coming is the OS's word; so is the hub's end. Made before the first look.
     let cap = socket.with_extension("cap");
-    // the hub's log (its start's progress lines) wakes the wait too
+    // the hub's log (its start's progress lines) wakes the wait too: the watch is on the hub's root, which holds the
+    // socket's folder and the log's (`rooted`, above)
     let watch = match Folder::toward_under(
-        &nearest_existing(b, &socket),
+        &root,
         &[&socket, &cap],
         Some(&log_dir),
         Some((i32::try_from(child.id()).unwrap_or(0), START_CEILING)),

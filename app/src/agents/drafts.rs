@@ -5,7 +5,7 @@
 //! number once, also after a restart, so the same message is never sent two times: when nobody knows whether it came, it is
 //! sent again with its number. The text goes out of the field only when the hub has it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -279,10 +279,14 @@ impl App {
         }
     }
 
-    /// Another project opens: the drafts of this one are in their journals.
-    pub(super) fn close_drafts(&mut self) {
+    /// A project goes: the drafts of its sessions (OF; none: all drafts) are in their journals.
+    pub(super) fn close_drafts(&mut self, of: Option<&BTreeSet<String>>) {
+        let goes = |session: &String| of.is_none_or(|of| of.contains(session));
         // the notices of lost messages come back with their project
-        for session in std::mem::take(&mut self.team.drafts.lost).into_keys() {
+        let lost = self.team.drafts.lost.keys();
+        let closed: Vec<String> = lost.filter(|s| goes(s)).cloned().collect();
+        for session in closed {
+            self.team.drafts.lost.remove(&session);
             self.notices.post(Notice {
                 source: "agents".into(),
                 key: Some(DedupTag(format!("{LOST}{session}"))),
@@ -290,7 +294,11 @@ impl App {
                 ..Notice::default()
             });
         }
-        for (session, draft) in std::mem::take(&mut self.team.drafts.all) {
+        let all = std::mem::take(&mut self.team.drafts.all);
+        let (going, stays): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            all.into_iter().partition(|(session, _)| goes(session));
+        self.team.drafts.all = stays;
+        for (session, draft) in going {
             let closed: Option<Box<dyn std::any::Any + Send>> = match draft.doc {
                 Some(doc) => Some(Box::new(self.docs.documents().close_text(doc))),
                 None => None,
