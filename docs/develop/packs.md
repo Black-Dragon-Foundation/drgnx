@@ -301,6 +301,8 @@ commit = "0123..."
 hash = "4567..."             # over all files of the folder: the yes is for it
 size = 24000
 endings = ["rs"]
+# what it gives, for its row in the view: kinds of parts (colours, definitions, server, formatter, debugger)
+kinds = ["colours", "definitions", "server"]
 # uses = ["html"]            # extensions that it takes grammars from: offered with it, ticked, each can be left out
 
 [[extension.ready.linux-x64]]

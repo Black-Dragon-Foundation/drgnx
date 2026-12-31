@@ -118,6 +118,36 @@ ready_part() { # PLATFORM NAME
   '
 }
 
+# The kinds of the parts that the pack.toml FILE gives, one on each line, as `card::kinds` says them (a test holds the
+# two equal). The list holds no free text of a part.
+kinds() { # FILE
+  awk '
+    /^\[/ { format = ($0 == "[format]") }
+    /^\[\[grammars\]\]/ { colours = 1 }
+    /^\[+hrafn[].]/ { definitions = 1 }
+    /^\[\[servers\]\]/ { server = 1 }
+    format && /^formatter = "/ { formatter = 1 }
+    /^\[\[adapters\]\]/ { debugger = 1 }
+    END {
+      if (colours) print "colours"
+      if (definitions) print "definitions"
+      if (server) print "server"
+      if (formatter) print "formatter"
+      if (debugger) print "debugger"
+    }
+  ' "$1"
+}
+
+# ROW of an extension of ours with the kinds of the pack.toml FILE, after its id.
+with_kinds() { # ROW FILE
+  awk -v line="kinds = $(kinds "$2" | array)" '
+    /^\[/ { top = ($0 == "[[extension]]") }
+    top && /^kinds = / { next }
+    { print }
+    top && /^id = "/ { print line }
+  ' <<<"$1"
+}
+
 # ROW of the extension ID with its ready parsers, on stdout. For a platform of --ready they are made new: each file is a
 # commit of one file on a ref of the repository REPO; a ref is named after the file's bytes, so none is ever moved. For
 # a platform that only the last list has, the parts of OLD stay when each grammar has the NAME and COMMIT that BEFORE
@@ -232,6 +262,7 @@ for id in $ids; do
   count=$((count + 1))
   if [ -n "$old" ] && git -C "$repo" diff --cached --quiet; then
     row=$(with_ready "$id" "$old" "$repo" "$old" "$(own_grammars "$repo/pack.toml")")
+    row=$(with_kinds "$row" "$repo/pack.toml")
     [ "$row" = "$old" ] || changes=$((changes + 1))
     printf '\n%s\n' "$row" >>"$rows"
     continue
@@ -258,6 +289,7 @@ for id in $ids; do
     printf 'uses = %s\n' "$(strings "$repo/pack.toml" grammars from_pack | sort -u | array)"
   })
   row=$(with_ready "$id" "$row" "$repo" "$old" "$grammars_before")
+  row=$(with_kinds "$row" "$repo/pack.toml")
   printf '\n%s\n' "$row" >>"$rows"
 done
 

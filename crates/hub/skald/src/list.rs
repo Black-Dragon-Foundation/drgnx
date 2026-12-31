@@ -53,6 +53,9 @@ pub struct Row {
     pub endings: Vec<String>,
     #[serde(default)]
     pub names: Vec<String>,
+    /// What the extension gives: kinds of parts ([`crate::card::KINDS`]; a later list may name more).
+    #[serde(default)]
+    pub kinds: Vec<String>,
     /// The lowest drgnx that reads it.
     #[serde(default)]
     pub needs: Option<String>,

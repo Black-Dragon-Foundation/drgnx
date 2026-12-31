@@ -391,6 +391,7 @@ mod tests {
             version: (state == ShelfState::Installed).then(|| "1.0".to_owned()),
             update: update.map(str::to_owned),
             listed: None,
+            kinds: Vec::new(),
             size: 2_900_000,
             needs_compiler: false,
             reason: (state == ShelfState::Failed).then(|| "no answer".to_owned()),

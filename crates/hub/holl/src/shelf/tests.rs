@@ -57,7 +57,7 @@ fn download(b: &saman::Blocking, root: &Path, platform: &str, hash: Option<&str>
     let hash = hash.map_or_else(|| skald::job::tree_hash(b, &text).unwrap(), str::to_owned);
     let list = format!(
         "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\nversion = \"1\"\n\
-         address = \"https://example.org/made-up\"\nhash = \"{hash}\"\nendings = [\"mu\"]\n\
+         address = \"https://example.org/made-up\"\nhash = \"{hash}\"\nendings = [\"mu\"]\nkinds = [\"later\", \"definitions\"]\n\
          [[extension.ready.{platform}]]\ngrammar = \"made-up\"\ncommit = \"x\"\nsha256 = \"0\"\n"
     );
     eitri::fs::write(b, release.join(store::LIST), &list).unwrap();
@@ -94,7 +94,11 @@ fn a_removed_language_comes_back_with_no_network() {
         let shelf = download(b, root.path(), store::platform().unwrap(), None);
         let row = only(shelf.shelf(b).unwrap());
         assert_eq!(row.state, ShelfState::Installed);
+        // an installed one says what its own files give
+        assert_eq!(row.kinds, ["colours"]);
         let row = only(shelf.remove(b, "made-up").unwrap());
+        // one that is not installed says what the list names, as far as it is known here
+        assert_eq!(row.kinds, ["definitions"]);
         assert_eq!(
             (row.state, row.listed.as_deref(), row.needs_compiler),
             (ShelfState::Absent, Some("1"), false)
@@ -103,8 +107,11 @@ fn a_removed_language_comes_back_with_no_network() {
         let mut started = shelf.start(b, &["made-up".to_owned()], None).unwrap();
         let (row, op) = started.remove(0);
         shelf.place(b, &row, op, None).unwrap();
+        // the parser that an older install built stays, though the list names other bytes: nothing builds it again
         let record = shelf.record(b).unwrap();
-        assert_eq!(record.get("made-up").unwrap().parsers.len(), 1);
+        let parsers = &record.get("made-up").unwrap().parsers;
+        assert_eq!(parsers.len(), 1);
+        assert_eq!(parsers[0].lib_sha256, skald::job::sha256(LIBRARY));
     })
     .unwrap();
 }

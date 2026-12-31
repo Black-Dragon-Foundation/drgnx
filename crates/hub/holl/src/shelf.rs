@@ -9,6 +9,7 @@ use runstav::methods::shelf::{
 };
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
+use skald::card;
 use skald::list::{LIST_ADDRESS, List, Row};
 use skald::signature::PublicKey;
 use skald::store::{self, Folder, Git, Kept, Source, Store};
@@ -221,6 +222,11 @@ impl Shelf {
             .filter(|r| record.get(&r.id).is_none() && self.not_here(b, r))
             .map(|r| r.id.as_str())
             .collect();
+        let mut gives: BTreeMap<&str, Vec<String>> = record
+            .extensions
+            .iter()
+            .filter_map(|e| Some((e.id.as_str(), card::kinds(&self.manifest_of(b, e).ok()?))))
+            .collect();
         let held = saman::lock(&self.held);
         let mut ids: BTreeSet<&str> = listed.iter().map(|r| r.id.as_str()).collect();
         ids.extend(record.extensions.iter().map(|e| e.id.as_str()));
@@ -263,6 +269,11 @@ impl Shelf {
                     version: installed.map(|e| e.version.clone()),
                     update,
                     listed: row.map(|r| r.version.clone()),
+                    kinds: gives.remove(id).unwrap_or_else(|| {
+                        row.map_or_else(Vec::new, |r| {
+                            card::known(r.kinds.iter().map(String::as_str))
+                        })
+                    }),
                     size: row.map_or(0, |r| r.size),
                     needs_compiler: not_here.contains(id),
                     reason: withdrawn.or_else(|| failed.cloned()),
