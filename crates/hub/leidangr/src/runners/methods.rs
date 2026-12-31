@@ -445,84 +445,113 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskParams) -> Result<Disks, Er
         .await
         .map_err(super::jobs::owner_error)?
         .into_iter()
-        .map(|v| MachineDisk {
-            name: v.machine,
-            free: v.free,
-            total: v.total,
-            ours: v.ours,
-            measuring: v.measuring,
-            counted: v.counted,
-            quota: v.quota,
-            btrfs_unallocated: v.btrfs_unallocated,
-            quota_short: v.quota_short.as_ref().map(|q| QuotaShort {
-                budget: match q.budget {
-                    forseti::disk::plan::Budget::Quota => "quota".into(),
-                    forseti::disk::plan::Budget::Total => "total".into(),
-                    forseti::disk::plan::Budget::Max(k) => format!("max/{}", k.name()),
-                },
-                over: q.over,
-                holder: q.holder.clone(),
-                holder_bytes: q.holder_bytes,
-                held_by: held_by(q.held_by),
-                pool: q.pool.as_ref().map(|f| f.id.clone()),
-                pool_bytes: q.pool.as_ref().map(|f| f.bytes),
-            }),
-            fs: v
-                .fs
-                .iter()
-                .map(|r| disk_fs(r, v.reclaim_still_s, v.policy.as_ref()))
-                .collect(),
-            ephemeral: v.ephemeral,
-            unknown: v.unknown.clone(),
-            stuck: v.stuck.clone(),
-            stop_floor: v.policy.as_ref().map(|p| p.stop_floor),
-            clean_below: v.policy.as_ref().map(|p| p.clean_below),
-            clean_to: v.policy.as_ref().map(|p| p.clean_to),
-            budget: v.policy.as_ref().map(|p| p.total),
-            classes: v
-                .classes
-                .iter()
-                .map(|c| DiskClass {
-                    kind: c.kind.name().into(),
-                    items: c.items,
-                    bytes: c.bytes,
-                    evictable_bytes: c.evictable_bytes,
-                    measuring: c.measuring,
-                    budget: v.policy.as_ref().map(|p| p.budget(c.kind)),
-                })
-                .collect(),
-            items: v
-                .items
-                .iter()
-                .map(|(i, s)| {
-                    let value = v.values.get(&i.id);
-                    DiskEntry {
-                        id: i.id.clone(),
-                        kind: i.kind.name().into(),
-                        owner: i.owner.clone(),
-                        bytes: i.bytes,
-                        measuring: !i.sizing.settled(),
-                        last_used: i.last_used,
-                        // an item the runner refused to remove says why, until the runner reports it changed
-                        state: match v.refused.get(&i.id) {
-                            Some(why) => format!("refused: {why}"),
-                            None => forseti::disk::state_word(*s).into(),
-                        },
-                        reason: v.reasons.get(&i.id).cloned(),
-                        value: value.map(|x| x.per_gb),
-                        prior: value.is_some_and(|x| x.prior),
-                        cost_s: value.and_then(|x| x.cost_s),
-                        uses: value.map(|x| x.uses),
-                        style: v
-                            .policy
-                            .as_ref()
-                            .map(|p| format!("{:?}", p.kind(i.kind).style).to_lowercase()),
-                    }
-                })
-                .collect(),
+        .map(|v| {
+            let (page, items_next) = match p.name {
+                Some(_) => biggest_first(&v.items, |(i, _)| (i.bytes, &i.id), p.offset),
+                None => (Vec::new(), None),
+            };
+            MachineDisk {
+                items_total: u32::try_from(v.items.len()).unwrap_or(u32::MAX),
+                items_next,
+                name: v.machine,
+                free: v.free,
+                total: v.total,
+                ours: v.ours,
+                measuring: v.measuring,
+                counted: v.counted,
+                quota: v.quota,
+                btrfs_unallocated: v.btrfs_unallocated,
+                quota_short: v.quota_short.as_ref().map(|q| QuotaShort {
+                    budget: match q.budget {
+                        forseti::disk::plan::Budget::Quota => "quota".into(),
+                        forseti::disk::plan::Budget::Total => "total".into(),
+                        forseti::disk::plan::Budget::Max(k) => format!("max/{}", k.name()),
+                    },
+                    over: q.over,
+                    holder: q.holder.clone(),
+                    holder_bytes: q.holder_bytes,
+                    held_by: held_by(q.held_by),
+                    pool: q.pool.as_ref().map(|f| f.id.clone()),
+                    pool_bytes: q.pool.as_ref().map(|f| f.bytes),
+                }),
+                fs: v
+                    .fs
+                    .iter()
+                    .map(|r| disk_fs(r, v.reclaim_still_s, v.policy.as_ref()))
+                    .collect(),
+                ephemeral: v.ephemeral,
+                unknown: v.unknown.clone(),
+                stuck: v.stuck.clone(),
+                stop_floor: v.policy.as_ref().map(|p| p.stop_floor),
+                clean_below: v.policy.as_ref().map(|p| p.clean_below),
+                clean_to: v.policy.as_ref().map(|p| p.clean_to),
+                budget: v.policy.as_ref().map(|p| p.total),
+                classes: v
+                    .classes
+                    .iter()
+                    .map(|c| DiskClass {
+                        kind: c.kind.name().into(),
+                        items: c.items,
+                        bytes: c.bytes,
+                        evictable_bytes: c.evictable_bytes,
+                        measuring: c.measuring,
+                        budget: v.policy.as_ref().map(|p| p.budget(c.kind)),
+                    })
+                    .collect(),
+                items: page
+                    .into_iter()
+                    .map(|(i, s)| {
+                        let value = v.values.get(&i.id);
+                        DiskEntry {
+                            id: i.id.clone(),
+                            kind: i.kind.name().into(),
+                            owner: i.owner.clone(),
+                            bytes: i.bytes,
+                            measuring: !i.sizing.settled(),
+                            last_used: i.last_used,
+                            // an item the runner refused to remove says why, until the runner reports it changed
+                            state: match v.refused.get(&i.id) {
+                                Some(why) => format!("refused: {why}"),
+                                None => forseti::disk::state_word(*s).into(),
+                            },
+                            reason: v.reasons.get(&i.id).cloned(),
+                            value: value.map(|x| x.per_gb),
+                            prior: value.is_some_and(|x| x.prior),
+                            cost_s: value.and_then(|x| x.cost_s),
+                            uses: value.map(|x| x.uses),
+                            style: v
+                                .policy
+                                .as_ref()
+                                .map(|p| format!("{:?}", p.kind(i.kind).style).to_lowercase()),
+                        }
+                    })
+                    .collect(),
+            }
         })
         .collect();
     Ok(Disks { machines })
+}
+
+/// The most items of one `runners/disk` answer (the schema's cap).
+const DISK_PAGE: usize = 256;
+
+/// One page of ITEMS from OFFSET, the biggest first (KEY says each item's bytes and id), and where the next begins.
+fn biggest_first<'a, T>(
+    items: &'a [T],
+    key: impl Fn(&'a T) -> (u64, &'a String),
+    offset: u32,
+) -> (Vec<&'a T>, Option<u32>) {
+    let mut order: Vec<&T> = items.iter().collect();
+    order.sort_by(|a, b| {
+        let (a, b) = (key(a), key(b));
+        b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1))
+    });
+    let from = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(order.len());
+    let to = from.saturating_add(DISK_PAGE).min(order.len());
+    let next = (to < order.len()).then(|| u32::try_from(to).unwrap_or(u32::MAX));
+    (order.drain(from..to).collect(), next)
 }
 
 /// `runners/net`: each runner's network facts as its last probe read them (runner networking design §4.3); an unknown
@@ -1051,4 +1080,37 @@ pub async fn project_send<H: Host>(
         send: mode,
         by,
     })
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    /// [D] pure: of 100,000 items an answer has a page, the biggest first, and the pages give each item once.
+    #[test]
+    fn many_disk_items_answer_pages_biggest_first() {
+        let items: Vec<(u64, String)> = (0..100_000u64)
+            .map(|i| (i % 977, format!("cache:{i:06}")))
+            .collect();
+        fn key(i: &(u64, String)) -> (u64, &String) {
+            (i.0, &i.1)
+        }
+        let (first, next) = biggest_first(&items, key, 0);
+        assert_eq!((first.len(), next), (256, Some(256)));
+        assert!(first.windows(2).all(|w| w[0].0 >= w[1].0));
+        assert_eq!(first[0].0, 976);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut offset = 0;
+        loop {
+            let (page, next) = biggest_first(&items, key, offset);
+            assert!(page.len() <= 256);
+            seen.extend(page.iter().map(|i| i.1.clone()));
+            match next {
+                Some(n) => offset = n,
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 100_000);
+        assert_eq!(biggest_first(&items, key, u32::MAX).0.len(), 0);
+    }
 }

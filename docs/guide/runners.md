@@ -252,7 +252,7 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   `prune` rule). It is made of links, so no file is copied, and jobs run on meanwhile. The disk plan then
   removes the older parts when the disk needs room, and never one that a job uses or that a waiting job needs. The first start after the
   update removes the folders of the old output pool. `runner.conf` `[outputs]` is no longer read.
-  `drgnx runner disk` lists them.
+  `drgnx runner disk NAME` lists them.
 - **Compiler caches.** sccache and ccache keep themselves at their cache's share of the disk: the runner sets
   `SCCACHE_CACHE_SIZE` or `CCACHE_MAXSIZE` for the job, and the tool removes its own oldest entries. A cache that is
   still over twice its share goes whole between jobs. A job's private caches (every cache of a job with a network) go
@@ -296,7 +296,7 @@ See and steer it from a terminal:
 
 | Command | What it does |
 |---|---|
-| `drgnx runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the floors `S`, `F_low` and `F_high` and the most drgnx may keep, the use per kind (with its budget, and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned`, its reason, its value per gigabyte (`(prior)` until a cost is measured), cost, uses and style |
+| `drgnx runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the floors `S`, `F_low` and `F_high` and the most drgnx may keep, the use per kind (with its budget, and how much may go now), and, with NAME, the 256 biggest items with their size and state: `active`, `idle`, `evictable`, `pinned`, its reason, its value per gigabyte (`(prior)` until a cost is measured), cost, uses and style |
 | `drgnx runner reclaim NAME [--dry-run]` | removes now what is unused as long as its kind's max-age (a kind with no max-age is never taken) and not pinned or in use; `--dry-run` only lists it. The answer is the whole list and its `total`: a dry run is asked page by page, and a real order whose list was cut says how many it removed |
 | `drgnx runner disk-why NAME ID` | says why an item (its id from `runner disk`) is in its state: the state and its reason, the step and the setting that planned it, a refusal, and the `disk.*` settings that name it |
 | `drgnx runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again; a pin of yours holds even over your quota, where a queued job's need does not |

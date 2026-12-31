@@ -572,8 +572,12 @@ pub struct HealthEnded {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DiskParams {
+    /// The machine: its items too, a page of them. Without it each machine's totals and classes, and no item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Id>,
+    /// The first item of the page, the biggest item first: the answer's `items_next`.
+    #[serde(default)]
+    pub offset: u32,
 }
 
 /// `runners/net`'s params: one runner's network facts, or every runner's.
@@ -1646,6 +1650,9 @@ pub struct Pins {
 pub struct ArtifactsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<Bounded<String, 32>>,
+    /// The first of the page, the latest used first: the answer's `next`.
+    #[serde(default)]
+    pub offset: u32,
 }
 
 /// One artifact: its key, kind, size, holder (the runner it is on) and last use.
@@ -1668,8 +1675,12 @@ pub struct ArtifactLine {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct Artifacts {
+    /// A page: at most 256, the latest used first.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub artifacts: Vec<ArtifactLine>,
+    /// The `offset` of the next page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<u32>,
 }
 
 /// `jobs/retire`'s params: worktrees (by folder name) the user is done with; the queue lets go of what it holds for

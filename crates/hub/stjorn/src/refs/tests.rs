@@ -104,7 +104,8 @@ async fn queue(db: &CoordDb, r: &Path, target: &str, head: &str) -> String {
 async fn state(db: &CoordDb, id: &str) -> MergeState {
     let id = id.to_owned();
     db.read(move |c| {
-        Ok(merges::list(c)?
+        Ok(merges::page(c, None, 256)?
+            .merges
             .into_iter()
             .find(|m| m.id == id)
             .map(|m| m.state))
@@ -116,6 +117,60 @@ async fn state(db: &CoordDb, id: &str) -> MergeState {
 
 fn branches() -> Vec<String> {
     vec!["rel/0.1.0".into(), "main".into()]
+}
+
+/// A queue of 1,000 merges, 997 of them refused: a page holds at most 256, the open ones first, and the pages give
+/// each merge once. The open ones are read alone.
+#[test]
+fn a_long_queue_answers_pages() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let u = norn::scope::Caller::user();
+        let watched = vec!["main".to_owned()];
+        f.db.write(u.tx_meta("test"), move |tx| {
+            for i in 0..1000 {
+                let m = NewMerge {
+                    repo: "/r".into(),
+                    branch: format!("task/{i}"),
+                    head: "a".into(),
+                    target: "main".into(),
+                    tasks: vec![],
+                    waits_for: vec![],
+                };
+                let id = merges::add(tx, &u, m, &watched)?;
+                if i % 400 != 0 {
+                    merges::refuse(tx, &id, "old")?;
+                }
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let (open, pages) =
+            f.db.read(|c| {
+                let mut pages = Vec::new();
+                let mut after = None;
+                loop {
+                    let p = merges::page(c, after.as_deref(), 256)?;
+                    pages.push(p.merges);
+                    after = p.next;
+                    if after.is_none() {
+                        break;
+                    }
+                }
+                Ok((merges::open(c)?, pages))
+            })
+            .await
+            .unwrap();
+        assert_eq!(open.len(), 3);
+        assert!(pages.iter().all(|p| p.len() <= 256), "{}", pages.len());
+        assert!(pages[0][..3].iter().all(|m| m.state.open()));
+        assert!(pages[1..].iter().flatten().all(|m| !m.state.open()));
+        let ids: std::collections::BTreeSet<&str> =
+            pages.iter().flatten().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids.len(), 1000);
+        assert_eq!(pages.iter().map(Vec::len).sum::<usize>(), 1000);
+    })
 }
 
 #[test]

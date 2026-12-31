@@ -111,8 +111,15 @@ pub struct MachineDisk {
     pub budget: Option<u64>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub classes: Vec<DiskClass>,
+    /// A page of the items, the biggest first, when the caller named the machine: at most 256.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub items: Vec<DiskEntry>,
+    /// All of the machine's items, also the ones that are not in the page.
+    #[serde(default, skip_serializing_if = "none")]
+    pub items_total: u32,
+    /// The `offset` of the next page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_next: Option<u32>,
     /// The hub's sources that did not answer the last disk pass: their size is not known.
     #[serde(
         default,

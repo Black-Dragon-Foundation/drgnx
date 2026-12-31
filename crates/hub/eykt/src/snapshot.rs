@@ -1182,6 +1182,16 @@ pub struct FileCount {
 /// followed through its `gitdir:` and that folder's `commondir`.  Runs no git.  An agent writes these files, so a ref
 /// name must stay under `refs/` and only a full hex object id is ever answered: a hint, checked before use.
 pub fn head_of(b2: &saman::Blocking, worktree: &Path) -> Option<String> {
+    resolve(b2, worktree, None)
+}
+
+/// [`head_of`] for the branch BRANCH of the repository that WORKTREE is a checkout of.
+pub fn tip_of(b2: &saman::Blocking, worktree: &Path, branch: &str) -> Option<String> {
+    resolve(b2, worktree, Some(&format!("refs/heads/{branch}")))
+}
+
+/// The commit that REF (none: what `HEAD` says) names in WORKTREE's ref files.
+fn resolve(b2: &saman::Blocking, worktree: &Path, name: Option<&str>) -> Option<String> {
     use eitri::{Kind, open_beneath, open_path, read_regular};
     use std::os::fd::{AsFd, BorrowedFd};
     const MAX: u64 = 1 << 20;
@@ -1211,7 +1221,10 @@ pub fn head_of(b2: &saman::Blocking, worktree: &Path) -> Option<String> {
         (gitdir, common.map(|p| p.fd))
     };
     let refs = common.as_ref().unwrap_or(&gitdir).as_fd();
-    let head = text(gitdir.as_fd(), "HEAD")?;
+    let head = match name {
+        Some(name) => format!("ref: {name}"),
+        None => text(gitdir.as_fd(), "HEAD")?,
+    };
     let head = head.trim_end();
     let id = match head.strip_prefix("ref: ") {
         None => head.to_string(),

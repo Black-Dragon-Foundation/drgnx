@@ -392,7 +392,7 @@ params! {
     RecordsClaim(records::ClaimParams),
     RecordsRelease(records::ClaimParams),
     RecordsEdited(records::EditedParams),
-    QueueList(Empty),
+    QueueList(queue::QueueListParams),
     QueueWrite(queue::QueueWrite),
     LanesList(lanes::LaneList),
     LanesBrief(lanes::LaneId),

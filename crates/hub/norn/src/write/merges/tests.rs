@@ -119,7 +119,7 @@ fn the_queue_lists_in_position_order_with_waits() {
     let c = queued(&mut fx, "task/c", "c1", &[], &[]);
     // c goes first; the others make room
     fx.write(user.tx_meta("test"), |tx| order(tx, &c, 1));
-    let q = list(&fx.c).unwrap();
+    let q = page(&fx.c, None, 256).unwrap().merges;
     let ids: Vec<&str> = q.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, [c.as_str(), a.as_str(), b.as_str()]);
     let pos: Vec<u32> = q.iter().map(|m| m.position).collect();
@@ -130,7 +130,7 @@ fn the_queue_lists_in_position_order_with_waits() {
     fx.write(user.tx_meta("test"), |tx| {
         refuse(tx, &a, "conflicts with c")
     });
-    let q = list(&fx.c).unwrap();
+    let q = page(&fx.c, None, 256).unwrap().merges;
     let ids: Vec<&str> = q.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, [c.as_str(), b.as_str(), a.as_str()]);
     assert_eq!(
