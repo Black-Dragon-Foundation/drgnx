@@ -140,6 +140,7 @@ impl App {
             | self.sync_cards()
             | self.sync_find()
             | self.sync_marks()
+            | self.sync_inline_values()
         {
             let drawn = self.all_dirty();
             if out == Changed::Nothing {

@@ -31,7 +31,18 @@ The editor has no hidden field yet, so it does not ask for a password.
 
 ## In a stop
 
-The file opens at the stopped line. The view shows:
+The file opens at the stopped line.
+
+### Values in the text
+
+The lines of the function, up to the stopped line, show in grey at their ends the values of the variables that they
+name. Each variable shows one time, at the nearest such line. The values are those of the frame that is selected in the
+Call Stack. They are no part of the file: a copy, a search and a save do not have them. The setting
+`debug.inline-values` turns them off.
+
+### The view
+
+The view shows:
 
 | Section | What it shows | A press on a row |
 |---|---|---|

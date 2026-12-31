@@ -3,6 +3,7 @@
 //! writer ([`App::debug_told`]), and makes the rows of it. It asks again when the hub's event says that a session or
 //! a file's breakpoints changed.
 
+mod inline;
 mod marks;
 mod page;
 mod rows;
