@@ -251,6 +251,7 @@ fn a_failed_install_changes_nothing() {
                 // not the grammar's tree
                 tree_sha256: "0".repeat(64),
                 src: ".".to_owned(),
+                part_bytes_most: None,
             }],
             servers: Vec::new(),
             dir,

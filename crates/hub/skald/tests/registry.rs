@@ -80,6 +80,7 @@ fn built(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
         commit: commit.clone(),
         tree_sha256: tree,
         src: "src".into(),
+        part_bytes_most: None,
     };
     let opts = Options::new(
         root.join("staging"),
@@ -233,6 +234,7 @@ fn built_marked(b: &saman::Blocking, root: &Path, name: &str, marker: &Path) -> 
         commit: commit.clone(),
         tree_sha256: tree_hash(b, &repo).unwrap(),
         src: "src".into(),
+        part_bytes_most: None,
     };
     let opts = Options::new(
         root.join("staging"),

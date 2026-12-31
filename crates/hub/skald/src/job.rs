@@ -37,6 +37,8 @@ pub struct Unit {
     pub tree_sha256: String,
     /// The folder holding `parser.c`, relative to the repository root (`src`, `tsx/src`).
     pub src: String,
+    /// The longest text, in bytes, that this grammar reads at once: the parser test gives it no longer text.
+    pub part_bytes_most: Option<usize>,
 }
 
 /// A query file to compile against a grammar.
@@ -59,7 +61,8 @@ pub struct CheckJob {
     pub min_abi: u32,
     /// The queries to compile against it: the file's name for an error, and where the text is.
     pub queries: Vec<(String, PathBuf)>,
-    /// A row of the parser test ([`STRESS_ROWS`]) that the child parses after the load.
+    /// A row of the parser test ([`STRESS_ROWS`]) that the child parses after the load, as `ROW`, or `ROW:MOST` for a
+    /// grammar with a bound on its texts.
     pub stress: Option<String>,
 }
 
@@ -86,10 +89,11 @@ const BROKEN: &str = "\"'`([{<<~\n/* --[[ <!-- \"\"\" ''' #| {{ $( ${ <?php \\\n
 /// the editor cancels one; a scanner that loops gives no call, and the deadline of the child ends it.
 const PARSE_WORK_MOST: u32 = 100_000;
 
-/// The texts of the row ROW, or none for a row that is not in [`STRESS_ROWS`].
-fn stress_texts(row: &str) -> Option<Vec<String>> {
+/// The texts of the row ROW, each cut to at most MOST bytes when the grammar has such a bound, or none for a row that
+/// is not in [`STRESS_ROWS`].
+fn stress_texts(row: &str, most: Option<usize>) -> Option<Vec<String>> {
     let (_, unit) = STRESS_ROWS.iter().find(|r| r.0 == row)?;
-    Some(match row {
+    let mut texts = match row {
         "broken" => vec![BROKEN.to_owned(), BROKEN.repeat(200)],
         "cut" => BROKEN
             .char_indices()
@@ -99,13 +103,28 @@ fn stress_texts(row: &str) -> Option<Vec<String>> {
             unit.repeat(200_000 / unit.len()),
             format!("{}\n", unit.trim_end()).repeat(100_000),
         ],
-    })
+    };
+    if let Some(most) = most {
+        for text in &mut texts {
+            let mut end = text.len().min(most);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
+    }
+    Some(texts)
 }
 
 /// Parses the texts of the row ROW with LANGUAGE. It returns unless the grammar crashes or loops.
 fn stress(language: &Language, row: &str) -> Result<(), JobError> {
+    // `ROW` or `ROW:MOST`, the bound of the grammar's parts
+    let (name, most) = match row.split_once(':') {
+        Some((name, most)) => (name, most.parse().ok()),
+        None => (row, None),
+    };
     let texts =
-        stress_texts(row).ok_or_else(|| JobError::Load(format!("there is no row {row}")))?;
+        stress_texts(name, most).ok_or_else(|| JobError::Load(format!("there is no row {row}")))?;
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(language)
@@ -900,6 +919,7 @@ fn child_check(
     opts: &Options,
     queries: &[(String, String)],
     work: &Path,
+    part_bytes_most: Option<usize>,
 ) -> Result<u32, JobError> {
     let mut files = Vec::new();
     for (i, (file, text)) in queries.iter().enumerate() {
@@ -917,9 +937,13 @@ fn child_check(
     let abi = child_answer(b, job.clone(), opts)?;
     if opts.stress {
         for (row, _) in STRESS_ROWS {
+            let row_and_most = match part_bytes_most {
+                Some(most) => format!("{row}:{most}"),
+                None => row.to_owned(),
+            };
             let job = CheckJob {
                 queries: Vec::new(),
-                stress: Some(row.to_owned()),
+                stress: Some(row_and_most),
                 ..job.clone()
             };
             child_answer(b, job, opts)
@@ -1097,7 +1121,8 @@ fn run_in(
             .filter(|q| q.grammar == u.name)
             .map(|q| (q.file.clone(), q.text.clone()))
             .collect();
-        let abi = child_check(b, &lib, &u.name, opts, &unit_queries, work)?;
+        let most = u.part_bytes_most;
+        let abi = child_check(b, &lib, &u.name, opts, &unit_queries, work, most)?;
         if abi < opts.min_abi {
             return Err(JobError::Abi {
                 name: u.name.clone(),
@@ -1137,5 +1162,18 @@ mod tests {
     #[test]
     fn what_a_child_quotes_moves_no_cursor() {
         assert_eq!(clean(" a\u{1b}[2Jb\r\nc\u{9b}d\n"), "a [2Jb  c d");
+    }
+
+    /// The parser test gives a grammar with a bound no longer text than the bound, and one of exactly that length.
+    #[test]
+    fn a_bounded_grammar_gets_texts_up_to_its_bound() {
+        for (row, _) in STRESS_ROWS {
+            let texts = stress_texts(row, Some(16_384)).expect(row);
+            assert!(texts.iter().all(|t| t.len() <= 16_384), "{row}");
+        }
+        let stars = stress_texts("star", Some(16_384)).expect("star");
+        assert_eq!(stars[0].len(), 16_384);
+        let free = stress_texts("star", None).expect("star");
+        assert!(free[0].len() > 16_384);
     }
 }

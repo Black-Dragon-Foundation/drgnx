@@ -414,6 +414,13 @@ pub fn check(m: &Manifest, source: Source, claims: &Claims) -> Vec<Problem> {
             ));
         }
         seen.push(&g.name);
+        if g.part_bytes_most.is_some() && !g.name.ends_with("-inline") {
+            out.push(p(
+                Schema,
+                format!("{at}.part_bytes_most"),
+                "only the second grammar of a language (`NAME-inline`) reads its text in parts",
+            ));
+        }
         let pinned =
             g.repo.is_some() || g.commit.is_some() || g.tree_sha256.is_some() || g.src.is_some();
         match (&g.from_pack, pinned) {

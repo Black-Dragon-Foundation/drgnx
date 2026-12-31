@@ -122,7 +122,7 @@ fn every_builtin_pack_has_highlights_that_compile() {
     saman::entry(|b| {
         let g = grammars(b);
         let all = builtin_queries();
-        assert_eq!(all.len(), 49, "every built-in pack");
+        assert_eq!(all.len(), 48, "every built-in pack with colours");
         let mut compiled = Vec::new();
         for (pack, text) in &all {
             assert!(!text.trim().is_empty(), "{pack}: empty highlights.scm");
@@ -347,10 +347,10 @@ async fn many_open_images(tok) {
     block_colours_only(&grammars(tok), &long("![*_[")).await;
 }
 
-async fn a_paragraph_of_2048_bytes_has_its_marks_and_a_longer_one_does_not(tok) {
+async fn a_paragraph_of_16384_bytes_has_its_marks_and_a_longer_one_does_not(tok) {
     let g = grammars(tok);
     let paragraph = |bytes: usize| format!("**bold** {}", "a".repeat(bytes - 9));
-    for (bytes, marked) in [(2048, Some(Token::Const)), (2049, None)] {
+    for (bytes, marked) in [(16_384, Some(Token::Const)), (16_385, None)] {
         let text = format!("# Title\n\n{}\n\nthe `code` after it\n", paragraph(bytes));
         let b = Buffer::from_bytes(text.as_bytes());
         let mut h = Highlighter::start(&b, "markdown", &g, &pool(), LIMIT);
@@ -364,7 +364,7 @@ async fn a_paragraph_of_2048_bytes_has_its_marks_and_a_longer_one_does_not(tok) 
 async fn many_open_marks_just_under_the_bound(tok) {
     let g = grammars(tok);
     for unit in ["*a ", "_a ", "[", "`", "~~a ", "![*_["] {
-        survives(&g, "markdown", &unit.repeat(2048 / unit.len())).await;
+        survives(&g, "markdown", &unit.repeat(16_384 / unit.len())).await;
     }
 }
 
