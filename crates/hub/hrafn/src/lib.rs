@@ -57,7 +57,9 @@ pub use coverage::{CoverageError, class_counts, coverage};
 pub use door::{Blob, DoorKind, Head, Obj, Status, TreeChange, TreeEntry, TreeGit};
 #[cfg(feature = "host")]
 pub use door::{GixDoor, door};
-pub use files::{Change, Class, Commit, Config, Git, Lang, Listed, classify, list};
+#[cfg(any(test, feature = "test-hooks"))]
+pub use files::classify;
+pub use files::{Change, Class, Commit, Config, Git, Lang, Listed, list};
 #[cfg(feature = "host")]
 pub use files::{GitCli, ignored_dirs, is_ignored_dir};
 pub use freshness::{Freshness, LagWhy, Lagging};

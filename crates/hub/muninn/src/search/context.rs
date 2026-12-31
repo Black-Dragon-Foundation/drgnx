@@ -38,7 +38,7 @@ pub fn defs(
     if text.len() > MAX_BYTES {
         return None;
     }
-    let (lang, _) = hrafn::classify(path, text.as_bytes());
+    let (lang, _) = set.kinds().classify(path, text.as_bytes());
     if matches!(lang, Lang::TEXT | Lang::ORG | Lang::MARKDOWN) {
         return None;
     }

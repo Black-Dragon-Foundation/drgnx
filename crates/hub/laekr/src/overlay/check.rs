@@ -419,7 +419,7 @@ pub fn check(
             not_checked.push((c.path.clone(), "the change deletes it".to_owned()));
             continue;
         };
-        let (lang, _) = hrafn::files::classify(&c.path, after.as_bytes());
+        let (lang, _) = set.kinds().classify(&c.path, after.as_bytes());
         let Some((parse, why)) = parse_problems(b, set, lang, c, after)? else {
             let pack = set.claims(&c.path).map(|p| p.pack());
             not_checked.push((c.path.clone(), no_parser_for(lang, pack)));

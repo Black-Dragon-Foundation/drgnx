@@ -410,7 +410,7 @@ pub enum DocMember {
 }
 
 /// The closed set of named Rust helpers (design §4.2); a new one is a Rust change with a review.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Helper {
     JsCallbackBody,

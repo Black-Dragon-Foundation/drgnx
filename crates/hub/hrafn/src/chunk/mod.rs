@@ -242,7 +242,7 @@ pub fn symbol_at_line(
     text: &str,
     line: u32,
 ) -> Option<String> {
-    let (lang, _) = crate::files::classify(path, text.as_bytes());
+    let (lang, _) = set.kinds().classify(path, text.as_bytes());
     let (_, symbols) = chunk_file(b, set, path, lang, false, text, BUDGET);
     symbol_at(text, &symbols, line)
 }

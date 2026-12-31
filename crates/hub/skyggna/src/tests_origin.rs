@@ -312,7 +312,7 @@ fn a_js_files_stores_name_their_target_reads_and_pure_value() {
     saman::entry(|b| {
         let text = include_str!("../tests/fixtures/origin/stock.js");
         let files = vec![("/p/stock.js".to_owned(), text.to_owned())];
-        let lang = origin::lang_of("/p/stock.js").unwrap();
+        let lang = origin::lang_of(hrafn::chunk::Kinds::opened(), "/p/stock.js").unwrap();
         let got: Vec<(u32, String, Vec<String>, Option<String>)> =
             origin::stores(b, &crate::test_set(b), lang, &files, "shortfall")
                 .into_iter()
@@ -351,7 +351,7 @@ fn a_cpp_files_stores_are_declarations_and_assignments() {
     saman::entry(|b| {
     let text = "int f(int a, std::vector<int> b) {\n  int x = a + b[0];\n  x += a;\n  x = a;\n  return x;\n}\n";
     let files = vec![("/p/m.cpp".to_owned(), text.to_owned())];
-    let lang = origin::lang_of("/p/m.cpp").unwrap();
+    let lang = origin::lang_of(hrafn::chunk::Kinds::opened(), "/p/m.cpp").unwrap();
     assert_eq!(lang, hrafn::Lang::parse("cpp"));
     let got: Vec<(u32, Vec<String>, Option<String>)> =
         origin::stores(b, &crate::test_set(b), lang, &files, "x")
@@ -374,7 +374,7 @@ fn a_csharp_files_stores_are_declarations_and_assignments() {
     saman::entry(|b| {
     let text = "class C {\n  int F(int a, int[] b) {\n    int x = a + b[0];\n    x += a;\n    x = a;\n    return x;\n  }\n}\n";
     let files = vec![("/p/M.cs".to_owned(), text.to_owned())];
-    let lang = origin::lang_of("/p/M.cs").unwrap();
+    let lang = origin::lang_of(hrafn::chunk::Kinds::opened(), "/p/M.cs").unwrap();
     assert_eq!(lang, hrafn::Lang::parse("csharp"));
     let got: Vec<(u32, Vec<String>, Option<String>)> =
         origin::stores(b, &crate::test_set(b), lang, &files, "x")
@@ -397,7 +397,7 @@ fn a_go_files_stores_are_assignments_and_short_declarations() {
     saman::entry(|b| {
     let text = "package main\n\nfunc f(a int, b []int) int {\n\tx := a + len(b)\n\tx += b[0]\n\tx = a\n\treturn x\n}\n";
     let files = vec![("/p/m.go".to_owned(), text.to_owned())];
-    let lang = origin::lang_of("/p/m.go").unwrap();
+    let lang = origin::lang_of(hrafn::chunk::Kinds::opened(), "/p/m.go").unwrap();
     let got: Vec<(u32, Vec<String>, Option<String>)> =
         origin::stores(b, &crate::test_set(b), lang, &files, "x")
             .into_iter()

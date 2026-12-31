@@ -90,6 +90,7 @@ impl Lang {
     }
 
     /// [`crate::chunk::Kinds::lang`] of the set that a test build has.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn parse(name: &str) -> Lang {
         crate::chunk::registry::Kinds::opened().lang(name)
     }
@@ -825,6 +826,7 @@ fn shebang_lang(kinds: &Kinds, head: &[u8]) -> Lang {
 }
 
 /// [`Kinds::classify`] of the set that a test build has.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn classify(path: &str, head: &[u8]) -> (Lang, Class) {
     Kinds::opened().classify(path, head)
 }
