@@ -44,10 +44,36 @@ fn typed(t: &mut Bench, os: u64, text: &str) {
     common::type_keys(&mut t.app, b, os, text);
 }
 
+/// The file IO that [`typed_before_the_read`] holds. It goes on when the test says so, and at the latest when this
+/// drops: a failed assertion ends the test at once.
+struct Held(Option<std::sync::Arc<std::sync::Barrier>>);
+
+impl Held {
+    fn go(mut self) {
+        self.lets_go();
+    }
+
+    fn lets_go(&mut self) {
+        if let Some(hold) = self.0.take() {
+            hold.wait();
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.lets_go();
+    }
+}
+
 /// The conversation of the agent "a" opens and "early" is typed for its field while the read of its journal waits. The
-/// file IO goes on when the caller waits on what is answered.
-fn typed_before_the_read(t: &mut Bench) -> std::sync::Arc<std::sync::Barrier> {
-    let hold = t.app.hold_io();
+/// file IO goes on when the caller says so.
+///
+/// The IO is held before the panel knows the agent: the steps under the list are of the selected agent, and their
+/// arrival asks for its draft. A hold taken later lets that read pass now and then, and the field is there at once.
+fn typed_before_the_read(t: &mut Bench) -> Held {
+    let hold = Held(Some(t.app.hold_io()));
+    t.says("1 running");
     t.press(1, "agent.focus");
     t.press(1, "agent.open");
     t.until("the conversation", |app| app.agents_reads(1));
@@ -250,9 +276,8 @@ fn a_draft_is_there_after_a_restart_and_in_the_other_window(b) {
 // Proves: letters that are typed while the journal of a message is read are in the message after a quit.
 fn letters_typed_before_a_message_is_read_are_kept_over_a_quit(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
-    t.says("1 running");
     let hold = typed_before_the_read(&mut t);
-    hold.wait();
+    hold.go();
     t.app.keep_unsaved(b).unwrap();
     let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
     let Bench { app, stub, rt, dir, .. } = t;
@@ -271,12 +296,11 @@ fn letters_typed_before_a_message_is_read_are_kept_over_a_quit(b) {
 // another project, also when the user comes back before the read has answered.
 fn letters_typed_before_a_message_is_read_are_kept_over_another_project(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
-    t.says("1 running");
     let hold = typed_before_the_read(&mut t);
     let other = t.dir.path().join("other");
     eitri::fs::create_dir_all(b, &other).unwrap();
     let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
-    hold.wait();
+    hold.go();
     t.app.open_now(b, &other).unwrap();
     t.app.open_now(b, &root).unwrap();
     t.says("1 running");
@@ -289,12 +313,11 @@ fn letters_typed_before_a_message_is_read_are_kept_over_another_project(b) {
 // ends before the user comes back.
 fn letters_of_an_agent_that_ends_while_another_project_shows_are_not_lost(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
-    t.says("1 running");
     let hold = typed_before_the_read(&mut t);
     let other = t.dir.path().join("other");
     eitri::fs::create_dir_all(b, &other).unwrap();
     let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
-    hold.wait();
+    hold.go();
     t.app.open_now(b, &other).unwrap();
     t.goes("a", &[]);
     t.app.open_now(b, &root).unwrap();
