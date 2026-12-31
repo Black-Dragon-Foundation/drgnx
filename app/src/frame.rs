@@ -20,7 +20,7 @@ use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerKind};
-use kvardi::{Level, Lp, Px, Scale};
+use kvardi::{DevicePos, Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
     NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_MOD_SHIFT, NHSHELL_STATE_FULLSCREEN,
@@ -354,6 +354,12 @@ pub enum WindowAct {
     Activate(Option<String>),
     /// A second window on the same project.
     NewWindow,
+    /// The desktop carries the held tab: it left this window ([`crate::tiles::drag`]).
+    DragTab,
+    /// This window takes the tab that is carried over it.
+    DragAccept,
+    /// The drop of the carried tab is done; false: nothing took it.
+    DragFinish(bool),
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -1529,6 +1535,27 @@ impl App {
                 };
                 self.keys_in.push((ev.window, delete));
                 return Ok(scaled);
+            }
+            // a tab of this editor that the desktop carries ([`crate::tiles::drag`]); another program's drag is not taken
+            ShellEvent::DndEnter(d) if d.own == 1 => {
+                let got = self.tab_over(ev.window, DevicePos { x: d.x, y: d.y }, true);
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DndMotion(d) if d.own == 1 => {
+                let got = self.tab_over(ev.window, DevicePos { x: d.x, y: d.y }, false);
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DndLeave(_) => {
+                let got = self.tab_away();
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DndDrop(d) if d.own == 1 => {
+                let got = self.tab_dropped(ev.window, DevicePos { x: d.x, y: d.y });
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DragDone(_) => {
+                let got = self.tab_drag_done();
+                return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::Scroll(s) => {
                 // of a touchpad only the end of the movement counts

@@ -75,7 +75,7 @@ const DOUBLE_PX: f64 = 4.0;
 
 impl App {
     /// What the documents of window OS found at the pointer AT.
-    fn over(&mut self, os: u64, at: WindowPos) -> Over {
+    pub(crate) fn over(&mut self, os: u64, at: WindowPos) -> Over {
         let lp = self.lp_at(os, at);
         let docs = self.docs.docs();
         let snap = self.workbench.snapshot(&mut self.engine);
@@ -144,7 +144,7 @@ impl App {
 
     /// Where the cards of window OS are, in device px, as they are painted: a dock's card says which region it is (its
     /// tag).
-    fn card_rects(&mut self, os: u64) -> Cards {
+    pub(crate) fn card_rects(&mut self, os: u64) -> Cards {
         let scale = self.scale_of(os);
         let size = self.size_px(os).unwrap_or_default();
         let mut out = Cards {
@@ -189,6 +189,7 @@ impl App {
     /// The primary button went down at AT in window OS: a press on a tab or a divider may become a drag.
     pub fn pointer_press(&mut self, os: u64, at: WindowPos) {
         self.active_drag = None;
+        self.forget_tab_drag();
         // what lies over the window: nothing under it is dragged
         if self.covered(os) {
             return;
@@ -351,6 +352,11 @@ impl App {
             self.active_drag = Some(a);
             return Changed::Nothing;
         }
+        if self.leaves(os, &a.held, at)
+            && let Held::Workbench(drag) = a.held
+        {
+            return self.carry_away(os, drag);
+        }
         match &mut a.held {
             Held::Workbench(drag) => {
                 let cards = self.card_rects(os);
@@ -359,9 +365,14 @@ impl App {
                 let (x, y) = self.scale_of(os).pixel(at);
                 drag.motion(&draft, &cards, x.0, y.0);
                 let live = drag.take_live();
+                let mut marked = false;
+                if drag.tab().is_some() && drag.started() {
+                    marked = self.aim(os, drag, at).1;
+                }
                 self.active_drag = Some(a);
                 match live {
                     Some(cmd) => self.run_drop(os, &cmd),
+                    None if marked => self.all_dirty(),
                     None => Changed::Nothing,
                 }
             }
@@ -498,14 +509,19 @@ impl App {
         let draft = smidja::WorkbenchRead::read(&snap);
         let (x, y) = self.scale_of(os).pixel(at);
         let cmd = drag.end(&draft, &cards, &over, x.0, y.0);
+        self.forget_tab_drag();
         Some(match cmd {
+            Some(DropCommand::TabMove {
+                tab,
+                target: smidja::MoveTarget::NewOsWindow,
+            }) => self.tear_out(os, tab),
             Some(c) => self.run_drop(os, &c),
             None => Changed::Nothing,
         })
     }
 
     /// What a drag ends in, as one intent.
-    fn run_drop(&mut self, os: u64, cmd: &DropCommand) -> Changed {
+    pub(crate) fn run_drop(&mut self, os: u64, cmd: &DropCommand) -> Changed {
         let done = self.intent_keeping_text(os, |d, w| match cmd {
             DropCommand::TabMove { tab, target } => {
                 d.move_tab(*tab, *target, Origin::User).map(|_| ())

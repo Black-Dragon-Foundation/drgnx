@@ -2,6 +2,7 @@
 //! (docs/guide/tiles.md). The layout has one owner, `smidja`: each command here is one intent. What this module keeps is
 //! only a mode that lasts until a key: resize, the letters, and an Escape that did nothing.
 
+pub(crate) mod drag;
 mod layouts;
 mod switcher;
 
@@ -294,6 +295,10 @@ pub(crate) struct Tiles {
     escaped: Option<u64>,
     /// The tab that goes into the window that is being made.
     carried: Option<smidja::TabId>,
+    /// The tab that the desktop carries between windows ([`drag`]).
+    dragged: Option<drag::Dragged>,
+    /// The tile that a drop of the dragged tab goes to, and what its mark says.
+    mark: Option<(GroupId, &'static str)>,
 }
 
 /// Whether the command ID is one of the tiles.
@@ -508,6 +513,9 @@ impl App {
 
     /// The key EV in window OS, when a mode of the tiles takes it.
     pub(crate) fn tile_key(&mut self, os: u64, ev: KeyEvent) -> Option<Changed> {
+        if let Some(got) = self.drag_key(os, ev) {
+            return Some(got);
+        }
         if self.tiles.letters.is_some() {
             return Some(self.letter_key(os, ev));
         }

@@ -1,0 +1,172 @@
+//! A tab that is dragged: the mark on the tile that would take it, a drop in another window, and a drop outside the
+//! window (docs/guide/tiles.md). The desktop says where the pointer is only to the window that was pressed. So a tab
+//! that leaves its window is carried by the desktop's drag and drop, and the window under the pointer hears of it.
+//! With one window there is nothing to drop on: a release outside it makes a new window.
+
+use kvardi::{DevicePos, WindowPos};
+use lykill::{KeyCode, KeyEvent, Named};
+use smidja::{Drag, DropCommand, GroupId, MoveTarget, Side};
+
+use crate::drag::Held;
+use crate::frame::{App, Changed, WindowAct};
+
+/// The type of the data of a tab's drag: only this editor takes it.
+pub(crate) const MIME: &str = "application/x-drgnx-tab";
+
+/// The tab that the desktop carries.
+pub(super) struct Dragged {
+    drag: Drag,
+}
+
+/// The tile that a drop on TARGET goes to, and what its mark says.
+fn mark_of(target: MoveTarget) -> Option<(GroupId, &'static str)> {
+    match target {
+        MoveTarget::Group(g) => Some((g, "Drop here")),
+        MoveTarget::NewGroup(g, Side::Right) => Some((g, "Drop: a new tile at the right")),
+        MoveTarget::NewGroup(g, Side::Down) => Some((g, "Drop: a new tile below")),
+        _ => None,
+    }
+}
+
+/// Whether HELD is a tab that was moved far enough to be a drag.
+fn is_tab(held: &Held) -> bool {
+    matches!(held, Held::Workbench(d) if d.tab().is_some() && d.started())
+}
+
+impl App {
+    /// Put MARK on its tile (none: no mark); whether it changed.
+    pub(crate) fn set_drop_mark(&mut self, mark: Option<(GroupId, &'static str)>) -> bool {
+        if self.tiles.mark == mark {
+            return false;
+        }
+        self.tiles.mark = mark;
+        self.sync_chrome();
+        true
+    }
+
+    /// The mark of a drop: the tile and its words.
+    pub(crate) fn drop_mark(&self) -> Option<(GroupId, &'static str)> {
+        self.tiles.mark
+    }
+
+    /// Where DRAG would drop at AT in window OS, with its mark; and whether the mark changed.
+    pub(crate) fn aim(
+        &mut self,
+        os: u64,
+        drag: &mut Drag,
+        at: WindowPos,
+    ) -> (Option<MoveTarget>, bool) {
+        let over = self.over(os, at);
+        let cards = self.card_rects(os);
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let (x, y) = self.scale_of(os).pixel(at);
+        drag.motion(&smidja::WorkbenchRead::read(&snap), &cards, x.0, y.0);
+        let target = drag.zone(&cards, &over).map(|(t, _)| t);
+        let changed = self.set_drop_mark(target.and_then(mark_of));
+        (target, changed)
+    }
+
+    /// Whether AT is past the edges of window OS.
+    fn outside(&self, os: u64, at: WindowPos) -> bool {
+        self.window(os).is_some_and(|w| {
+            at.x < 0.0 || at.y < 0.0 || at.x >= f64::from(w.size.0) || at.y >= f64::from(w.size.1)
+        })
+    }
+
+    /// Whether HELD of window OS is a tab that left it at AT, with another window to go to.
+    pub(crate) fn leaves(&self, os: u64, held: &Held, at: WindowPos) -> bool {
+        is_tab(held) && self.window_ids().len() > 1 && self.outside(os, at)
+    }
+
+    /// The tab of DRAG is given to the desktop to carry.
+    pub(crate) fn carry_away(&mut self, os: u64, drag: Drag) -> Changed {
+        self.tiles.dragged = Some(Dragged { drag });
+        self.set_drop_mark(None);
+        self.shell_act(os, WindowAct::DragTab);
+        self.all_dirty()
+    }
+
+    /// The tab that the desktop carries came into window OS at AT, or moved there.
+    pub(crate) fn tab_over(&mut self, os: u64, at: DevicePos, came: bool) -> Changed {
+        let Some(mut d) = self.tiles.dragged.take() else {
+            return Changed::Nothing;
+        };
+        if came {
+            self.shell_act(os, WindowAct::DragAccept);
+        }
+        let at = self.scale_of(os).window_pos(at);
+        let (_, changed) = self.aim(os, &mut d.drag, at);
+        self.tiles.dragged = Some(d);
+        if changed {
+            self.all_dirty()
+        } else {
+            Changed::Nothing
+        }
+    }
+
+    /// The carried tab left a window.
+    pub(crate) fn tab_away(&mut self) -> Changed {
+        if self.set_drop_mark(None) {
+            self.all_dirty()
+        } else {
+            Changed::Nothing
+        }
+    }
+
+    /// The carried tab was dropped in window OS at AT.
+    pub(crate) fn tab_dropped(&mut self, os: u64, at: DevicePos) -> Changed {
+        let Some(mut d) = self.tiles.dragged.take() else {
+            return Changed::Nothing;
+        };
+        let at = self.scale_of(os).window_pos(at);
+        let (target, _) = self.aim(os, &mut d.drag, at);
+        self.set_drop_mark(None);
+        let tab = d.drag.tab();
+        let cmd = match (tab, target) {
+            (Some(tab), Some(target)) if mark_of(target).is_some() => {
+                Some(DropCommand::TabMove { tab, target })
+            }
+            _ => None,
+        };
+        self.shell_act(os, WindowAct::DragFinish(cmd.is_some()));
+        let Some(cmd) = cmd else {
+            return self.all_dirty();
+        };
+        let done = self.run_drop(os, &cmd);
+        self.keys_follow_tile(os);
+        self.shell_act(os, WindowAct::Activate(None));
+        done
+    }
+
+    /// The desktop's drag ended: nothing is carried.
+    pub(crate) fn tab_drag_done(&mut self) -> Changed {
+        self.tiles.dragged = None;
+        self.tab_away()
+    }
+
+    /// A press ends what was left of a drag that the desktop did not end.
+    pub(crate) fn forget_tab_drag(&mut self) {
+        self.tiles.dragged = None;
+        self.set_drop_mark(None);
+    }
+
+    /// The tab of window OS was let go outside it, with no window to take it: it gets a window of its own.
+    pub(crate) fn tear_out(&mut self, os: u64, tab: smidja::TabId) -> Changed {
+        self.tiles.carried = Some(tab);
+        self.shell_act(os, WindowAct::NewWindow)
+    }
+
+    /// Escape while a tab is held takes it back.
+    pub(super) fn drag_key(&mut self, os: u64, ev: KeyEvent) -> Option<Changed> {
+        let holds = self
+            .active_drag
+            .as_ref()
+            .is_some_and(|a| a.os == os && is_tab(&a.held));
+        if !holds || ev.key != KeyCode::Named(Named::Escape) {
+            return None;
+        }
+        self.active_drag = None;
+        self.set_drop_mark(None);
+        Some(self.all_dirty())
+    }
+}

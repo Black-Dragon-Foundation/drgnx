@@ -654,6 +654,10 @@ impl App {
                 if !mark.is_empty() {
                     spec.tree.mark_focused(&mark, full);
                 }
+                // where a dragged tab would go
+                if let Some((group, words)) = self.drop_mark() {
+                    spec.tree.mark_group(group.0, words);
+                }
                 let over = spec.right && spec.right_folded && spec.right_over;
                 drawers.push((os, over && !spec.welcome));
                 self.views

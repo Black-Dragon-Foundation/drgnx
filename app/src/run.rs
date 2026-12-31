@@ -434,6 +434,17 @@ impl Desktop for ShellDesk<'_> {
             WindowAct::Activate(token) => backend.window_activate(window, token.as_deref()),
             // the turn makes it ([`Desktop::new_window`]): the app has to hear of it
             WindowAct::NewWindow => Ok(()),
+            WindowAct::DragTab => backend.drag_start(
+                window,
+                &[(crate::tiles::drag::MIME, b"tab")],
+                skel::api::NHSHELL_DND_MOVE,
+            ),
+            WindowAct::DragAccept => backend.dnd_status(
+                Some(crate::tiles::drag::MIME),
+                skel::api::NHSHELL_DND_MOVE,
+                skel::api::NHSHELL_DND_MOVE,
+            ),
+            WindowAct::DragFinish(ok) => backend.dnd_finish(*ok),
         };
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
     }

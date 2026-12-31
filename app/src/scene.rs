@@ -19,6 +19,7 @@ mod many;
 mod menus;
 mod restore;
 mod review;
+mod tiles;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -68,7 +69,7 @@ use std::sync::{Arc, mpsc};
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub static SCENES: [(&str, &str); 585] = [
+pub static SCENES: [(&str, &str); 597] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -581,6 +582,18 @@ pub static SCENES: [(&str, &str); 585] = [
     ("title-long-480-dark", "dark"),
     ("title-long-960-dark", "dark"),
     ("title-two-dark", "dark"),
+    ("tiles-split-dark", "dark"),
+    ("tiles-many-dark", "dark"),
+    ("tiles-resize-dark", "dark"),
+    ("tiles-full-dark", "dark"),
+    ("tiles-letters-dark", "dark"),
+    ("tiles-drop-dark", "dark"),
+    ("tiles-resize-light", "light"),
+    ("tiles-full-light", "light"),
+    ("tiles-letters-light", "light"),
+    ("tiles-resize-hc", "high-contrast"),
+    ("tiles-full-hc", "high-contrast"),
+    ("tiles-letters-hc", "high-contrast"),
     ("title-both-dark", "dark"),
     ("title-none-dark", "dark"),
     ("title-hover-dark", "dark"),
@@ -961,6 +974,11 @@ pub fn render(
     }
     if name.starts_with("review") {
         review::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("tiles") {
+        made::state(b, &mut app, "file")?;
+        colour(b, &mut app, &theme)?;
+        tiles::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {

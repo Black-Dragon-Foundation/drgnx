@@ -149,6 +149,17 @@ fn spec_node(n: &Node, focus: &Focus) -> SlotSpec {
 }
 
 impl SlotSpec {
+    /// The group with id GROUP says MARK.
+    pub(crate) fn mark_group(&mut self, group: u64, mark: &str) {
+        match self {
+            SlotSpec::Group { id, mark: to, .. } if *id == group => mark.clone_into(to),
+            SlotSpec::Group { .. } => {}
+            SlotSpec::Split { kids, .. } => {
+                kids.iter_mut().for_each(|(_, k)| k.mark_group(group, mark));
+            }
+        }
+    }
+
     /// The focused group says MARK. A window at full size has one group, which is the focused one for this.
     pub(crate) fn mark_focused(&mut self, mark: &str, only: bool) {
         match self {
