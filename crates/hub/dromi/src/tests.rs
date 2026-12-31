@@ -1517,7 +1517,7 @@ fn a_link_or_a_file_outside_the_clis_folder_is_never_granted() {
 /// has it, the grant's binds in their order, and a probe that tries every way past the one file.  Then, outside: A was read and
 /// written; B, the subagent file, the other project and the folder are as they were.
 #[test]
-#[ignore = "bwrap: run in podman with ctr.sh --sandbox"]
+#[ignore = "the sandbox lane: bwrap"]
 fn the_original_route_reaches_that_one_file_in_a_real_jail() {
     saman::entry(|b2| {
         let fx = Fx::new(b2);
@@ -1810,7 +1810,7 @@ fn the_users_kimi_sign_in_is_bound_as_one_folder_and_refused_when_missing() {
 /// root (a file, a lock file made with `O_EXCL`, a cache folder) and in a shared entry; after it, the real home has
 /// only the shared entry's file, and the next session's root shows nothing the first one made there.
 #[test]
-#[ignore = "bwrap: run in podman with ctr.sh --sandbox"]
+#[ignore = "the sandbox lane: bwrap"]
 fn a_cli_writes_its_home_root_and_the_next_session_does_not_see_it() {
     saman::entry(|b2| {
     let fx = Fx::new(b2);

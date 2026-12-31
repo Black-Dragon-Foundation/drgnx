@@ -100,7 +100,7 @@ fn step_words(step: &str) -> &'static str {
     match step {
         "fetch" => "downloading",
         "check" => "checking",
-        "build" => "building",
+        "build" => "building its parser: this can take some minutes",
         "server" => "getting the server",
         "wait" => "waits for its turn",
         _ => "working",

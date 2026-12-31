@@ -9,7 +9,7 @@ use runstav::proof::Cap;
 use super::*;
 
 /// A front on DIR's work.db.
-async fn front(dir: &Path) -> Arc<Front> {
+async fn front(dir: &Path) -> (Arc<Front>, (urdr::Store, urdr::Store)) {
     let work_db = crate::store::WorkDb::spawn(dir.join("work.db")).unwrap();
     let file = dir.join("work.db");
     let coord = crate::clock::blocking(move |b| norn::store::CoordDb::spawn(b, file))
@@ -22,7 +22,19 @@ async fn front(dir: &Path) -> Arc<Front> {
         coord,
     ));
     f.start_owners();
-    f
+    // the port asks the hub for itself, and the deny list, which search has once it is set up over its folders
+    f.tool_hub.bind(&f);
+    let (store, db) = crate::clock::blocking({
+        let dir = dir.to_path_buf();
+        move |b| crate::runtime_db::open(b, &dir)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    f.gate.open_store(db.clone());
+    let kept =
+        crate::front::open_projects_tests::with_search(&f, dir, &db, &dir.join("work")).await;
+    (f, (store, kept))
 }
 
 fn run(test: impl AsyncFnOnce(&Front, PathBuf)) {
@@ -30,8 +42,9 @@ fn run(test: impl AsyncFnOnce(&Front, PathBuf)) {
     saman::entry(|b| {
         eitri::replace_file(b, &d.path().join("a.py"), b"x = 1\n").unwrap();
         saman::block_on_current(async {
-            let f = front(d.path()).await;
+            let (f, _stores) = front(d.path()).await;
             test(&f, d.path().to_path_buf()).await;
+            f.end_now().await;
         });
     })
     .unwrap();

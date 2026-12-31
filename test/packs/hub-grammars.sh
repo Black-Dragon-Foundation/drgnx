@@ -26,10 +26,10 @@ while read -r name old; do
     [[ " $packs " == *" ${pack##*/} "* ]] || packs="$packs ${pack##*/}"
   done
 done <"$here/etc/parsers-c78"
-# fixtures5: the fixture grammars below are part of the folder, so a change to them is a new key
+# fixtures6: the fixture grammars below are part of the folder, so a change to them is a new key
 # sha256sum on Linux, shasum on macOS
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
-key=$({ echo fixtures5; for p in $packs; do grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/$p/pack.toml"; done; } | sha256 | cut -c1-16)
+key=$({ echo fixtures6; for p in $packs; do grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/$p/pack.toml"; done; } | sha256 | cut -c1-16)
 dir="$cache/$key"
 
 # Two broken grammars for the parse worker's tests (language packs Task 6b): the JSON grammar at its pinned commit with its
@@ -115,6 +115,69 @@ __attribute__((constructor)) static void probe(void) {
 EOF
 }
 
+# What the `burn` grammar does when its library loads: tries to start a process in five ways, one line on stderr for each
+# (`BURN fork refused` or `BURN fork works`), then starts a thread that uses the processor. A way that works starts
+# nothing: the child ends at once, the spawned program is /bin/true and the executed one does not exist (so the worker
+# is not replaced; any answer but EPERM says that the call was let through). The thread ends by itself after 60 s, and
+# with the process. BURN_WAIT: seconds that the load takes, so that a test can watch the thread of a plain start.
+burn_c() {
+  cat <<'EOF'
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static void say(const char *what, int refused) {
+  fprintf(stderr, "BURN %s %s\n", what, refused ? "refused" : "works");
+}
+
+static void *burn(void *unused) {
+  time_t end = time(0) + 60;
+  volatile unsigned long spin = 0;
+  while (time(0) < end)
+    for (int i = 0; i < 1000000; i++) spin++;
+  return unused;
+}
+
+__attribute__((constructor)) static void tries(void) {
+  pid_t child = fork();
+  if (child == 0) _exit(0);
+  say("fork", child < 0);
+  if (child > 0) waitpid(child, 0, 0);
+  child = vfork();
+  if (child == 0) _exit(0);
+  say("vfork", child < 0);
+  if (child > 0) waitpid(child, 0, 0);
+#ifdef SYS_clone3
+  unsigned long long args[8] = {0};
+  args[4] = SIGCHLD; /* exit_signal of struct clone_args */
+  long made = syscall(SYS_clone3, args, sizeof args);
+  if (made == 0) _exit(0);
+  say("clone3", made < 0);
+  if (made > 0) waitpid((pid_t)made, 0, 0);
+#endif
+  char *program[] = {"/bin/true", 0};
+  char *none[] = {0};
+  pid_t spawned = 0;
+  int failed = posix_spawn(&spawned, program[0], 0, 0, program, none);
+  say("posix_spawn", failed != 0);
+  if (!failed) waitpid(spawned, 0, 0);
+  execve("/nonexistent/drgnx-burn", program, none);
+  say("execve", errno == EPERM);
+  pthread_t thread;
+  if (pthread_create(&thread, 0, burn, 0) == 0) pthread_detach(thread);
+  const char *wait = getenv("BURN_WAIT");
+  if (wait) sleep((unsigned)atoi(wait));
+}
+EOF
+}
+
 # the linker's flag for a shared library (the pack job's own: a dylib on macOS)
 shared=-shared
 [ "$(uname -s)" = Darwin ] && shared=-dynamiclib
@@ -130,15 +193,17 @@ fixtures() {
   else
     git init -q "$out/src" && git -C "$out/src" fetch -q --depth 1 "$repo" "$commit" && git -C "$out/src" checkout -q FETCH_HEAD
   fi
-  for kind in loopy crashy probe; do
+  for kind in loopy crashy probe burn; do
     case $kind in
       loopy) body='{ volatile int spin = 1; while (spin) {} }' ;;
       crashy) body='*(volatile int *)0 = 1;' ;;
       probe) body='' ;;
+      burn) body='' ;;
     esac
     sed "s|^  START_LEXER();\$|  START_LEXER(); $body|" "$out/src/src/parser.c" > "$out/$kind.c"
     [ $kind = probe ] || grep -q "START_LEXER(); " "$out/$kind.c"
     if [ $kind = probe ]; then probe_c >> "$out/$kind.c"; fi
+    if [ $kind = burn ]; then burn_c >> "$out/$kind.c"; fi
     cc "$shared" -fPIC -O1 -D_GNU_SOURCE -I"$out/src/src" -Dtree_sitter_json=tree_sitter_$kind -o "$out/lib$kind.so" "$out/$kind.c" -ldl
   done
   rm -rf "$out/src" "$out/loopy.c" "$out/crashy.c"

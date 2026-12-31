@@ -30,6 +30,7 @@ pub mod lock;
 pub mod manifest;
 pub mod operate;
 pub mod others;
+pub mod paint;
 #[cfg(test)]
 mod read_tests;
 pub mod registry;

@@ -178,7 +178,11 @@ mod extension_agents;
 pub mod records;
 pub mod retention;
 pub mod runner;
+#[cfg(not(feature = "test-hooks"))]
 mod shelf;
+/// The sandbox lane's rows add an extension by its address and build its parser.
+#[cfg(feature = "test-hooks")]
+pub mod shelf;
 pub use kvedja::route;
 pub use kvedja::runner_cli;
 pub mod live_jobs;

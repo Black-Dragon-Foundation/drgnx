@@ -197,6 +197,7 @@ mod tests {
                     }
                 }),
                 stderr: Box::new(String::new),
+                still: Box::new(|_, _| Ok(())),
             })
         }
 

@@ -16,6 +16,12 @@ pub use njosn::{Arch, SockFilter, native};
 
 /// The number of the call `name` on `arch`, for the calls the policy names (and `getpid`).
 pub fn syscall_nr(arch: Arch, name: &str) -> Option<u32> {
+    // the two calls that only x86_64 has
+    match (arch, name) {
+        (Arch::X86_64, "fork") => return Some(57),
+        (Arch::X86_64, "vfork") => return Some(58),
+        _ => {}
+    }
     let (_, x86_64, aarch64) = SYSCALLS.iter().find(|(n, _, _)| *n == name)?;
     Some(match arch {
         Arch::X86_64 => *x86_64,
@@ -32,6 +38,8 @@ const SYSCALLS: &[(&str, u32, u32)] = &[
     ("bpf", 321, 280),
     ("clone", 56, 220),
     ("clone3", 435, 435),
+    ("execve", 59, 221),
+    ("execveat", 322, 281),
     ("fsconfig", 431, 431),
     ("fsmount", 432, 432),
     ("fsopen", 430, 430),
@@ -365,6 +373,41 @@ fn fastopen_send_rules() -> Vec<DenyRule> {
             deny(call, EPERM, vec![fastopen])
         })
         .collect()
+}
+
+/// The flag of `clone` that makes a thread, not a process.
+const CLONE_THREAD: u32 = 0x0001_0000;
+
+/// What a process that loads a stranger's library puts on itself before the load: it starts no program and no process,
+/// only threads. Then one process holds the library, and a stop of that process holds all of it. It is stacked on the
+/// sandbox's own filter.
+pub fn no_new_process_rules(arch: Arch) -> Vec<DenyRule> {
+    let mut rules: Vec<DenyRule> = ["execve", "execveat"]
+        .into_iter()
+        .map(|s| deny(s, EPERM, vec![]))
+        .collect();
+    if arch == Arch::X86_64 {
+        rules.extend(["fork", "vfork"].map(|s| deny(s, EPERM, vec![])));
+    }
+    rules.push(deny(
+        "clone",
+        EPERM,
+        vec![ArgMatch::MaskedValue {
+            index: 0,
+            mask: CLONE_THREAD,
+            value: 0,
+        }],
+    ));
+    // its flags sit in a struct seccomp cannot read; on ENOSYS libc falls back to clone
+    rules.push(deny("clone3", ENOSYS, vec![]));
+    rules
+}
+
+/// Puts [`no_new_process_rules`] on every thread of this process. Irreversible.
+#[cfg(target_os = "linux")]
+pub fn refuse_new_processes() -> Result<(), SeccompError> {
+    let arch = native().ok_or(SeccompError::Unsupported)?;
+    install(&compile_rules(arch, no_new_process_rules(arch))?)
 }
 
 /// The deny-list of `tier`: [`rules`], and for the reduced tier [`reduced_rules`] too.
@@ -844,6 +887,8 @@ mod tests {
             ("bpf", libc::SYS_bpf),
             ("clone", libc::SYS_clone),
             ("clone3", libc::SYS_clone3),
+            ("execve", libc::SYS_execve),
+            ("execveat", libc::SYS_execveat),
             ("fsconfig", libc::SYS_fsconfig),
             ("fsmount", libc::SYS_fsmount),
             ("fsopen", libc::SYS_fsopen),
@@ -1658,6 +1703,32 @@ mod tests {
     }
 
     const CASES: &[Case] = &[
+        // A process that may start no process: threads still start.
+        Case {
+            name: "alone-fork",
+            unfiltered: &[Outcome::Ok],
+            filtered: Outcome::Errno(EPERM_),
+        },
+        Case {
+            name: "alone-clone3",
+            unfiltered: &[Outcome::Errno(libc::EINVAL)],
+            filtered: Outcome::Errno(ENOSYS_),
+        },
+        Case {
+            name: "alone-posix-spawn",
+            unfiltered: &[Outcome::Ok],
+            filtered: Outcome::Errno(EPERM_),
+        },
+        Case {
+            name: "alone-execve",
+            unfiltered: &[Outcome::Errno(libc::ENOENT)],
+            filtered: Outcome::Errno(EPERM_),
+        },
+        Case {
+            name: "alone-thread",
+            unfiltered: &[Outcome::Ok],
+            filtered: Outcome::Ok,
+        },
         Case {
             name: "unshare-newuser",
             unfiltered: &[Outcome::Ok],
@@ -1802,11 +1873,13 @@ mod tests {
         },
     ];
 
-    /// The filter a case runs under: the reduced tier's for `reduced-…`, the browser host's for `browser-…`, the
-    /// full tier's otherwise.
+    /// The filter a case runs under: the reduced tier's for `reduced-…`, the browser host's for `browser-…`, the one
+    /// of [`no_new_process_rules`] for `alone-…`, the full tier's otherwise.
     fn filter_of(name: &str) -> Vec<SockFilter> {
         let arch = native().expect("a native arch");
-        if name.starts_with("reduced-") {
+        if name.starts_with("alone-") {
+            compile_rules(arch, no_new_process_rules(arch))
+        } else if name.starts_with("reduced-") {
             compile_for(arch, Tier::Reduced)
         } else if name.starts_with("browser-") {
             compile_browser(arch)
@@ -2118,6 +2191,66 @@ mod tests {
                         (&raw const on).cast(),
                         size_of::<libc::c_int>() as libc::socklen_t,
                     )))
+                }
+                "alone-fork" => {
+                    if !install_now() {
+                        return 254;
+                    }
+                    let pid = libc::fork();
+                    if pid == 0 {
+                        libc::_exit(0);
+                    }
+                    result(i64::from(pid))
+                }
+                "alone-clone3" => {
+                    if !install_now() {
+                        return 254;
+                    }
+                    result(libc::syscall(libc::SYS_clone3, 0usize, 0usize))
+                }
+                "alone-posix-spawn" => {
+                    if !install_now() {
+                        return 254;
+                    }
+                    let program = c"/bin/true";
+                    let args = [program.as_ptr().cast_mut(), std::ptr::null_mut()];
+                    let mut pid = 0;
+                    // its answer is the errno itself
+                    libc::posix_spawn(
+                        &raw mut pid,
+                        program.as_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        args.as_ptr(),
+                        [std::ptr::null_mut()].as_ptr(),
+                    )
+                }
+                "alone-execve" => {
+                    if !install_now() {
+                        return 254;
+                    }
+                    let none = [std::ptr::null::<libc::c_char>()];
+                    result(i64::from(libc::execve(
+                        c"/nonexistent/x".as_ptr(),
+                        none.as_ptr(),
+                        none.as_ptr(),
+                    )))
+                }
+                "alone-thread" => {
+                    extern "C" fn nothing(_: *mut libc::c_void) -> *mut libc::c_void {
+                        std::ptr::null_mut()
+                    }
+                    if !install_now() {
+                        return 254;
+                    }
+                    let mut thread: libc::pthread_t = std::mem::zeroed();
+                    let null = std::ptr::null_mut();
+                    let made =
+                        libc::pthread_create(&raw mut thread, std::ptr::null(), nothing, null);
+                    if made == 0 {
+                        libc::pthread_join(thread, std::ptr::null_mut());
+                    }
+                    made
                 }
                 _ => 200,
             }

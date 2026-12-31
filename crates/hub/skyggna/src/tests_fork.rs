@@ -487,6 +487,7 @@ fn js_debug_counts_the_passes_in_a_condition() {
         let mut d = counted_drive(m.clone(), 0);
         d.start = st;
         d.adapter = "js-debug".into();
+        d.texts = super::probes::texts_opened("pwa-node");
         d.probes = vec![];
         let out = fork::drive(d).await.unwrap();
         assert_eq!(out.end, End::Exit { code: Some(0) });

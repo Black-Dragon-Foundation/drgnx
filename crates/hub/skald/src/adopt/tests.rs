@@ -180,6 +180,60 @@ fn an_update_from_c78_keeps_a_parser_for_each_of_the_30_languages() {
     .unwrap();
 }
 
+/// Catches: an extension that came from an address takes the parser of the older release, and so its queries run in
+/// the editor on a parser of `<data>/grammars`.
+#[test]
+fn an_extension_from_an_address_takes_no_parser_of_the_older_release() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        let (name, commit) = c78().into_iter().find(|(n, _)| *n == "rust").unwrap();
+        let lib = registry::lib_path(&data.join("grammars"), name, commit);
+        eitri::fs::create_dir_all(b, lib.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &lib, name.as_bytes()).unwrap();
+        let sha256 = job::sha256(name.as_bytes());
+        let row = format!(
+            "[[grammars]]\nname = \"{name}\"\ncommit = \"{commit}\"\nlib_sha256 = \"{sha256}\"\n"
+        );
+        old_lock(b, &config, &row);
+        // an installed extension whose id and grammar are those of ours
+        let at = store::folder(&data, "rust", "h1");
+        eitri::fs::create_dir_all(b, &at).unwrap();
+        let extension = "schema = 1\nid = \"rust\"\nname = \"r\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+                         [parts]\nlanguage = \"pack.toml\"\n";
+        eitri::fs::write(b, at.join("extension.toml"), extension).unwrap();
+        let pack = format!(
+            "schema = 1\nsummary = \"s\"\n[files]\nextensions = [\"m1\"]\n[[grammars]]\nname = \"{name}\"\n\
+             repo = \"https://example.org/theirs\"\ncommit = \"{commit}\"\ntree_sha256 = \"{}\"\n",
+            "0".repeat(64)
+        );
+        eitri::fs::write(b, at.join("pack.toml"), pack).unwrap();
+        let taken = |address: &str| {
+            let mut record = store::read(b, &config).unwrap();
+            record.put(store::Entry {
+                id: "rust".to_owned(),
+                version: "1".to_owned(),
+                hash: "h1".to_owned(),
+                address: address.to_owned(),
+                commit: String::new(),
+                parsers: Vec::new(),
+                endings: Vec::new(),
+                previous: None,
+            });
+            record.old_lock = None;
+            store::write(b, &config, &record).unwrap();
+            compare(b, &data, &config, &from).unwrap();
+            let record = store::read(b, &config).unwrap();
+            !record.get("rust").unwrap().parsers.is_empty()
+        };
+        assert!(!taken("https://example.org/theirs"));
+        // the same files with no address are a language of the older release: the test sees what it looks for
+        assert!(taken(""));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_fresh_install_takes_the_languages_of_the_download() {
     saman::entry(|b| {
