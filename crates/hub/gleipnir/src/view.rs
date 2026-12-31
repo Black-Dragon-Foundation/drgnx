@@ -1,5 +1,5 @@
 //! The read-only view of one folder that keeps private files back (docs/develop/gleipnir.md, "The private view"): what
-//! a file system server asks at each request, without the mount. No server calls it yet, so no chat reads through it.
+//! the file system server ([`serve`]) asks at each request.
 //!
 //! - **A file is judged when it is opened**, by the name it was asked for and by the path that the opened file has now
 //!   (`/proc/self/fd`). The text is read from that same open file, so a swap after the judgement changes nothing.
@@ -8,6 +8,8 @@
 //! - **The view keeps no list.** The [`Rule`] is asked each time. An open file is judged again at its next read when the
 //!   rule's number moved, and it stays refused from then on.
 //! - **Names and sizes are seen**, also of a private file. A folder that the rule refuses has no listing.
+
+pub mod serve;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;

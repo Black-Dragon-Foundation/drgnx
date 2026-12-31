@@ -1,0 +1,415 @@
+//! The private view as a mounted file system (FUSE, read-only): each request goes to [`View`] on the pool of the caller,
+//! and the answer goes back from there. Linux only.
+//!
+//! - **Nothing is kept by the kernel.** A name and its attributes live for no time and a file's text is dropped at each
+//!   open, so every open asks the view. When the rule changes, [`Mounted::rejudge`] drops the text of the open files too.
+//! - **An inode is a path.** A name that moves outside the view is another inode here; no number is used again.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use eitri::FsError;
+use fuser::{
+    BackgroundSession, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
+    Generation, INodeNo, LockOwner, MountOption, Notifier, OpenFlags, ReplyAttr, ReplyData,
+    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, Request,
+};
+
+use super::{Attr, Entry, Opened, Refused, Rule, View};
+
+/// How long the kernel may answer a name or its attributes by itself.
+const NOT_AT_ALL: Duration = Duration::ZERO;
+
+/// The threads that read requests. The work of a request is done on the pool.
+const READERS: usize = 4;
+
+/// The paths that the kernel knows by a number.
+#[derive(Debug)]
+struct Inodes {
+    /// Number to the path below the view's folder, and how often the kernel was told of it.
+    by_number: BTreeMap<u64, (PathBuf, u64)>,
+    by_path: BTreeMap<PathBuf, u64>,
+    next: u64,
+}
+
+impl Inodes {
+    fn new() -> Inodes {
+        let root = INodeNo::ROOT.0;
+        Inodes {
+            by_number: BTreeMap::from([(root, (PathBuf::new(), 1))]),
+            by_path: BTreeMap::from([(PathBuf::new(), root)]),
+            next: root + 1,
+        }
+    }
+
+    fn path(&self, number: u64) -> Option<PathBuf> {
+        self.by_number.get(&number).map(|(path, _)| path.clone())
+    }
+
+    /// The number of PATH, which the kernel is told of one more time.
+    fn told(&mut self, path: &Path) -> u64 {
+        if let Some(number) = self.by_path.get(path) {
+            if let Some(entry) = self.by_number.get_mut(number) {
+                entry.1 += 1;
+            }
+            return *number;
+        }
+        let number = self.next;
+        self.next += 1;
+        self.by_number.insert(number, (path.to_path_buf(), 1));
+        self.by_path.insert(path.to_path_buf(), number);
+        number
+    }
+
+    /// The kernel forgets TIMES of what it was told of NUMBER.
+    fn forget(&mut self, number: u64, times: u64) {
+        let Some(entry) = self.by_number.get_mut(&number) else {
+            return;
+        };
+        entry.1 = entry.1.saturating_sub(times);
+        if entry.1 == 0
+            && number != INodeNo::ROOT.0
+            && let Some((path, _)) = self.by_number.remove(&number)
+        {
+            self.by_path.remove(&path);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Held {
+    File(u64, Arc<Opened>),
+    Folder(Arc<Vec<(OsString, Entry)>>),
+}
+
+#[derive(Debug)]
+struct Known {
+    inodes: Inodes,
+    open: BTreeMap<u64, Held>,
+    next_handle: u64,
+}
+
+impl Known {
+    fn hold(&mut self, held: Held) -> FileHandle {
+        self.next_handle += 1;
+        self.open.insert(self.next_handle, held);
+        FileHandle(self.next_handle)
+    }
+}
+
+struct Served<R> {
+    view: Arc<View<R>>,
+    known: Arc<Mutex<Known>>,
+    pool: saman::Handle,
+    /// The user that every name is shown as owned by.
+    owner: (u32, u32),
+}
+
+fn errno(refused: Refused) -> Errno {
+    match refused {
+        Refused::Private(_) => Errno::EACCES,
+        Refused::Disk(FsError::Io(e)) => Errno::from(e),
+        Refused::Disk(FsError::NotDir) => Errno::ENOTDIR,
+        Refused::Disk(_) => Errno::EACCES,
+    }
+}
+
+fn kind_of(entry: Entry) -> FileType {
+    match entry {
+        Entry::File => FileType::RegularFile,
+        Entry::Dir => FileType::Directory,
+        Entry::Link => FileType::Symlink,
+        // shown, and never opened
+        Entry::Other => FileType::Socket,
+    }
+}
+
+fn file_attr(number: u64, attr: Attr, owner: (u32, u32)) -> FileAttr {
+    let time =
+        u64::try_from(attr.mtime_s).map_or(UNIX_EPOCH, |s| UNIX_EPOCH + Duration::from_secs(s));
+    FileAttr {
+        ino: INodeNo(number),
+        size: attr.size,
+        blocks: attr.size.div_ceil(512),
+        atime: time,
+        mtime: time,
+        ctime: time,
+        crtime: SystemTime::UNIX_EPOCH,
+        kind: kind_of(attr.kind),
+        // no set-id bit reaches the view
+        perm: u16::try_from(attr.mode & 0o777).unwrap_or(0),
+        nlink: 1,
+        uid: owner.0,
+        gid: owner.1,
+        rdev: 0,
+        blksize: 4096,
+        flags: 0,
+    }
+}
+
+impl<R: Rule + 'static> Served<R> {
+    fn run(&self, work: impl Future<Output = ()> + Send + 'static) {
+        self.pool
+            .spawn("private-view-request", work)
+            .detach("ends with its answer to the kernel");
+    }
+
+    fn path(&self, number: INodeNo) -> Option<PathBuf> {
+        saman::lock(&self.known).inodes.path(number.0)
+    }
+
+    fn held(&self, handle: FileHandle) -> Option<Held> {
+        saman::lock(&self.known).open.get(&handle.0).cloned()
+    }
+}
+
+impl<R: Rule + 'static> Filesystem for Served<R> {
+    fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        let Some(parent) = self.path(parent) else {
+            return reply.error(Errno::ENOENT);
+        };
+        let rel = parent.join(name);
+        let (view, known, owner) = (self.view.clone(), self.known.clone(), self.owner);
+        self.run(async move {
+            match view.attr(&rel).await {
+                Ok(attr) => {
+                    let number = saman::lock(&known).inodes.told(&rel);
+                    reply.entry(&NOT_AT_ALL, &file_attr(number, attr, owner), Generation(0));
+                }
+                Err(why) => reply.error(errno(why)),
+            }
+        });
+    }
+
+    fn forget(&self, _req: &Request, ino: INodeNo, nlookup: u64) {
+        saman::lock(&self.known).inodes.forget(ino.0, nlookup);
+    }
+
+    fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        let Some(rel) = self.path(ino) else {
+            return reply.error(Errno::ENOENT);
+        };
+        let (view, owner) = (self.view.clone(), self.owner);
+        self.run(async move {
+            match view.attr(&rel).await {
+                Ok(attr) => reply.attr(&NOT_AT_ALL, &file_attr(ino.0, attr, owner)),
+                Err(why) => reply.error(errno(why)),
+            }
+        });
+    }
+
+    fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
+        let Some(rel) = self.path(ino) else {
+            return reply.error(Errno::ENOENT);
+        };
+        let view = self.view.clone();
+        self.run(async move {
+            match view.link(&rel).await {
+                Ok(to) => reply.data(to.as_os_str().as_encoded_bytes()),
+                Err(why) => reply.error(errno(why)),
+            }
+        });
+    }
+
+    fn open(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _flags: OpenFlags,
+        _kill_suid_gid: bool,
+        reply: ReplyOpen,
+    ) {
+        let Some(rel) = self.path(ino) else {
+            return reply.error(Errno::ENOENT);
+        };
+        let (view, known) = (self.view.clone(), self.known.clone());
+        self.run(async move {
+            match view.open(&rel).await {
+                Ok(opened) => {
+                    let handle = saman::lock(&known).hold(Held::File(ino.0, Arc::new(opened)));
+                    // no flag: the text of the last open is dropped, and a program may map the file
+                    reply.opened(handle, FopenFlags::empty());
+                }
+                Err(why) => reply.error(errno(why)),
+            }
+        });
+    }
+
+    fn read(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        offset: u64,
+        size: u32,
+        _flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        reply: ReplyData,
+    ) {
+        let Some(Held::File(_, opened)) = self.held(fh) else {
+            return reply.error(Errno::EBADF);
+        };
+        let view = self.view.clone();
+        self.run(async move {
+            match view.read(&opened, offset, size as usize).await {
+                Ok(text) => reply.data(&text),
+                Err(why) => reply.error(errno(why)),
+            }
+        });
+    }
+
+    fn release(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        _flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        _flush: bool,
+        reply: ReplyEmpty,
+    ) {
+        saman::lock(&self.known).open.remove(&fh.0);
+        reply.ok();
+    }
+
+    fn opendir(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
+        let Some(rel) = self.path(ino) else {
+            return reply.error(Errno::ENOENT);
+        };
+        let (view, known) = (self.view.clone(), self.known.clone());
+        self.run(async move {
+            match view.list(&rel).await {
+                Ok(names) => {
+                    let handle = saman::lock(&known).hold(Held::Folder(Arc::new(names)));
+                    reply.opened(handle, FopenFlags::empty());
+                }
+                Err(why) => reply.error(errno(why)),
+            }
+        });
+    }
+
+    fn readdir(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        fh: FileHandle,
+        offset: u64,
+        mut reply: ReplyDirectory,
+    ) {
+        let Some(Held::Folder(names)) = self.held(fh) else {
+            return reply.error(Errno::EBADF);
+        };
+        // a name that no lookup asked for has no number yet: any number but none
+        let unknown = INodeNo(u64::from(u32::MAX));
+        let dots = [".", ".."].map(|d| (OsStr::new(d), Entry::Dir));
+        let all = dots
+            .into_iter()
+            .chain(names.iter().map(|(name, kind)| (name.as_os_str(), *kind)));
+        let skip = usize::try_from(offset).unwrap_or(usize::MAX);
+        for (at, (name, kind)) in all.enumerate().skip(skip) {
+            let number = if at == 0 { ino } else { unknown };
+            if reply.add(number, at as u64 + 1, kind_of(kind), name) {
+                break;
+            }
+        }
+        reply.ok();
+    }
+
+    fn releasedir(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        _flags: OpenFlags,
+        reply: ReplyEmpty,
+    ) {
+        saman::lock(&self.known).open.remove(&fh.0);
+        reply.ok();
+    }
+}
+
+/// A view that is mounted. Dropping it unmounts it.
+pub struct Mounted {
+    known: Arc<Mutex<Known>>,
+    notify: Notifier,
+    _session: BackgroundSession,
+}
+
+impl Mounted {
+    /// The rule can answer otherwise now: what the kernel holds of each open file is dropped, so its next read asks.
+    pub fn rejudge(&self) {
+        let numbers: Vec<u64> = saman::lock(&self.known)
+            .open
+            .values()
+            .filter_map(|held| match held {
+                Held::File(number, _) => Some(*number),
+                Held::Folder(_) => None,
+            })
+            .collect();
+        for number in numbers {
+            // an inode of which the kernel holds nothing is an error here, and nothing to do
+            if let Err(e) = self.notify.inval_inode(INodeNo(number), 0, 0) {
+                tracing::debug!("private view: nothing to drop: {e}");
+            }
+        }
+    }
+}
+
+/// Mounts VIEW read-only on the folder AT. The requests run on POOL.
+pub fn mount<R: Rule + 'static>(
+    view: View<R>,
+    at: &Path,
+    pool: saman::Handle,
+) -> std::io::Result<Mounted> {
+    let known = Arc::new(Mutex::new(Known {
+        inodes: Inodes::new(),
+        open: BTreeMap::new(),
+        next_handle: 0,
+    }));
+    let served = Served {
+        view: Arc::new(view),
+        known: known.clone(),
+        pool,
+        owner: (
+            rustix::process::getuid().as_raw(),
+            rustix::process::getgid().as_raw(),
+        ),
+    };
+    let mut config = Config::default();
+    config.mount_options = vec![
+        MountOption::RO,
+        MountOption::NoSuid,
+        MountOption::NoDev,
+        MountOption::DefaultPermissions,
+        MountOption::FSName("drgnx-private".to_owned()),
+    ];
+    config.n_threads = Some(READERS);
+    let session = fuser::spawn_mount(served, at, &config)?;
+    Ok(Mounted {
+        known,
+        notify: session.notifier(),
+        _session: session,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_lives_as_long_as_the_kernel_knows_it() {
+        let mut inodes = Inodes::new();
+        let a = inodes.told(Path::new("a"));
+        assert_eq!(inodes.told(Path::new("a")), a);
+        inodes.forget(a, 1);
+        assert_eq!(inodes.path(a), Some(PathBuf::from("a")));
+        inodes.forget(a, 1);
+        assert_eq!(inodes.path(a), None);
+        assert_ne!(inodes.told(Path::new("a")), a, "a number is not used again");
+        inodes.forget(INodeNo::ROOT.0, 9);
+        assert_eq!(inodes.path(INodeNo::ROOT.0), Some(PathBuf::new()));
+    }
+}

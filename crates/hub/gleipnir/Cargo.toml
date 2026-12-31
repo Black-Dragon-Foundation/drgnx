@@ -40,6 +40,7 @@ tempfile.workspace = true  # the self-check's probe folder, removed with its own
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock.workspace = true
 seccompiler.workspace = true
+fuser.workspace = true  # the private view's mount (`view::serve`): pure Rust, mounts through `fusermount3`
 
 [dev-dependencies]
 stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }
