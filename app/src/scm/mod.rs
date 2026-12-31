@@ -1,4 +1,4 @@
-//! Source Control: the view of the left dock over the repository of the open project (docs/guide/source-control.md).
+//! Source Control: the view of the left dock over the repository of a window's project (docs/guide/source-control.md).
 //! The hub reads and writes the repository; this module holds what it answered, one writer ([`App::scm_told`]), and
 //! makes the rows of it. It asks again when the Explorer's watch says that the project's folder changed, and after
 //! each action of its own.
@@ -6,7 +6,7 @@
 mod page;
 mod rows;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,23 +17,26 @@ use tafl::{List, Obj, Origin, State};
 
 use crate::frame::{App, Changed};
 use crate::link::Msg;
+use crate::project::Project;
+use crate::side::{FIRST, SideView};
 
 use rows::{Data, Row};
 
 pub(crate) const DOC: &str = "source-control";
 
-/// Ask the hub METHOD with PARAMS for a TY; its answer comes back to [`App::scm_told`] as WRAP says. A macro, so that
-/// it borrows only the link.
+/// Ask the hub METHOD with PARAMS for a TY; its answer comes back to [`App::scm_told`] for the project at ROOT, as
+/// WRAP says. A macro, so that it borrows only the link.
 macro_rules! ask {
-    ($app:expr, $ty:ty, $method:expr, $params:expr, $deadline:expr, $wrap:expr) => {
+    ($app:expr, $root:expr, $ty:ty, $method:expr, $params:expr, $deadline:expr, $wrap:expr) => {
         if let Some(link) = $app.link.as_ref() {
             let call = link.hub().call::<_, $ty>($method, &$params, $deadline);
             let link = link.clone();
             let pool = link.pool().clone();
             let wrap = $wrap;
+            let root: PathBuf = $root;
             pool.spawn("app:scm", async move {
                 let got = call.await.map_err(why);
-                link.tell(Msg::Scm(Box::new(wrap(got))));
+                link.tell(Msg::Scm(Box::new((root, wrap(got)))));
             })
             .detach("a read or a command of Source Control ends with the hub's answer");
         }
@@ -199,14 +202,15 @@ fn now() -> i64 {
 }
 
 impl App {
-    /// Source Control is made again for ROOT, the folder of the project that is open now, and reads it.
-    pub(crate) fn open_scm(&mut self, root: Option<std::path::PathBuf>) {
-        if self.scm.as_ref().map(|s| &s.root) == root.as_ref() {
+    /// The project at ROOT has a Source Control and reads it (one that it has already stays); those of projects that are
+    /// no longer held are dropped.
+    pub(crate) fn open_scm(&mut self, root: Option<PathBuf>) {
+        let held = &self.open_projects;
+        self.scm.retain(|r, _| {
+            root.as_ref() == Some(r) || held.holding(r).is_some_and(|p| p.root() == r)
+        });
+        let Some(root) = root.filter(|r| !self.scm.contains_key(r)) else {
             self.install_scm();
-            return;
-        }
-        self.scm = None;
-        let Some(root) = root else {
             return;
         };
         let e = &mut self.engine;
@@ -217,8 +221,8 @@ impl App {
         let message = e.durable(slab, String::new());
         let list = e.list::<Row>();
         let head = e.write(Origin::Model, |w| w.insert(Head::default()));
-        self.scm = Some(Box::new(Scm {
-            root,
+        let scm = Box::new(Scm {
+            root: root.clone(),
             data: Data::default(),
             branch: Default::default(),
             read: false,
@@ -236,22 +240,50 @@ impl App {
             message,
             list,
             shown: Vec::new(),
-        }));
+        });
+        self.scm.insert(root.clone(), scm);
         self.install_scm();
-        self.scm_refresh();
-        self.sync_scm();
+        self.scm_refresh(&root);
+        self.sync_scm(&root);
     }
 
-    /// The view's document, presentations and commands are in the documents (after they were made again too).
+    /// The view's documents are in the documents (after they were made again too): the bare one for the first window,
+    /// and one for each other window, each over the Source Control of the window's project.
     pub(crate) fn install_scm(&mut self) {
-        if let Some(s) = &self.scm {
-            page::install(self.docs.documents(), s.head, s.list, s.message);
+        let first = self
+            .wins
+            .iter()
+            .find(|(_, w)| **w == FIRST)
+            .map(|(os, _)| *os);
+        let mut views = vec![(SideView::Scm.doc(FIRST), first)];
+        for (&os, &place) in &self.wins {
+            views.extend(SideView::Scm.own(place).map(|name| (name, Some(os))));
+        }
+        for (name, os) in views {
+            let root = match os {
+                Some(os) => self.root_at(os),
+                None => self.open_projects.shown().map(Project::root),
+            };
+            match root.and_then(|r| self.scm.get(r)) {
+                Some(s) => {
+                    let (head, list, message) = (s.head, s.list, s.message);
+                    page::install(self.docs.documents(), &name, head, list, message);
+                }
+                None => self.docs.documents().unregister(&name),
+            }
         }
     }
 
-    /// How many files changed, for the status bar.
-    pub(crate) fn scm_changes(&self) -> u64 {
-        self.scm.as_ref().map_or(0, |s| s.data.total)
+    /// The root of window OS's project, when it has a Source Control.
+    fn scm_root(&self, os: u64) -> Option<PathBuf> {
+        let root = self.root_at(os)?;
+        self.scm.contains_key(root).then(|| root.to_path_buf())
+    }
+
+    /// How many files changed in window OS's project, for its status bar.
+    pub(crate) fn scm_changes(&self, os: u64) -> u64 {
+        let scm = self.root_at(os).and_then(|r| self.scm.get(r));
+        scm.map_or(0, |s| s.data.total)
     }
 
     fn scm_page_size(&self) -> u32 {
@@ -261,10 +293,10 @@ impl App {
             .map_or(30, |n| n.clamp(1, runstav::methods::scm::LOG_MAX_LIMIT))
     }
 
-    /// Read the repository again. While a read is on its way, one more follows it.
-    pub(crate) fn scm_refresh(&mut self) {
+    /// Read the repository at ROOT again. While a read is on its way, one more follows it.
+    pub(crate) fn scm_refresh(&mut self, root: &Path) {
         let page = self.scm_page_size();
-        let Some(s) = self.scm.as_mut() else {
+        let Some(s) = self.scm.get_mut(root) else {
             return;
         };
         if self.link.is_none() {
@@ -289,6 +321,7 @@ impl App {
         let log = s.params(json!({ "limit": limit }));
         ask!(
             self,
+            root.to_path_buf(),
             Changes,
             "git/changes",
             changes,
@@ -301,29 +334,35 @@ impl App {
                 }
             }
         );
-        ask!(self, Log, "git/log", log, DEADLINE, move |got| {
-            ScmMsg::Log {
-                asked,
-                more: false,
-                got: Box::new(got),
+        ask!(
+            self,
+            root.to_path_buf(),
+            Log,
+            "git/log",
+            log,
+            DEADLINE,
+            move |got| {
+                ScmMsg::Log {
+                    asked,
+                    more: false,
+                    got: Box::new(got),
+                }
             }
-        });
+        );
     }
 
     /// The folders DIRS changed (none: the link was away, so any may have).
     pub(crate) fn scm_changed(&mut self, dirs: Option<&[String]>) {
-        let Some(s) = self.scm.as_ref() else {
-            return;
-        };
-        let root = path_text::encode(&s.root);
-        if dirs.is_none_or(|d| d.contains(&root)) {
-            self.scm_refresh();
+        let changed = |r: &&PathBuf| dirs.is_none_or(|d| d.contains(&path_text::encode(r)));
+        let roots: Vec<PathBuf> = self.scm.keys().filter(changed).cloned().collect();
+        for root in roots {
+            self.scm_refresh(&root);
         }
     }
 
-    /// What the hub told Source Control. True when the view or the status bar changed.
-    pub(crate) fn scm_told(&mut self, told: &ScmMsg) -> bool {
-        let Some(s) = self.scm.as_mut() else {
+    /// What the hub told the Source Control of the project at ROOT. True when the view or the status bar changed.
+    pub(crate) fn scm_told(&mut self, root: &Path, told: &ScmMsg) -> bool {
+        let Some(s) = self.scm.get_mut(root) else {
             return false;
         };
         match told {
@@ -355,7 +394,7 @@ impl App {
                 if !*more {
                     s.loading = false;
                     if std::mem::take(&mut s.stale) {
-                        self.scm_refresh();
+                        self.scm_refresh(root);
                     }
                 }
             }
@@ -422,7 +461,7 @@ impl App {
                         self.command_failed_in(*os, id, &villa::Error::new(e.0, e.1.clone()));
                     }
                 }
-                self.scm_refresh();
+                self.scm_refresh(root);
             }
             ScmMsg::Remote(data) => {
                 if data["root"].as_str() != Some(&path_text::encode(&s.root)) {
@@ -435,17 +474,17 @@ impl App {
                 } else {
                     s.remote = None;
                     s.error = data["error"].as_str().unwrap_or_default().to_owned();
-                    self.scm_refresh();
+                    self.scm_refresh(root);
                 }
             }
         }
-        self.sync_scm();
+        self.sync_scm(root);
         true
     }
 
-    /// Write what the view shows: the head and the rows.
-    pub(crate) fn sync_scm(&mut self) {
-        let Some(s) = self.scm.as_mut() else {
+    /// Write what the views of the project at ROOT show: the head and the rows.
+    pub(crate) fn sync_scm(&mut self, root: &Path) {
+        let Some(s) = self.scm.get_mut(root) else {
             return;
         };
         let head = s.head_now();
@@ -479,7 +518,7 @@ impl App {
     /// Ctrl+Enter in the message commits; none: the key is not Source Control's.
     pub(crate) fn scm_key(&mut self, os: u64, ev: lykill::KeyEvent) -> Option<Changed> {
         use lykill::{KeyCode, Named};
-        if self.scm.is_none() || !ev.ctrl || ev.key != KeyCode::Named(Named::Enter) {
+        if !ev.ctrl || ev.key != KeyCode::Named(Named::Enter) || self.scm_root(os).is_none() {
             return None;
         }
         let docs = self.docs.docs();
@@ -496,7 +535,7 @@ impl App {
         if id == "scm.focus" {
             return self.scm_focus(os);
         }
-        if self.scm.is_none() {
+        if self.scm_root(os).is_none() {
             return Err(villa::Error::invalid(
                 "No project is open: there is no Source Control.",
             ));
@@ -508,7 +547,7 @@ impl App {
     pub(crate) fn scm_press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
         // the row under the press, made again from what the view holds
         let row = arg.and_then(|a| {
-            let s = self.scm.as_ref()?;
+            let s = self.scm.get(self.root_at(os)?)?;
             let id = s.shown.iter().find(|(_, o)| o.erase() == a)?.0;
             rows::plan(&s.data, now()).into_iter().find(|r| r.id == id)
         });
@@ -518,7 +557,7 @@ impl App {
 
     /// The view of the left dock shows and takes the keys.
     fn scm_focus(&mut self, os: u64) -> villa::Result<Changed> {
-        if self.scm.is_none() {
+        if self.scm_root(os).is_none() {
             return Err(villa::Error::invalid(
                 "No project is open: there is no Source Control.",
             ));
@@ -535,7 +574,10 @@ impl App {
         params: Value,
         message: Option<String>,
     ) -> villa::Result<()> {
-        let Some(s) = self.scm.as_mut() else {
+        let Some(root) = self.scm_root(os) else {
+            return Ok(());
+        };
+        let Some(s) = self.scm.get_mut(&root) else {
             return Ok(());
         };
         if s.busy {
@@ -548,7 +590,7 @@ impl App {
         } else {
             WRITE
         };
-        ask!(self, Value, method, params, deadline, move |got| {
+        ask!(self, root, Value, method, params, deadline, move |got| {
             ScmMsg::Done {
                 id,
                 os,
@@ -559,8 +601,8 @@ impl App {
         Ok(())
     }
 
-    fn scm_remote(&mut self, op: &str) {
-        let Some(s) = self.scm.as_mut() else {
+    fn scm_remote(&mut self, root: &Path, op: &str) {
+        let Some(s) = self.scm.get_mut(root) else {
             return;
         };
         s.error = String::new();
@@ -572,19 +614,22 @@ impl App {
         let call = link.hub().call::<_, Value>("git/remote", &params, DEADLINE);
         let link = link.clone();
         let pool = link.pool().clone();
-        let root = params["root"].clone();
+        let (root, named) = (root.to_path_buf(), params["root"].clone());
         let op = op.to_owned();
         pool.spawn("app:scm-remote", async move {
             if let Err(e) = call.await {
-                let told = json!({ "root": root, "op": op, "error": e.message() });
-                link.tell(Msg::Scm(Box::new(ScmMsg::Remote(told))));
+                let told = json!({ "root": named, "op": op, "error": e.message() });
+                link.tell(Msg::Scm(Box::new((root, ScmMsg::Remote(told)))));
             }
         })
         .detach("a call ends with the hub's answer");
     }
 
     fn scm_run(&mut self, os: u64, id: &str, row: Option<Row>) -> villa::Result<Changed> {
-        let Some(s) = self.scm.as_mut() else {
+        let Some(root) = self.scm_root(os) else {
+            return Ok(Changed::Nothing);
+        };
+        let Some(s) = self.scm.get_mut(&root) else {
             return Ok(Changed::Nothing);
         };
         let side = row.as_ref().map(|r| r.side.clone()).unwrap_or_default();
@@ -596,7 +641,7 @@ impl App {
             vec![path.clone()]
         };
         match id {
-            "scm.refresh" => self.scm_refresh(),
+            "scm.refresh" => self.scm_refresh(&root),
             "scm.fold" => {
                 if !s.data.folded.remove(&side) {
                     s.data.folded.insert(side);
@@ -651,11 +696,11 @@ impl App {
             }
             "scm.sync" => {
                 let op = if s.branch.3 { "sync" } else { "publish" };
-                self.scm_remote(op);
+                self.scm_remote(&root, op);
             }
-            "scm.fetch" => self.scm_remote("fetch"),
-            "scm.pull" => self.scm_remote("pull"),
-            "scm.push" => self.scm_remote("push"),
+            "scm.fetch" => self.scm_remote(&root, "fetch"),
+            "scm.pull" => self.scm_remote(&root, "pull"),
+            "scm.push" => self.scm_remote(&root, "push"),
             "scm.remote-stop" => {
                 if let Some((number, _)) = s.remote {
                     let params = json!({ "id": number });
@@ -665,18 +710,35 @@ impl App {
                         }
                         ScmMsg::Remote(Value::Null)
                     };
-                    ask!(self, Value, "git/remote-stop", params, DEADLINE, done);
+                    ask!(
+                        self,
+                        root.clone(),
+                        Value,
+                        "git/remote-stop",
+                        params,
+                        DEADLINE,
+                        done
+                    );
                 }
             }
             "scm.branches" => {
                 if s.data.branches.take().is_none() {
                     let params = s.params(json!({ "limit": BRANCHES }));
-                    ask!(self, Branches, "git/branches", params, DEADLINE, |got| {
-                        ScmMsg::Branches {
-                            more: false,
-                            got: Box::new(got),
+                    let of = root.clone();
+                    ask!(
+                        self,
+                        of,
+                        Branches,
+                        "git/branches",
+                        params,
+                        DEADLINE,
+                        |got| {
+                            ScmMsg::Branches {
+                                more: false,
+                                got: Box::new(got),
+                            }
                         }
-                    });
+                    );
                 }
             }
             "scm.checkout" => {
@@ -684,34 +746,44 @@ impl App {
                 let params = s.params(json!({ "branch": path }));
                 self.scm_write(os, "scm.checkout", "git/checkout", params, None)?;
             }
-            "scm.more" => self.scm_more(&side),
+            "scm.more" => self.scm_more(&root, &side),
             _ => return Ok(Changed::Nothing),
         }
-        self.sync_scm();
+        self.sync_scm(&root);
         Ok(self.all_dirty())
     }
 
     /// The next page of the section SIDE.
-    fn scm_more(&mut self, side: &str) {
+    fn scm_more(&mut self, root: &Path, side: &str) {
         let page = self.scm_page_size();
-        let Some(s) = self.scm.as_ref() else {
+        let Some(s) = self.scm.get(root) else {
             return;
         };
         let asked = s.asked;
         match side {
             "changes" => {
                 let params = s.params(json!({ "cursor": s.next_changes }));
-                ask!(self, Changes, "git/changes", params, DEADLINE, move |got| {
-                    ScmMsg::Changes {
-                        asked,
-                        more: true,
-                        got: Box::new(got),
+                let of = root.to_path_buf();
+                ask!(
+                    self,
+                    of,
+                    Changes,
+                    "git/changes",
+                    params,
+                    DEADLINE,
+                    move |got| {
+                        ScmMsg::Changes {
+                            asked,
+                            more: true,
+                            got: Box::new(got),
+                        }
                     }
-                });
+                );
             }
             "graph" => {
                 let params = s.params(json!({ "cursor": s.next_log, "limit": page }));
-                ask!(self, Log, "git/log", params, DEADLINE, move |got| {
+                let of = root.to_path_buf();
+                ask!(self, of, Log, "git/log", params, DEADLINE, move |got| {
                     ScmMsg::Log {
                         asked,
                         more: true,
@@ -722,12 +794,21 @@ impl App {
             _ => {
                 let cursor = s.next_branches.clone();
                 let params = s.params(json!({ "cursor": cursor, "limit": BRANCHES }));
-                ask!(self, Branches, "git/branches", params, DEADLINE, |got| {
-                    ScmMsg::Branches {
-                        more: true,
-                        got: Box::new(got),
+                let of = root.to_path_buf();
+                ask!(
+                    self,
+                    of,
+                    Branches,
+                    "git/branches",
+                    params,
+                    DEADLINE,
+                    |got| {
+                        ScmMsg::Branches {
+                            more: true,
+                            got: Box::new(got),
+                        }
                     }
-                });
+                );
             }
         }
     }

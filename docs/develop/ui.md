@@ -741,6 +741,18 @@ Example: `history.open-project` in window OS asks `self.project_at(os)` for the 
 from a file takes the project of the piece from the file (`App::project_of`, which asks `holding`), not from the window
 that the user looks at.
 
+What a side view holds is split the same way. To the **window** belong the scroll, the selection, the open folders, the
+text of a filter and the status line. To the **project** belong the files, the Git state, the breakpoints and the debug
+sessions, and the state of the index. Two windows of one project show the same Git state, each with its own scroll and
+selection.
+
+The name of a side view's document comes from `SideView` (`app/src/side.rs`), from the kind of the view and the
+window's place in the layout; no code builds it by hand. The first window keeps the bare name (`explorer`,
+`source-control`, `run-debug`, `index`, `work`); another window's own document is `name@place`. The place is kept over
+a restart, the number of the OS window is not. A part that registers a document for each window adds its kind to
+`PER_WINDOW`, and a closed window drops those documents. Names of lists and fields inside a document do not change:
+they are already looked up with the window.
+
 `OpenProjects::shown` is for the parts that still hold one state for one project (the index, the Explorer, the agents,
 Work, the Clipboard view, quick open). Each stops to call it when its state is per project. New code does not call it.
 

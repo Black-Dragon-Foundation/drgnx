@@ -25,6 +25,7 @@ use crate::models::workbench::Tab;
 use crate::nav::FileStatus;
 use crate::project::Wanted;
 use crate::restore::kept;
+use crate::side::SideView;
 
 /// What a file command says that the editor cannot do yet.
 fn not_yet() -> villa::Error {
@@ -457,6 +458,7 @@ impl App {
         .map_err(|r| villa::Error::internal(format!("A window could not start: {r}")))?;
         self.workbench.write(&mut self.engine, &snap, &changes);
         self.wins.insert(id, win);
+        self.install_scm();
         self.mark_places(true);
         self.sync_chrome();
         self.open_docs(id, size)
@@ -481,6 +483,11 @@ impl App {
     /// OS window ID is gone: its documents, its view and its workbench window go.
     pub(crate) fn close_window_docs(&mut self, id: u64) {
         self.docs.close_window(&mut self.engine, id);
+        if let Some(&w) = self.wins.get(&id) {
+            for name in SideView::ALL.into_iter().filter_map(|k| k.own(w)) {
+                self.docs.documents().unregister(&name);
+            }
+        }
         self.views.close(&mut self.engine, id);
         self.chrome.close(id);
         // the layout forgets the window and its tabs; the places of the run have them already. The last one stays: the
@@ -1001,7 +1008,7 @@ impl App {
                 ahead: on.ahead.into(),
                 behind: on.behind.into(),
                 cards: self.cards_waiting(),
-                changes: if empty { 0 } else { self.scm_changes() },
+                changes: if empty { 0 } else { self.scm_changes(os) },
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
                 // a hub that is away says nothing about its index: what is held may be out of date

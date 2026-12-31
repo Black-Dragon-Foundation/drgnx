@@ -1,7 +1,7 @@
 //! The scenes of Source Control (`scm-*`), Run and Debug at a stop (`rundebug-stop`) and a terminal in a tile
 //! (`terminal-tile`): the hub's answers are made here and told to the views as the link would tell them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mot::Theme;
@@ -77,11 +77,14 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
         "changes": changes, "total": total,
     }))
     .map_err(bad)?;
-    app.scm_told(&ScmMsg::Changes {
-        asked: 0,
-        more: false,
-        got: Box::new(Ok(got)),
-    });
+    app.scm_told(
+        Path::new(ROOT),
+        &ScmMsg::Changes {
+            asked: 0,
+            more: false,
+            got: Box::new(Ok(got)),
+        },
+    );
     let commit = |sha: &str, subject: &str, time: i64, refs: &str| json!({"sha": sha, "parents": [], "author": "Ada", "time": time, "subject": subject, "refs": refs});
     let got = serde_json::from_value(json!({"commits": [
         commit("4f2a91c", "Keep a tab's place when it moves", 1_760_000_000, "HEAD -> feature/windows"),
@@ -89,11 +92,14 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
         commit("1c3e5aa", "Start the project", 1_759_000_000, "main"),
     ]}))
     .map_err(bad)?;
-    app.scm_told(&ScmMsg::Log {
-        asked: 0,
-        more: false,
-        got: Box::new(Ok(got)),
-    });
+    app.scm_told(
+        Path::new(ROOT),
+        &ScmMsg::Log {
+            asked: 0,
+            more: false,
+            got: Box::new(Ok(got)),
+        },
+    );
     if name.starts_with("scm-narrow") {
         app.intent(WINDOW, |d, w| {
             // the workbench makes it the smallest width that a dock has
