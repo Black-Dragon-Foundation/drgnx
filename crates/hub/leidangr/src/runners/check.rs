@@ -862,6 +862,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         outputs_mode: e.outputs_mode,
         report,
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
+        preset: Some(e.preset.clone().unwrap_or_else(|| "plain".into())),
         caches,
         expand: true,
         host: e.host,

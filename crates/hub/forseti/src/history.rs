@@ -135,6 +135,9 @@ pub struct RowSizing {
     /// recorded. A pass whose `peak_par` reached it was bound by the tokens and gives no `par_peak` ([`crate::estimate`]).
     #[serde(default)]
     pub tokens: u32,
+    /// What work the run did ([`work_of`]); empty: not said (a job of no stage, or a row of before it was kept).
+    #[serde(default)]
+    pub work: String,
 }
 
 impl Default for RowSizing {
@@ -149,8 +152,21 @@ impl Default for RowSizing {
             units: vec![],
             peak_par: 0,
             tokens: 0,
+            work: String::new(),
         }
     }
+}
+
+/// The work SPEC does, as keys of different names can share it: its project, the preset of its stage and its toolchain.
+/// Empty for a job of no stage: nothing says what it is like.
+pub fn work_of(spec: &JobSpec) -> String {
+    let tools = spec.derived.toolchain.as_deref().unwrap_or("");
+    spec.derived
+        .preset
+        .as_deref()
+        .map_or(String::new(), |preset| {
+            format!("{}\u{1f}{preset}\u{1f}{tools}", spec.project.0)
+        })
 }
 
 /// One finished run.
