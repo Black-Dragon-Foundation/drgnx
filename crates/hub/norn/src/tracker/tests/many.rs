@@ -2,62 +2,104 @@
 
 use super::*;
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+const SESSIONS: [&str; 2] = ["s1", "s2"];
 
+/// For each grant (on the task of that `n`), the tasks that it reaches: its task and each one below.
+fn reached(fx: &Fx, grants: &[i64], tasks: &[String]) -> Vec<(i64, i64)> {
+    let mut out = Vec::new();
+    for t in tasks {
+        let n = fx.n(t);
+        let above: Vec<i64> = tree::above(&fx.c, n).unwrap().iter().map(|p| p.n).collect();
+        out.extend(
+            grants
+                .iter()
+                .filter(|g| **g == n || above.contains(g))
+                .map(|g| (*g, n)),
+        );
+    }
+    out
+}
+
+/// Each task has one parent at most and stands on no circle.
+fn one_tree(fx: &Fx, tasks: &[String]) -> Result<(), TestCaseError> {
+    prop_assert_eq!(
+        fx.count(
+            "select count(*) from (select dst from link where kind = 'parent_of' and tx_to > 1000000 \
+             group by dst having count(*) > 1)"
+        ),
+        0
+    );
+    for t in tasks {
+        let above = tree::above(&fx.c, fx.n(t)).unwrap();
+        prop_assert!(above.iter().all(|p| &p.id != t), "a circle above {}", t);
+        // a walk that ended at a task with a parent went round
+        if let Some(top) = above.first() {
+            let parents = format!(
+                "select count(*) from link where kind = 'parent_of' and tx_to > 1000000 and dst = {}",
+                top.n
+            );
+            prop_assert_eq!(fx.count(&parents), 0);
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Random trees, moves, links, unlinks and grants, by the user and by two agents.
     #[test]
     fn random_acts_make_no_circle_no_second_parent_and_no_new_reach(
-        acts in proptest::collection::vec((0..3u8, 0..6usize, 0..6usize, any::<bool>()), 1..40),
-        granted in 0..6usize,
+        acts in proptest::collection::vec((0..5u8, 0..3usize, 0..64usize, 0..64usize), 1..60),
     ) {
         let mut fx = Fx::new();
-        let agent = fx.agent("s1");
+        let agents = SESSIONS.map(|s| fx.agent(s));
         let user = fx.user(fx.a);
-        let tasks: Vec<String> = (0..6).map(|i| fx.task(&agent, &format!("{i}"))).collect();
-        let n = fx.n(&tasks[granted]);
-        fx.write_grant("s1", What::Task(n), &["link"]);
-        let reach = |fx: &Fx| -> Vec<bool> {
-            tasks
-                .iter()
-                .map(|t| fx.n(t) == n || tree::above(&fx.c, fx.n(t)).unwrap().iter().any(|p| p.n == n))
-                .collect()
-        };
-        for (act, a, b, by_user) in acts {
-            let caller = if by_user { &user } else { &agent };
-            let (a, b) = (tasks[a].clone(), tasks[b].clone());
-            let before = reach(&fx);
+        let mut tasks: Vec<String> = (0..5).map(|i| fx.task(&agents[0], &format!("{i}"))).collect();
+        let mut grants: Vec<i64> = Vec::new();
+        for (act, who, a, b) in acts {
+            let caller = if who < 2 { &agents[who] } else { &user };
+            let (x, y) = (tasks[a % tasks.len()].clone(), tasks[b % tasks.len()].clone());
+            let before = reached(&fx, &grants, &tasks);
+            let mut born = None;
             let done = match act {
-                0 => fx.move_one(caller, &a, Some(&b), None).map(drop),
+                0 => fx.move_one(caller, &x, (x != y).then_some(y.as_str()), None).map(drop),
                 1 => fx
-                    .run(caller, TaskOp::Link { src: a, kind: "parent_of".into(), dst: b })
+                    .run(caller, TaskOp::Link { src: x, kind: "parent_of".into(), dst: y })
                     .map(drop),
-                _ => fx
-                    .run(caller, TaskOp::Unlink { src: a, kind: "parent_of".into(), dst: b })
+                2 => fx
+                    .run(caller, TaskOp::Unlink { src: x, kind: "parent_of".into(), dst: y })
                     .map(drop),
+                3 => {
+                    // the user's act, whoever's turn it is
+                    let n = fx.n(&x);
+                    fx.write_grant(SESSIONS[b % 2], What::Task(n), &["link"]);
+                    grants.push(n);
+                    continue;
+                }
+                _ => {
+                    let mut op = create("new");
+                    if let TaskOp::Create { parent, .. } = &mut op {
+                        *parent = Some(x);
+                    }
+                    fx.run(caller, op).map(|made| {
+                        if let TaskAnswer::Done { id, .. } = made {
+                            born = Some(id);
+                        }
+                    })
+                }
             };
-            if !by_user {
-                for (i, (was, is)) in before.iter().zip(reach(&fx)).enumerate() {
-                    prop_assert!(*was || !is, "task {i} came under the grant: {done:?}");
-                }
-            }
-            prop_assert_eq!(
-                fx.count(
-                    "select count(*) from (select dst from link where kind = 'parent_of' and tx_to > 1000000 \
-                     group by dst having count(*) > 1)"
-                ),
-                0
-            );
-            for t in &tasks {
-                let above = tree::above(&fx.c, fx.n(t)).unwrap();
-                prop_assert!(above.iter().all(|p| &p.id != t), "a circle above {}", t);
-                if let Some(top) = above.first() {
-                    let parents = format!(
-                        "select count(*) from link where kind = 'parent_of' and tx_to > 1000000 and dst = {}",
-                        top.n
+            tasks.extend(born.clone());
+            if who < 2 {
+                let new = born.map(|id| fx.n(&id));
+                for pair in reached(&fx, &grants, &tasks) {
+                    prop_assert!(
+                        before.contains(&pair) || new == Some(pair.1),
+                        "act {act} of an agent: a grant reaches one task more: {pair:?}, {done:?}"
                     );
-                    prop_assert_eq!(fx.count(&parents), 0);
                 }
             }
+            one_tree(&fx, &tasks)?;
         }
     }
 }

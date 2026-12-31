@@ -112,6 +112,16 @@ pub fn above(conn: &Connection, n: i64) -> Result<Vec<Ent>, urdr::SqliteError> {
     Ok(out)
 }
 
+/// The line that tells an agent where its task is: NAMES, the parents' titles framed, the top first, after the number
+/// of MORE parents that it does not name.
+pub fn part_of(names: &[String], more: usize) -> String {
+    let more = match more {
+        0 => String::new(),
+        n => format!("({n} more) › "),
+    };
+    format!("this is a part of: {more}{}", names.join(" › "))
+}
+
 /// Of the parts below task N with no part of their own: how many are done, and how many count (not dropped, superseded
 /// or parked).
 pub fn below(conn: &Connection, n: i64) -> Result<(u64, u64), urdr::SqliteError> {
