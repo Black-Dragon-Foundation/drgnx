@@ -123,6 +123,60 @@ fn change(version: u64) -> serde_json::Value {
         "delta": {"kind": "settings", "keys": ["effective"]}}})
 }
 
+mod page {
+    //! The settings page (docs/guide/settings.md, "The page"), with no hub: the editor's own settings, from the
+    //! registry.
+
+    use serde_json::json;
+
+    use crate::cursor::keys;
+    use crate::typing::run;
+
+    fn value_of(rows: &[(String, String)], id: &str) -> Option<String> {
+        rows.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
+    }
+
+    run!(
+        the_command_opens_the_tab_and_a_second_use_shows_it,
+        "one",
+        |b, rt, app, file| {
+            assert!(app.settings_rows(1).is_none());
+            keys(&mut app, b, &["ctrl+,"]);
+            let first = app.settings_rows(1).expect("the page");
+            keys(&mut app, b, &["ctrl+,"]);
+            assert_eq!(app.settings_rows(1), Some(first));
+        }
+    );
+
+    run!(
+        with_no_hub_the_page_says_that_changes_are_not_kept,
+        "one",
+        |b, rt, app, file| {
+            keys(&mut app, b, &["ctrl+,"]);
+            let (place, strip, rows) = app.settings_rows(1).expect("the page");
+            assert_eq!(place, 0);
+            assert!(strip.contains("The hub is not running"), "{strip}");
+            assert_eq!(value_of(&rows, "editor.tab-size").as_deref(), Some("4"));
+        }
+    );
+
+    run!(
+        a_change_of_a_value_shows_on_the_open_page,
+        "one",
+        |b, rt, app, file| {
+            keys(&mut app, b, &["ctrl+,"]);
+            app.settings()
+                .set_override(b, "editor.tab-size", json!(8), None, "test")
+                .unwrap();
+            app.poll_settings().unwrap();
+            app.settings_changed_for_test();
+            keys(&mut app, b, &["down"]);
+            let (_, _, rows) = app.settings_rows(1).expect("the page");
+            assert_eq!(value_of(&rows, "editor.tab-size").as_deref(), Some("8"));
+        }
+    );
+}
+
 /// Every file of DIR with its bytes.
 fn snapshot(b: &saman::Blocking, dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let mut out: Vec<(String, Vec<u8>)> = eitri::fs::read_dir(b, dir)
@@ -254,6 +308,27 @@ fn with_no_hub_a_change_applies_in_memory_and_says_it_is_not_saved(b) {
     app.command(b, W, "zoom.app-in").unwrap();
     assert_eq!(app.notices().len(), 1);
     app
+}
+
+fn a_saved_value_wins_over_one_that_a_failed_save_left(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.hold("settings/set");
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
+    app.command(b, W, "zoom.app-in").unwrap();
+    let set = rt.block_on(next_call(&mut stub));
+    stub.push(&json!({"id": set["id"], "error": {"code": "unavailable", "message": "away"}}));
+    rt.block_on(settings_told(b, &mut app));
+    assert_eq!(app.settings().provenance("ui.zoom").unwrap().level, Level::Override);
+    app.command(b, W, "zoom.app-in").unwrap();
+    let set = rt.block_on(next_call(&mut stub));
+    stub.push(&json!({"id": set["id"],
+        "result": {"key": "ui.zoom", "level": "user", "file": "/x"}}));
+    rt.block_on(settings_told(b, &mut app));
+    assert_ne!(app.settings().provenance("ui.zoom").unwrap().level, Level::Override);
+    (stub, app, rt)
 }
 
 fn the_shipped_keys_hold_the_zoom_range_of_the_look(b) {

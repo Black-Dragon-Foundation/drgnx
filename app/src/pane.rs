@@ -1481,6 +1481,12 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.settings_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_settings(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         for id in self.past_pages() {
             if !parts.tabs.contains_key(&TabId(id)) {
                 self.view_goes(id, None);
@@ -1519,6 +1525,9 @@ impl App {
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::rules::PAGE => {
                     self.bind_rules(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::settings::view::PAGE => {
+                    self.bind_settings(id, os, &source_name(id));
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::history::act::PAGE => {
                     self.bind_past(id, os, &source_name(id));
@@ -1606,6 +1615,7 @@ impl App {
         self.clipboard_again(source_name);
         self.forget_again(source_name);
         self.rules_again(source_name);
+        self.settings_again(source_name);
         self.reviews_again(source_name);
         self.pasts_again(source_name);
         self.talks_again(source_name);

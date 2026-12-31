@@ -525,6 +525,9 @@ impl App {
         if !listed && let Some(did) = self.rules_key(b, os, ev) {
             return did;
         }
+        if !listed && let Some(did) = self.settings_key(b, os, ev) {
+            return did;
+        }
         if !listed && let Some(did) = self.past_key(b, os, ev) {
             return did;
         }

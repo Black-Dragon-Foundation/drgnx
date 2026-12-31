@@ -311,6 +311,7 @@ pub struct App {
     pub(crate) forgets: crate::forget::Forgets,
     /// The pages of the rules of a project (`app::rules`).
     pub(crate) rules: crate::rules::Rules,
+    pub(crate) setpages: crate::settings::view::Pages,
     pub(crate) reviews: crate::review::Reviews,
     /// The History views (`app::history::view`).
     pub(crate) past: crate::history::view::Pasts,
@@ -630,6 +631,7 @@ impl App {
             copies: Default::default(),
             forgets: Default::default(),
             rules: Default::default(),
+            setpages: Default::default(),
             reviews: Default::default(),
             past: Default::default(),
             team: Default::default(),
@@ -968,7 +970,11 @@ impl App {
             match m {
                 // the settings' own watch says what changed, and `App::due` looks at the notices; the setting of the
                 // packs is read from the hub, which reads the project's files too
-                Msg::Settings => self.read_packs(),
+                Msg::Settings => {
+                    self.read_packs();
+                    self.settings_changed();
+                    shown = true;
+                }
                 Msg::Notice | Msg::Called => {}
                 Msg::Saved => {
                     self.save_ended();
@@ -1079,6 +1085,7 @@ impl App {
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Rules(told) => shown |= self.rules_told(told),
+                Msg::SettingsPage(told) => shown |= self.settings_told(told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                     // the files that quick open shows from the Explorer are these
@@ -1217,7 +1224,7 @@ impl App {
         }
         self.fixed = now;
         self.give_rules();
-        self.keep_places();
+        self.keep_bounds();
         self.recent.keep(self.fixed.recent_projects);
         self.rows.limit(
             &mut self.engine,
@@ -1353,6 +1360,7 @@ impl App {
         self.close_clipboards(id);
         self.close_forgets(id);
         self.close_rules(id);
+        self.close_settings(id);
         self.close_reviews(id);
         self.close_pasts(id);
         self.unbind_agents(id);

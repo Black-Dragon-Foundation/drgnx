@@ -738,6 +738,73 @@ pub fn read_file(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u
     }
 }
 
+/// PATH's bytes, with a link followed: the reader of the user's own levels, whose files can be links (a dotfiles
+/// repository). Anything that is not a regular file, a file over 1 MiB and one that another user owns are refused.
+pub fn read_own(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
+    let real = own_target(b, path)?;
+    read_file(b, &real)
+}
+
+/// The file that PATH stands for: itself, or the target of the link in it, which has to be of the link's owner.
+fn own_target(b: &saman::Blocking, path: &Path) -> villa::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let link = path
+        .ancestors()
+        .filter_map(|p| eitri::fs::symlink_metadata(b, p).ok())
+        .find(|m| m.file_type().is_symlink());
+    let Some(link) = link else {
+        return Ok(path.to_path_buf());
+    };
+    let refused = |why: &str| {
+        Err(villa::Error::refused(format!(
+            "The settings file {} is a link {why}: nothing is changed.",
+            path.display()
+        )))
+    };
+    let real = match eitri::fs::canonicalize(b, path) {
+        Ok(real) => real,
+        // the folder is linked and the file is not there yet
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                return refused("to no file");
+            };
+            if eitri::fs::symlink_metadata(b, path).is_ok() {
+                return refused("to a file that is not there");
+            }
+            match eitri::fs::canonicalize(b, parent) {
+                Ok(parent) => return Ok(parent.join(name)),
+                Err(_) => return refused("to a folder that is not there"),
+            }
+        }
+        Err(_) => return refused("that cannot be followed"),
+    };
+    match eitri::fs::metadata(b, &real) {
+        Ok(m) if m.uid() != link.uid() => refused("to a file of another user"),
+        Ok(_) => Ok(real),
+        Err(_) => refused("to a file that cannot be looked at"),
+    }
+}
+
+/// TEXT in place of the file of LEVEL at PATH. At the user's own levels a link stays and its target changes; a target
+/// that is not writable is refused. The repository's level replaces a link and never follows it.
+fn replace(b: &saman::Blocking, level: Level, path: &Path, text: &str) -> villa::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let real = if level == Level::Project {
+        path.to_path_buf()
+    } else {
+        own_target(b, path)?
+    };
+    if real != path
+        && eitri::fs::metadata(b, &real).is_ok_and(|m| m.permissions().mode() & 0o200 == 0)
+    {
+        return Err(villa::Error::refused(format!(
+            "The settings file {} is a link to a file that is not writable: nothing is changed.",
+            path.display()
+        )));
+    }
+    eitri::replace_file(b, &real, text.as_bytes()).map_err(|e| fs_error(path, e))
+}
+
 /// The file's text, or empty for a file that is not there yet.
 fn read_text(
     b: &saman::Blocking,
@@ -1085,7 +1152,7 @@ impl Settings {
         let Some(text) = file::remove(&old, key)? else {
             return Ok(false);
         };
-        eitri::replace_file(b, &spec.path, text.as_bytes()).map_err(|e| fs_error(&spec.path, e))?;
+        replace(b, level, &spec.path, &text)?;
         let parsed = file::read(
             b,
             file::Input {
@@ -1218,6 +1285,21 @@ impl Settings {
         )
     }
 
+    /// Drop the override of KEY for every project: a later value of the files wins again. Watchers hear of it.
+    pub fn clear_override(&self, key: &str) {
+        let at = (key.to_string(), Level::Override, GLOBAL.to_string());
+        let mut g = self.lock();
+        if !g.cur.entries.contains_key(&at) {
+            return;
+        }
+        let mut next = (*g.cur).clone();
+        next.entries.remove(&at);
+        next.generation += 1;
+        let generation = next.generation;
+        g.cur = Arc::new(next);
+        Self::announce(&mut g, vec![key.to_string()], generation);
+    }
+
     /// Drop every override of the project PROJECT, or the ones for every project (None): the owner then sets the whole
     /// set again. Watchers hear of each key that had one.
     pub fn clear_overrides(&self, project: Option<&str>) {
@@ -1333,8 +1415,7 @@ impl Settings {
             Some(spec) => {
                 // a file level is written first: a failed write leaves memory as it was
                 let text = file::edit(&read_text(b, reader.as_ref(), &spec.path)?, key, &value)?;
-                eitri::replace_file(b, &spec.path, text.as_bytes())
-                    .map_err(|e| fs_error(&spec.path, e))?;
+                replace(b, level, &spec.path, &text)?;
                 let parsed = file::read(
                     b,
                     file::Input {

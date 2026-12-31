@@ -4,6 +4,23 @@ drgnx reads its settings from TOML files. Every setting has a key of the form `<
 (`search.battery-gpu`, `runners.jobs-overlay`, `recordings.root`), a shipped default, and a value that comes from the
 first level that sets it.
 
+## The page
+
+`Ctrl ,` (`C-c ,` with the Emacs keys), or Settings in the card of commands, opens the settings in a tab. A second
+use shows the tab that is open in that window. The page is made from the list of settings, so each setting is in it.
+
+- **Search** finds the title, the key, the text and the value. `@modified` shows what you changed, `@overridden`
+  what the chosen place sets and another wins over, `@source:machine` what comes from one place.
+- **Places:** a change goes to User, Machine, Project (your own file for the project) or Shared (the file of the
+  repository). A window with no project has User and Machine.
+- A switch and a choice write at once. A number or a text writes at Enter; a number also writes when you leave the
+  field. The control shows the new value when the hub has written it; a refusal is below the control.
+- **Reset** takes the setting out of the chosen place. "Effective: ... from ..." opens the file that wins.
+- The five settings of each kind of text are one row that opens.
+- With no hub the page shows only the editor's own settings, and a change holds until you close drgnx.
+
+The keys of the page, while no field has them: `/` the search, `t` the next place, `g` the next group, `r` Reset.
+
 ## The levels
 
 Highest first, so a higher level wins over a lower one:

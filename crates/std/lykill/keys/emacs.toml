@@ -742,6 +742,14 @@ command = "edit.undo-in-selection"
 keys = "C-/"
 when = "fileText && selection"
 
+[[bind]]
+command = "settings.open"
+keys = "C-c ,"
+
+[[bind]]
+command = "settings.open"
+keys = "ctrl+,"
+
 # The older changes of a file, or of the region. The same keys again go to the next older one.
 [[bind]]
 command = "history.open"

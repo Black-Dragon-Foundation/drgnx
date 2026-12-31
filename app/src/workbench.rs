@@ -99,6 +99,16 @@ pub fn declarations() -> Vec<Decl> {
             view: None,
             keeps: Keeps::State(kept::HISTORY),
         },
+        Decl::PageKind {
+            kind: crate::settings::view::PAGE.into(),
+            keyed: false,
+            title: "Settings".into(),
+            icon: "gear".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It shows what the settings files say, and reads them again."),
+        },
         // one for each agent
         Decl::PageKind {
             kind: crate::review::REVIEW.into(),
@@ -490,6 +500,9 @@ impl App {
         if let Some(tab) = self.rules_at(os) {
             return Some((TabId(tab), true));
         }
+        if let Some(tab) = self.settings_at(os) {
+            return Some((TabId(tab), true));
+        }
         if let Some(tab) = self.past_at(os) {
             return Some((TabId(tab), true));
         }
@@ -536,6 +549,9 @@ impl App {
         }
         if let Some(tab) = tab.filter(|t| self.rules_tabs().contains(&t.0)) {
             return self.keys_to_rules(os, tab);
+        }
+        if let Some(tab) = tab.filter(|t| self.settings_tabs().contains(&t.0)) {
+            return self.keys_to_settings(os, tab);
         }
         if let Some(tab) = tab.filter(|t| self.past.has(t.0)) {
             return self.keys_to_past(os, tab.0);
@@ -1249,6 +1265,7 @@ impl App {
             i if crate::clipboard::act::is_act(i) => self.clip_press(os, i, arg),
             i if i.starts_with("forget.") => self.forget_press(os, i, arg),
             i if i.starts_with("rules.") => self.rules_press(os, i, arg),
+            i if i.starts_with("settings.") => self.settings_press(os, i, arg),
             i if i.starts_with("history.") => self.past_press(os, i),
             i if i.starts_with("agent.") => self.agents_press(os, i, arg),
             i if crate::review::is_act(i) => self.review_press(os, i, arg),

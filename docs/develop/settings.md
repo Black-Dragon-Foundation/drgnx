@@ -93,6 +93,13 @@ holds the lists together, so a new key without its facts fails.
 - **Project levels.** The editor does not read a project's `.drgnx/settings.toml` or its project-local file yet: the
   project id is minted by the hub, and no wire method names it for a root.
 
+## The page
+
+`app/src/settings/view.rs` is the state of the open pages and the one writer of their models; `page.rs` draws them
+and names no setting; `find.rs` is the search. A page asks `settings/list` for its window's project, all pages of the
+cursor in one task, and asks again when the bus store `settings` changes and after each write. It never writes a
+file: `settings/set` and `settings/unset` go to the hub. With no hub the rows come from `skipan` in the editor.
+
 ## The stream level
 
 A stream (see [streams.md](streams.md)) has its own settings, the most specific level. `spor` keeps them in its store
