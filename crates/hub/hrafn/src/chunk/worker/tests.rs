@@ -150,6 +150,7 @@ impl Launch for Stub {
                 kills.fetch_add(1, Ordering::SeqCst);
             }),
             stderr: Box::new(String::new),
+            still: Box::new(|_, _| Ok(())),
         })
     }
 }
@@ -984,6 +985,10 @@ fn answering(
                         },
                     }],
                 },
+                Request::Part { id, .. } => Reply::Listed {
+                    id,
+                    looked: Default::default(),
+                },
             };
             if send(wr, &reply).is_err() {
                 return;
@@ -1136,6 +1141,10 @@ impl Launch for Modes {
                             Request::Folds { id, .. } => Reply::Folded { id, folds: vec![] },
                             Request::Scan { id, .. } => Reply::Scanned { id, found: vec![] },
                             Request::Probe { id, .. } => Reply::Probed { id },
+                            Request::Part { id, .. } => Reply::Listed {
+                                id,
+                                looked: Default::default(),
+                            },
                         };
                         if send(&mut w, &reply).is_err() {
                             return;
@@ -1153,6 +1162,7 @@ impl Launch for Modes {
                 kills.fetch_add(1, Ordering::SeqCst);
             }),
             stderr: Box::new(String::new),
+            still: Box::new(|_, _| Ok(())),
         })
     }
 }

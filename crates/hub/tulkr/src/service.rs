@@ -73,6 +73,8 @@ pub enum What {
         from: At,
         to: At,
     },
+    /// The server's actions of one kind over the whole file (`source.organizeImports`).
+    Source(String),
     /// Without a name: whether the thing at the place can be renamed, and its name.
     Rename {
         at: At,
@@ -303,6 +305,18 @@ fn request_of(what: &What, path: &Path, over: &Over) -> villa::Result<(&'static 
         ),
         // the first request of a rename: the rename itself comes after the server has said that there is one
         What::Rename { at: p, .. } => ("textDocument/prepareRename", at(*p)?),
+        What::Source(kind) => (
+            "textDocument/codeAction",
+            json!({
+                "textDocument": document,
+                // a server takes a place behind the end as the end
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": i32::MAX, "character": 0},
+                },
+                "context": {"diagnostics": [], "only": [kind]},
+            }),
+        ),
         What::Actions { from, to } => (
             "textDocument/codeAction",
             json!({
@@ -338,7 +352,9 @@ fn answer_of(what: &What, path: &Path, result: &Value, over: &Over) -> villa::Re
         What::Format { .. } => {
             json!({"edits": answers::edits(result, path, over).map_err(|e| no_format(&e.to_string()))?})
         }
-        What::Actions { .. } => json!({"actions": answers::actions(result, over)}),
+        What::Actions { .. } | What::Source(_) => {
+            json!({"actions": answers::actions(result, over)})
+        }
         What::Rename { name: None, .. } => {
             let range = if result["range"].is_null() {
                 result

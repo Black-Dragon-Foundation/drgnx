@@ -131,6 +131,10 @@ pub struct Init {
     /// The cut helpers that a built-in pack asks for, of those that are code of the worker.
     #[serde(default)]
     pub helpers: Vec<skald::manifest::Helper>,
+    /// A highlight query: with it the worker answers the colours of rows ([`colours`]), and nothing else of the above
+    /// is used.
+    #[serde(default)]
+    pub colours: Option<String>,
 }
 
 impl Init {
@@ -157,6 +161,7 @@ impl Init {
             folds_scm: None,
             builtin: None,
             helpers: Vec::new(),
+            colours: None,
         }
     }
 }
@@ -187,6 +192,13 @@ pub enum Request {
     Scan { id: u64, text: String, row: usize },
     /// The fold ranges of TEXT.
     Folds { id: u64, text: String },
+    /// The parameter or argument list of the name at byte AT of TEXT (`chunk::parts`).
+    Part {
+        id: u64,
+        text: String,
+        at: usize,
+        want: super::parts::Want,
+    },
 }
 
 impl Request {
@@ -197,7 +209,8 @@ impl Request {
             | Request::Find { text, .. }
             | Request::Probe { text, .. }
             | Request::Scan { text, .. }
-            | Request::Folds { text, .. } => text,
+            | Request::Folds { text, .. }
+            | Request::Part { text, .. } => text,
         }
     }
 
@@ -207,7 +220,8 @@ impl Request {
             | Request::Find { id, .. }
             | Request::Probe { id, .. }
             | Request::Scan { id, .. }
-            | Request::Folds { id, .. } => *id,
+            | Request::Folds { id, .. }
+            | Request::Part { id, .. } => *id,
         }
     }
 }
@@ -240,6 +254,10 @@ pub enum Reply {
         id: u64,
         folds: Vec<super::folds::Fold>,
     },
+    Listed {
+        id: u64,
+        looked: super::parts::Looked,
+    },
     /// The pattern is not valid in the grammar (the file and the worker are fine).
     BadPattern {
         id: u64,
@@ -260,6 +278,7 @@ impl Reply {
             | Reply::Scanned { id, .. }
             | Reply::Probed { id }
             | Reply::Folded { id, .. }
+            | Reply::Listed { id, .. }
             | Reply::BadPattern { id, .. }
             | Reply::Failed { id, .. } => Some(*id),
         }
@@ -282,11 +301,12 @@ pub fn serve(
     r: &mut impl Read,
     w: &mut impl Write,
 ) -> i32 {
-    serve_with(b, lib, grammar, sha256, r, w, &|| {})
+    serve_with(b, lib, grammar, sha256, r, w, &|| Ok(()))
 }
 
-/// [`serve`], with BETWEEN called after the library's hash is checked and before it is loaded (a test replaces the file
-/// there: what was hashed must be what is loaded).
+/// [`serve`], with BETWEEN called after the library's hash is checked and before it is loaded: the hub's binary confines
+/// itself there, and a test replaces the file there (what was hashed must be what is loaded). When BETWEEN fails, the
+/// library is not loaded and the worker ends with its reason.
 pub fn serve_with(
     b: &saman::Blocking,
     lib: &Path,
@@ -294,7 +314,7 @@ pub fn serve_with(
     sha256: &str,
     r: &mut impl Read,
     w: &mut impl Write,
-    between: &dyn Fn(),
+    between: &dyn Fn() -> Result<(), String>,
 ) -> i32 {
     match serve_inner(b, lib, grammar, sha256, r, w, between) {
         Ok(()) => 0,
@@ -312,7 +332,7 @@ fn serve_inner(
     sha256: &str,
     r: &mut impl Read,
     w: &mut impl Write,
-    between: &dyn Fn(),
+    between: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     // opened once: what is hashed is what is loaded, whatever happens to the path in between
     let mut file = eitri::fs::open(b2, lib).map_err(|e| format!("{}: {e}", lib.display()))?;
@@ -337,7 +357,7 @@ fn serve_inner(
     if got != sha256 {
         return Err(format!("the library's hash is {got}, not {sha256}"));
     }
-    between();
+    between()?;
     // the descriptor, where there is a /proc to name it by (Linux); elsewhere the path (macOS has no replaced-file race
     // the sandbox's read-only grant of the one file leaves open)
     #[cfg(target_os = "linux")]
@@ -362,6 +382,9 @@ fn serve_inner(
         Some(b) => serde_json::from_slice(&b).map_err(|e| format!("the init: {e}"))?,
         None => return Ok(()),
     };
+    if let Some(query) = &init.colours {
+        return colours::serve(&language, query, r, w);
+    }
     let spec = registry::spec_from(&language, &init.chunks_scm, &init.docs)
         .map_err(|e| format!("chunks.scm: {e}"))?;
     let tags = match &init.tags_scm {
@@ -610,6 +633,28 @@ fn answer(
                 },
             }
         }
+        Request::Part { id, text, at, want } => {
+            if let Some(r) = too_big(id, &text) {
+                return r;
+            }
+            let mut parser = tree_sitter::Parser::new();
+            if parser.set_language(language).is_err() {
+                return Reply::Failed {
+                    id,
+                    error: "the grammar does not load into a parser".into(),
+                };
+            }
+            match parser.parse(&text, None) {
+                Some(tree) => Reply::Listed {
+                    id,
+                    looked: super::parts::of_tree(language, &tree, &text, at, want),
+                },
+                None => Reply::Failed {
+                    id,
+                    error: "the file did not parse".into(),
+                },
+            }
+        }
     }
 }
 
@@ -629,11 +674,23 @@ pub struct Started {
     pub kill: Box<dyn FnMut() + Send>,
     /// The end of what the process wrote to stderr (a refusal or a fault says why there): added to a failure's reason.
     pub stderr: Box<dyn Fn() -> String + Send>,
+    /// With true the process stands still (no thread of it uses the processor) until it is called with false. A worker
+    /// of colours stands still between two requests.
+    pub still: Still,
 }
+
+/// [`Started::still`].
+pub type Still = Box<dyn FnMut(&saman::Blocking, bool) -> Result<(), String> + Send>;
 
 /// Starts workers. The hub's implementation puts the process under Gleipnir; there is no default.
 pub trait Launch: Send + Sync {
     fn start(&self, b: &saman::Blocking, spec: &WorkerSpec) -> Result<Started, String>;
+
+    /// A worker of colours ([`colours`]): the hub's gives it less memory, keeps nothing of its stderr and can let it
+    /// stand still.
+    fn start_colours(&self, b: &saman::Blocking, spec: &WorkerSpec) -> Result<Started, String> {
+        self.start(b, spec)
+    }
 
     /// The most workers of the built-in grammars that may be at once, asked each time, so a setting's change holds
     /// from the next file: half the machine's cores.
@@ -679,9 +736,57 @@ struct Live {
     replies: mpsc::Receiver<Result<Vec<u8>, FrameError>>,
     kill: Box<dyn FnMut() + Send>,
     stderr: Box<dyn Fn() -> String + Send>,
+    still: Still,
 }
 
 impl Live {
+    /// The ends of a started worker, each with a thread of its own.
+    fn over(started: Started) -> Result<Live, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut stdout = started.stdout;
+        saman::spawn_thread("hrafn-parse-reader", move |_b| {
+            loop {
+                match read_frame(&mut stdout, MAX_FRAME) {
+                    Ok(Some(b)) => {
+                        if tx.send(Ok(b)).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => {
+                        saman::delivered(tx.send(Err(FrameError::Truncated)), "parse worker reply");
+                        return;
+                    }
+                    Err(e) => {
+                        saman::delivered(tx.send(Err(e)), "parse worker reply");
+                        return;
+                    }
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        let (to_worker, jobs) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (done, written) = mpsc::channel();
+        let mut stdin = started.stdin;
+        saman::spawn_thread("hrafn-parse-writer", move |_b| {
+            for body in jobs {
+                let r = write_frame(&mut stdin, &body);
+                let failed = r.is_err();
+                if done.send(r).is_err() || failed {
+                    return;
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(Live {
+            to_worker,
+            written,
+            replies: rx,
+            kill: started.kill,
+            stderr: started.stderr,
+            still: started.still,
+        })
+    }
+
     fn end(&mut self) {
         (self.kill)();
     }
@@ -1094,48 +1199,7 @@ impl Worker {
                 };
             }
         };
-        let (tx, rx) = mpsc::sync_channel(1);
-        let mut stdout = started.stdout;
-        saman::spawn_thread("hrafn-parse-reader", move |_b| {
-            loop {
-                match read_frame(&mut stdout, MAX_FRAME) {
-                    Ok(Some(b)) => {
-                        if tx.send(Ok(b)).is_err() {
-                            return;
-                        }
-                    }
-                    Ok(None) => {
-                        saman::delivered(tx.send(Err(FrameError::Truncated)), "parse worker reply");
-                        return;
-                    }
-                    Err(e) => {
-                        saman::delivered(tx.send(Err(e)), "parse worker reply");
-                        return;
-                    }
-                }
-            }
-        })
-        .map_err(|e| WorkerError::File(e.to_string()))?;
-        let (to_worker, jobs) = mpsc::sync_channel::<Vec<u8>>(1);
-        let (done, written) = mpsc::channel();
-        let mut stdin = started.stdin;
-        saman::spawn_thread("hrafn-parse-writer", move |_b| {
-            for body in jobs {
-                let r = write_frame(&mut stdin, &body);
-                let failed = r.is_err();
-                if done.send(r).is_err() || failed {
-                    return;
-                }
-            }
-        })
-        .map_err(|e| WorkerError::File(e.to_string()))?;
-        let live = Live {
-            to_worker,
-            written,
-            replies: rx,
-            kill: started.kill,
-            stderr: started.stderr,
-        };
+        let live = Live::over(started).map_err(WorkerError::File)?;
         let init = serde_json::to_vec(&self.init).map_err(|e| WorkerError::File(e.to_string()))?;
         if let Err(e) = live.send(b2, init, self.start_deadline) {
             return Err(self.abandon(live, FailWhy::Input(e)));
@@ -1363,6 +1427,40 @@ impl Worker {
                     ))));
                 }
                 Ok(folds)
+            }
+            other => Err(self.wrong_kind(&other)),
+        }
+    }
+
+    /// The list of the name at byte AT of TEXT ([`Request::Part`]); each of its ranges a range of TEXT.
+    pub(crate) fn part(
+        &mut self,
+        b: &saman::Blocking,
+        text: &str,
+        at: usize,
+        want: super::parts::Want,
+    ) -> Result<super::parts::Looked, WorkerError> {
+        too_big(text)?;
+        let r = self.call(b, |id| Request::Part {
+            id,
+            text: text.to_owned(),
+            at,
+            want,
+        })?;
+        match r {
+            Reply::Listed { looked, .. } => {
+                let fits = |(from, to): (usize, usize)| {
+                    from <= to && text.is_char_boundary(from) && text.is_char_boundary(to)
+                };
+                if looked.part.as_ref().is_some_and(|p| {
+                    !fits((p.start, p.end))
+                        || p.items
+                            .iter()
+                            .any(|&(a, z)| !fits((a, z)) || a < p.start || z > p.end)
+                }) {
+                    return Err(self.fail_with(FailWhy::Refused("a list outside the text".into())));
+                }
+                Ok(looked)
             }
             other => Err(self.wrong_kind(&other)),
         }
@@ -1671,6 +1769,17 @@ impl FetchedPack {
         self.in_turn(b, |w| w.folds(b, text))
     }
 
+    /// The list of the name at byte AT of TEXT, by the pack's worker.
+    pub(crate) fn part(
+        &self,
+        b: &saman::Blocking,
+        text: &str,
+        at: usize,
+        want: super::parts::Want,
+    ) -> Result<super::parts::Looked, WorkerError> {
+        self.in_turn(b, |w| w.part(b, text, at, want))
+    }
+
     /// The names inline values show for a stop at ROW (from 0) of TEXT, by the pack's worker.
     pub fn scan(
         &self,
@@ -1703,3 +1812,5 @@ impl FetchedPack {
 
 #[cfg(test)]
 mod tests;
+
+pub mod colours;

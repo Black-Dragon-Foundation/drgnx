@@ -200,17 +200,32 @@ that drgnx runs): commit or discard that file first, with `paths`.
     `include` or `skip`. A server that is not ready, has ended or answers with a part changes nothing, also for Rust: the
     built rules are only where no server can run. With no server, a file of another language lists each place as open.
     The call is refused while your overlay deletes a file of that language, because the server still reads it.
-    `signature` and `move` (Rust) take their uses from the server in the same way; for other languages they are refused.
+    `signature` and `move` of Rust take their uses from the server in the same way.
+  - **`signature` and `move` in another language** need the file's language server; with none that can run, the call
+    says what turns it on. `signature` rewrites the lists that the grammar names `parameters` and `arguments` (Python,
+    C, C++, JavaScript, TypeScript, Go, Java, C#, Luau among others); a use that is no call and no import is listed,
+    and a call that names or spreads an argument, or that may pass the first parameter of a method as the value it is
+    called on, is refused.
+  - **`move` in another language** takes the top-level statement of the definition, with its comment and decorators, to
+    the end of `to` (an existing file), and runs the server's import actions on the files that change. It is written
+    only when each name in the moved text reaches the definition it reached before, each use reaches the new one, the
+    two files do not import each other, and no file has a new problem. Otherwise nothing is written and the answer says
+    why. It refuses a nested definition, a statement of more than one name, a target that already uses the name, and a
+    server that does not rewrite an old import. A string or document that names the old module stops the move: put each
+    listed place in `include` (rewritten) or `skip`. A comment or string with the bare name is only listed. The order
+    in which imports run is not proven.
     `tx check` adds what the server says of the changed lines; it stops no commit, and a server that loads is named and
     not waited for. Where the server of a changed file is off or cannot run, a line says which one and what turns it on:
     no problem listed is then no pass.
-  - A file on the deny list, and a link that leaves the worktree, are not read. The answer says how many Rust files the
     deny list kept out, without their names, because they can hold a use; `imports`, `signature` and `move` say it too.
     While the hub cannot tell what the deny list says, the whole call is refused.
 - **`change imports`** changes the `use` declarations at the top level of Rust files. `add` and `remove` are lists of
   `{"path": …, "item": …}`, with the item as written after `use` (`a::b::C`, `a::b::C as D`; `remove` also takes the
   name the file uses). An added import joins the declaration of its module when there is one. `prune: true` removes the
   unused imports of the files that the overlay has changed.
+  - In another language `prune` asks the file's language server for its own actions that add missing imports and remove
+    unused ones (or organize them, which can also reorder them), and writes only their edits to that file. A server that
+    cannot run, or offers no such change, is named; `add` and `remove` are for Rust.
   - A removal of an import that is not there changes nothing at all.
 **A large read is folded.** A range of more than 12,000 bytes that covers several definitions answers the signatures,
 the first doc line, the small items, and one line for each long body and each further run of doc lines (its lines and

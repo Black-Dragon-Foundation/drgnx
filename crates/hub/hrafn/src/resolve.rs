@@ -75,6 +75,8 @@ pub enum AmbiguousWhy {
     ServerLimit,
     /// No language server runs for the file, and its language has no other rules.
     NoServer,
+    /// A string, a configuration or a document names the module of a definition that moves.
+    Named,
 }
 
 /// The files of a view and their text.

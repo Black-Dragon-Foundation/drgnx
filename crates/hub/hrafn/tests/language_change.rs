@@ -29,7 +29,11 @@ fn set_of(b: &saman::Blocking, root: &Path, more: Option<&str>) -> ParserSet {
         for (name, text) in *files {
             let at = texts.join(name);
             eitri::fs::create_dir_all(b, at.parent().unwrap()).unwrap();
-            let tail = if *name == "highlights.scm" { more } else { "" };
+            let tail = if *name == "queries/highlights.scm" {
+                more
+            } else {
+                ""
+            };
             eitri::fs::write(b, at, format!("{text}{tail}")).unwrap();
         }
     }

@@ -63,6 +63,7 @@ impl Launch for Plain {
                 annall::done(c.wait(), "hrafn_parse");
             }),
             stderr: Box::new(move || saman::lock(&tail).clone()),
+            still: Box::new(|_, _| Ok(())),
         })
     }
 }
@@ -423,6 +424,7 @@ fn the_library_loaded_is_the_one_hashed_whatever_the_path_becomes() {
             let tmp = dir.path().join("swap");
             eitri::fs::copy(b, &other, &tmp).unwrap();
             eitri::fs::rename(b, &tmp, &path).unwrap();
+            Ok(())
         };
         let code = serve_with(b, &path, "c-sharp", &sha, &mut &input[..], &mut out, &swap);
         assert_eq!(code, 0, "the swapped file was loaded, not the hashed one");

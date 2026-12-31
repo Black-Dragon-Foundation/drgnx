@@ -15,7 +15,6 @@ pub struct Types {
     /// The language server that was asked.
     server: Option<String>,
     /// Why no server confirms a use, when one is named for the language.
-    none: Option<String>,
     /// The lines that the server confirms, by file.
     lines: BTreeSet<(String, u32)>,
 }
@@ -28,7 +27,8 @@ impl Types {
         };
         let text = |v: Option<Value>| v.and_then(|v| v.as_str().map(str::to_owned));
         let server = text(answer.remove("types"));
-        let none = text(answer.remove("no_types"));
+        // why no server answered would cost each call: `code op=type` says it
+        answer.remove("no_types");
         let lines = answer.remove("by_types");
         let lines = lines.as_ref().and_then(Value::as_array);
         let line = |v: &Value| {
@@ -37,19 +37,15 @@ impl Types {
         };
         Types {
             server,
-            none,
             lines: lines.into_iter().flatten().filter_map(line).collect(),
         }
     }
 
     /// The end of a name's head line: how its uses were found.
     pub(super) fn head(&self) -> String {
-        match (&self.server, &self.none) {
-            (Some(id), _) => {
-                format!("usages by name; `by types`: the language server {id} confirms it")
-            }
-            (None, Some(why)) => format!("usages by name only ({why})"),
-            (None, None) => "usages by name only".to_owned(),
+        match &self.server {
+            Some(id) => format!("usages by name; `by types`: the language server {id} confirms it"),
+            None => "usages by name only".to_owned(),
         }
     }
 
@@ -157,14 +153,15 @@ mod tests {
     // Proves: an answer of usages says of each use whether the server confirms it, or why none does.
     #[test]
     fn a_use_says_how_it_was_found() {
-        let mut answer = json!({"types": "pyright", "by_types": [["a.py", 3]], "usages": []});
+        let mut answer = json!({"types": "srv", "by_types": [["a.py", 3]], "usages": []});
         let types = Types::take(&mut answer);
         assert_eq!(answer, json!({"usages": []}));
-        assert!(types.head().contains("pyright"), "{}", types.head());
+        assert!(types.head().contains("srv"), "{}", types.head());
         assert_eq!(types.mark("a.py", 3), "  by types");
         assert_eq!(types.mark("a.py", 4), "  by name");
         let off = Types::take(&mut json!({"no_types": "it is off"}));
-        assert_eq!(off.head(), "usages by name only (it is off)");
+        // each answer is paid for: why no server answered is said by `type`, not here
+        assert_eq!(off.head(), "usages by name only");
         assert_eq!(off.mark("a.py", 3), "");
     }
 }
