@@ -431,6 +431,25 @@ impl ParserSet {
         out
     }
 
+    /// Why a query of the language PACK does not compile against its parser, its colour query too: what the page of
+    /// the language says. None when each compiles, and for a language with no parser here.
+    pub fn query_fault(&self, b: &saman::Blocking, pack: &str) -> Option<String> {
+        let refused = self.unavailable(b).into_iter().find_map(|(name, why)| {
+            (name == pack && matches!(why, Unavailable::Query { .. })).then(|| why.to_string())
+        });
+        refused.or_else(|| {
+            let k = *self
+                .kinds
+                .langs()
+                .iter()
+                .find(|k| self.kinds.pack_name(k) == pack)?;
+            let source = self.kinds.highlights_source(pack)?;
+            tree_sitter::Query::new(self.language(k)?, source)
+                .err()
+                .map(|e| format!("its highlights.scm does not build: {e}"))
+        })
+    }
+
     /// Every built-in kind's `chunks.scm` and `folds.scm` compiled (a test checks each against its grammar): the pack
     /// and the first query that did not, or none.
     pub fn check_queries(&self) -> Vec<(&str, Result<(), String>)> {

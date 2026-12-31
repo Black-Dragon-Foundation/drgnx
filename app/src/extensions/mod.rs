@@ -135,6 +135,12 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
         head.about.clone_from(&c.summary);
         head.meta = meta_of(&c.license, &c.commit, l.files);
     }
+    // what the hub found when it compiled the language's queries
+    if head.error.is_empty()
+        && let Some((_, page)) = x.page.as_ref().filter(|(id, _)| *id == l.id)
+    {
+        head.error.clone_from(&page.reason);
+    }
     if head.error.is_empty() {
         head.error.clone_from(&l.reason);
     }
@@ -152,7 +158,7 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
         // no state that has a button
         Stands::Available | Stands::Failed if l.not_here => "",
         Stands::Available => "available",
-        Stands::Installed if l.no_parser && !l.not_here => "no-parser",
+        Stands::Installed if l.no_parser && !l.not_here && l.signed => "no-parser",
         Stands::Installed => "installed",
         Stands::Update => "update",
         Stands::AsksMore => "asks-more",

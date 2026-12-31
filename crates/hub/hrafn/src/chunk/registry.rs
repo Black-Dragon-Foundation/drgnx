@@ -137,6 +137,11 @@ impl Kinds {
             .unwrap_or('$')
     }
 
+    /// The colour query of the language PACK, which the editor compiles.
+    pub(super) fn highlights_source(&self, pack: &str) -> Option<&str> {
+        self.languages.file(pack, "queries/highlights.scm")
+    }
+
     /// The named helpers LANG's pack asks for.
     pub(crate) fn helpers(&self, lang: Lang) -> &[Helper] {
         self.pack(lang).map_or(&[], |(_, h)| h.helpers.as_slice())

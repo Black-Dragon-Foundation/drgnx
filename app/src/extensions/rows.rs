@@ -166,7 +166,7 @@ fn language_row(l: &Language, picked: &str) -> ExtensionRow {
         Stands::Update if l.asks == Some(false) => "Update",
         Stands::Update => "Review\u{2026}",
         Stands::AsksMore => "Review\u{2026}",
-        Stands::Installed if l.no_parser && !l.not_here => "Install",
+        Stands::Installed if l.no_parser && !l.not_here && l.signed => "Install",
         Stands::Installed | Stands::Withdrawn => "",
         Stands::Working => "Stop",
         Stands::Failed => "Try again",

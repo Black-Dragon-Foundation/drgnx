@@ -700,6 +700,16 @@ fn checked(m: Manifest) -> Result<Manifest, PackError> {
             message: format!("format {} is not one this drgnx reads ({SCHEMA})", m.schema),
         });
     }
+    // a name has a fixed room where Hrafn holds it, and it is never cut
+    if m.hrafn
+        .as_ref()
+        .is_some_and(|h| h.lang.len() > MAX_LANG_NAME)
+    {
+        return Err(PackError {
+            path: Some("hrafn.lang".into()),
+            message: format!("the language name is longer than {MAX_LANG_NAME} bytes"),
+        });
+    }
     // files of the pack's own folder: every reader (Hrafn's loader, the worker's launcher) reads them under it
     if let Some(h) = &m.hrafn {
         for (key, v) in [("chunks", &h.chunks), ("tags", &h.tags)] {

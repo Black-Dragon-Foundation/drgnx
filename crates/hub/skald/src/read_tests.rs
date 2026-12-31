@@ -55,6 +55,18 @@ fn a_misspelt_pack_key_names_its_path_and_line() {
     assert!(read(b"(:pack \"x\")").is_err());
 }
 
+/// A language name has a fixed room: a longer one is refused with its key, and is never cut.
+#[test]
+fn a_language_name_that_is_too_long_is_refused() {
+    let top = builtin::file("rust", "extension.toml").unwrap().as_bytes();
+    let rust = builtin::file("rust", "pack.toml").unwrap();
+    let long = "x".repeat(crate::manifest::MAX_LANG_NAME + 1);
+    let part = rust.replace("lang = \"rust\"", &format!("lang = \"{long}\""));
+    assert_ne!(part, rust);
+    let e = read_extension(top, part.as_bytes()).expect_err("a long name");
+    assert_eq!(e.path.as_deref(), Some("hrafn.lang"), "{e:?}");
+}
+
 fn a_lock() -> Lock {
     Lock {
         schema: 1,
