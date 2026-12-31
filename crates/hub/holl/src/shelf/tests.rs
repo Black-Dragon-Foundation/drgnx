@@ -362,6 +362,27 @@ fn nothing_is_fetched_before_the_yes() {
     .unwrap();
 }
 
+/// Stop and a remove end the download of what they take from the list of work, and of nothing else.
+#[test]
+fn stop_and_remove_end_the_download_that_runs() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = shelf(b, root.path());
+        let ids = ["made-up-1".to_owned(), "made-up-2".to_owned()];
+        shelf.start(b, &ids, None).unwrap();
+        let held = saman::lock(&shelf.held);
+        let of: Vec<_> = ids.iter().map(|id| held.working[id].stop.clone()).collect();
+        drop(held);
+        assert!(!of.iter().any(draugr::run::Stop::is_stopped));
+        // not installed, so the remove is refused, and still nothing goes on for it
+        assert!(shelf.remove(b, "made-up-1").is_err());
+        assert!(of[0].is_stopped() && !of[1].is_stopped());
+        shelf.stop(b).unwrap();
+        assert!(of[1].is_stopped());
+    })
+    .unwrap();
+}
+
 #[test]
 fn one_install_that_fails_stops_no_other_and_says_why() {
     saman::entry(|b| {

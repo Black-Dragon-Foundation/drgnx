@@ -379,6 +379,35 @@ fn approve_with_a_stale_hash_is_refused() {
     })
 }
 
+// [D] pure: a folder that goes by another way keeps the plugin's data; `plugins remove` drops it
+#[test]
+fn only_a_remove_drops_the_kept_data() {
+    saman::block_on_current(async move {
+        let r = rig().await;
+        r.put("alpha", &manifest("alpha", ""), b"x").await;
+        r.plugins.sync().await.unwrap();
+        super::io::kv_put(&r.db, "alpha", "k", b"v", 100)
+            .await
+            .unwrap();
+        eitri::fs::remove_dir_all_async(r.root().join("alpha"))
+            .await
+            .unwrap();
+        r.plugins.sync().await.unwrap();
+        let kept = super::io::kv_get(&r.db, "alpha", "k").await.unwrap();
+        assert_eq!(kept, Some(b"v".to_vec()));
+        r.put("alpha", &manifest("alpha", ""), b"x").await;
+        r.plugins.sync().await.unwrap();
+        let root = r.root();
+        crate::clock::blocking(move |b| remove(b, &root, "alpha"))
+            .await
+            .unwrap()
+            .unwrap();
+        r.plugins.sync().await.unwrap();
+        let kept = super::io::kv_get(&r.db, "alpha", "k").await.unwrap();
+        assert_eq!(kept, None);
+    })
+}
+
 // [D] pure: a broken manifest is shown with its problem and cannot be approved; a removed folder is forgotten
 #[test]
 fn broken_and_removed_plugins() {

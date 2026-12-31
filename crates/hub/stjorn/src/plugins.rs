@@ -471,8 +471,24 @@ impl Plugins {
         let scanned = crate::clock::blocking(move |b| brokkr::scan(b, &root))
             .await
             .map_err(internal)?;
-        let stored = read_rows(&o.kept).await;
+        let mut stored = read_rows(&o.kept).await;
         let on_disk = seen_names(&o.db).await?;
+        // what `plugins remove` took away since the last look: only this drops a plugin's kept data
+        let known: std::collections::BTreeSet<String> =
+            stored.keys().chain(&on_disk).cloned().collect();
+        let at = o.root.clone();
+        let removed: Vec<String> = crate::clock::blocking(move |b| {
+            known
+                .into_iter()
+                .filter(|n| eitri::fs::present(b, removed_mark(&at, n)))
+                .collect()
+        })
+        .await
+        .map_err(internal)?;
+        for name in &removed {
+            decisions_db::del(&o.kept, APPROVAL, name).await;
+            stored.remove(name);
+        }
 
         // the hash on disk now, kept for the next approval check
         let seen: Vec<(String, String)> = scanned
@@ -500,8 +516,15 @@ impl Plugins {
         for name in &gone {
             decisions_db::del(&o.kept, APPROVAL, name).await;
         }
-        if !seen.is_empty() || !gone.is_empty() {
+        if !seen.is_empty() || !gone.is_empty() || !removed.is_empty() {
+            let dropped = removed.clone();
             o.db.write(move |c| {
+                for name in &dropped {
+                    c.execute("delete from plugin_kv where plugin = ?1", [name])?;
+                }
+                for name in &gone {
+                    c.execute("delete from plugin where name = ?1", [name])?;
+                }
                 for (name, hash) in &seen {
                     c.execute(
                         "insert into plugin(name, hash) values (?1, ?2) \
@@ -509,11 +532,21 @@ impl Plugins {
                         (name, hash),
                     )?;
                 }
-                for name in &gone {
-                    c.execute("delete from plugin where name = ?1", [name])?;
-                    c.execute("delete from plugin_kv where plugin = ?1", [name])?;
-                }
                 Ok(())
+            })
+            .await
+            .map_err(internal)?;
+        }
+        // the data is gone: now the marks may go
+        if !removed.is_empty() {
+            let at = o.root.clone();
+            crate::clock::blocking(move |b| {
+                for name in &removed {
+                    annall::done(
+                        eitri::fs::remove_file(b, removed_mark(&at, name)),
+                        "std::fs::remove_file",
+                    );
+                }
             })
             .await
             .map_err(internal)?;
@@ -1085,7 +1118,13 @@ fn private_dir(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
 }
 
-/// Delete the installed plugin NAME's folder. The hub forgets its approval at its next look.
+/// The mark that [`remove`] leaves beside ROOT: at its next look the hub drops NAME's kept data, and the mark.
+fn removed_mark(root: &Path, name: &str) -> std::path::PathBuf {
+    root.with_file_name(format!(".plugin-removed-{name}"))
+}
+
+/// Delete the installed plugin NAME's folder. The hub forgets its approval and its kept data at its next look. A folder
+/// that goes by another way loses the approval alone.
 pub fn remove(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<()> {
     if brokkr::PluginName::try_from(name.to_owned()).is_err() {
         return Err(villa::Error::invalid(format!(
@@ -1098,6 +1137,12 @@ pub fn remove(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<()>
             "no plugin {name} is installed"
         )));
     }
-    eitri::fs::remove_dir_all(b, &dir)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
+    // before the delete: a look between the two must find the mark
+    let mark = removed_mark(root, name);
+    eitri::fs::write(b, &mark, b"")
+        .map_err(|e| villa::Error::io(format!("{}: {e}", mark.display())))?;
+    eitri::fs::remove_dir_all(b, &dir).map_err(|e| {
+        annall::done(eitri::fs::remove_file(b, &mark), "std::fs::remove_file");
+        villa::Error::io(format!("{}: {e}", dir.display()))
+    })
 }
