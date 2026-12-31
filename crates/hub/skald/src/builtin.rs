@@ -42,7 +42,7 @@ pub const FOLDERS: &[(&str, Folder)] = &[
     pack!("html": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("ini": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("java": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
-    pack!("javascript": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("javascript": "extension.toml", "pack.toml", "helpers/debug-fork-shim.js", "helpers/debug-node-preload.js", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("json": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("just": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("kotlin": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
@@ -53,7 +53,7 @@ pub const FOLDERS: &[(&str, Folder)] = &[
     pack!("nix": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("php": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("proto": "extension.toml", "pack.toml", "queries/highlights.scm"),
-    pack!("python": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("python": "extension.toml", "pack.toml", "helpers/debug-fork-shim.py", "helpers/debug-hot-reload.py", "helpers/debug-origin.py", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("query": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("ruby": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("rust": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
@@ -79,6 +79,12 @@ pub fn file(pack: &str, file: &str) -> Option<&'static str> {
         .iter()
         .find(|(f, _)| *f == file)
         .map(|(_, text)| *text)
+}
+
+/// The text of the debugger's helper file NAME of the built-in extension PACK. A test holds that each `helpers` entry
+/// of a manifest is compiled in.
+pub fn helper(pack: &str, name: &str) -> &'static str {
+    file(pack, &format!("helpers/{name}")).unwrap_or_default()
 }
 
 /// Every built-in manifest, read once, by name. An unreadable shipped manifest is a bug (a test reads each).

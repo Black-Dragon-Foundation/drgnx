@@ -1,5 +1,5 @@
 //! Where did this come from? The origin trail (spec §19.4, D3), for Python.  The trail replays the recorded run to the
-//! stop under a small tracer (`etc/debug-origin.py`, `sys.monitoring`, Python ≥ 3.12) that records every store
+//! stop under a small tracer (`packs/python/helpers/debug-origin.py`, `sys.monitoring`, Python ≥ 3.12) that records every store
 //! to the names and attributes asked about, with the values of the operands on that line; the last store before the
 //! stop is a link, and its operands are the next level's question (one replay per level, at most [`DEPTH_MAX`]).  A
 //! call of a method on a watched value (`items.append(x)`) is a link "changed inside `list.append`".  Python older than
@@ -22,7 +22,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The tracer, written into the replay's tree.
-pub const TRACER: &str = include_str!("../../../../etc/debug-origin.py");
+pub fn tracer() -> &'static str {
+    skald::builtin::helper("python", "debug-origin.py")
+}
 /// What turns it on at the interpreter's start (Python imports `sitecustomize` from the path).
 pub const SITECUSTOMIZE: &str = "import drgnx_origin\ndrgnx_origin.from_env()\n";
 /// The folder of the replay's tree the tracer is written to, and its records file.
@@ -178,7 +180,7 @@ pub trait Replay: Send + Sync {
 /// The tracer's files written into DIR (`<tree>/.drgnx-origin`): the folder to put first on `PYTHONPATH`.
 pub fn write_tracer(b: &saman::Blocking, dir: &Path) -> std::io::Result<PathBuf> {
     eitri::fs::create_dir_all(b, dir)?;
-    eitri::fs::write(b, dir.join("drgnx_origin.py"), TRACER)?;
+    eitri::fs::write(b, dir.join("drgnx_origin.py"), tracer())?;
     eitri::fs::write(b, dir.join("sitecustomize.py"), SITECUSTOMIZE)?;
     Ok(dir.to_owned())
 }
@@ -186,7 +188,10 @@ pub fn write_tracer(b: &saman::Blocking, dir: &Path) -> std::io::Result<PathBuf>
 /// The tracer's files for a replay's tree (relative paths: `.drgnx-origin/…`).
 pub fn trace_files() -> Vec<(String, Vec<u8>)> {
     vec![
-        (format!("{DIR}/drgnx_origin.py"), TRACER.as_bytes().to_vec()),
+        (
+            format!("{DIR}/drgnx_origin.py"),
+            tracer().as_bytes().to_vec(),
+        ),
         (
             format!("{DIR}/sitecustomize.py"),
             SITECUSTOMIZE.as_bytes().to_vec(),

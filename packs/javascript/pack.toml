@@ -58,6 +58,7 @@ languages = ["javascript", "typescript", "js", "ts"]
 tested = true
 find = { tools = "js-debug/src/dapDebugServer.js" }
 start = { tcp = ["node", "{program}", "{port}", "127.0.0.1"] }
+helpers = ["helpers/debug-fork-shim.js", "helpers/debug-node-preload.js"]
 
 [[adapters.defaults]]
 name = "Node: Launch File"

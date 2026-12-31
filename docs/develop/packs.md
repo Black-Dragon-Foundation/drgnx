@@ -48,7 +48,7 @@ One TOML file. Every key is known; a misspelt or unknown key is refused with its
 | `[format]` | `formatter`, `command`, `standard`, `config_files` |
 | `[hrafn]` | `lang`, `tags`, `chunks`, `docs = { line, block, members, top }`, `sigil` (the character a structural pattern's `$` becomes), `helpers` (a closed set: `js-callback-body`, `c-declarator-name`, `lisp-forms`), `extensions` (when the index reads fewer than `[files]`), `tests` (file name endings of tests) |
 | `[origin]` | `decls`, ast-grep templates |
-| `[[adapters]]` | debug adapters, the schema of `etc/debug-adapters.toml` |
+| `[[adapters]]` | debug adapters (docs/develop/debugging.md, "Adapters") |
 | `[inline]` | `functions`, `loops`, `names`, `query` |
 | `[requires]` | `packs`, `packages` |
 
@@ -294,6 +294,7 @@ commit = "0123..."
 hash = "4567..."             # over all files of the folder: the yes is for it
 size = 24000
 endings = ["rs"]
+# uses = ["html"]            # extensions that it takes grammars from: offered with it, ticked, each can be left out
 
 [[extension.ready.linux-x64]]
 grammar = "rust"
@@ -447,9 +448,8 @@ What the debugger and the trails knew per language is the pack's:
 - **`[origin]` (`decls`)**: the declaration templates (ast-grep, `{t}` the name) of the language's origin trails; a pack
   with an `[origin]` is a language trails work in, and its `files.extensions` say which files (Python's `decls = []` is
   empty).
-- **`[[adapters]]`**: the debug adapters of the language, merged after `etc/debug-adapters.toml`'s (`skald::builtin`), and
-  an installed or fixture pack's through `Table::with_pack`; a launch type another entry already serves stays with the
-  first.
+- **`[[adapters]]`**: the debug adapters of the language (`skald::builtin`), and an installed or fixture pack's through
+  `Table::with_pack`; a launch type another entry already serves stays with the first.
 Probe families stay Rust, keyed by the adapter's id (design Q15).
   An adapter started by a language server uses `start.lsp_command`, with `fill` steps whose argument language
   has `${config:KEY}`, `${config:KEY?}` (null when missing), `${file}` and the brace words; an `into` entry may be

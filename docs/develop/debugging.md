@@ -182,13 +182,21 @@ until the debug console shows it.
 
 ## Adapters
 
-The adapter table is `etc/debug-adapters.toml` (`schema = 1`, one `[[adapter]]` table each) and the `adapters` of the
-built-in packs (`packs/NAME/pack.toml`: debugpy in python, js-debug in javascript, delve in go, bash-debug in shell, rdbg
-in ruby, cpptools in cpp, java, flutter in dart, xdebug in php, netcoredbg in csharp; `skald::builtin` compiles them in,
-`Table::with_pack` adds an installed or fixture pack's). The file keeps the adapters that serve no single language.
-Both have the same schema; the keys are snake_case (`python_module`, `lsp_command`, `not_built_in`).
-`etc/debug-adapters.toml` is read by the hub as data only (`skyggna::adapters::Table::read`; nothing is evaluated; an
-unknown key or another `schema` is an error). Each entry names the launch.json `types` it serves, the `languages` whose
+The adapter table is the `adapters` of the extensions' folders (`packs/NAME/pack.toml`: debugpy in python, js-debug in
+javascript, delve in go, lldb-dap, gdb and CodeLLDB in c (C++ and Rust use them), bash-debug in shell, rdbg in ruby,
+cpptools in cpp, java, flutter in dart, xdebug in php, netcoredbg in csharp; `skald::builtin` compiles them in,
+`Table::with_pack` adds an installed or fixture pack's). The keys are snake_case (`python_module`, `lsp_command`,
+`not_built_in`). The hub reads them as data only (nothing is evaluated; an unknown key is an error).
+
+Besides the start, a folder says:
+
+- `records`, `memory`: the adapter can record a run, or read memory. Only a word for the view before a start; then
+  the adapter's own answer decides.
+- `thread`, `value`: the language's expression for the current thread, and the text of a value (with one `{expr}`).
+  They run in the user's program, so only drgnx's own folders give them; else the adapter's defaults are used.
+- `helpers`: the files of the folder that the debugger runs; as `thread`.
+
+Each entry names the launch.json `types` it serves, the `languages` whose
 default configurations it gives, whether drgnx's live tests run it (`tested`: debugpy, js-debug, delve, lldb-dap), how
 to find it and how to start it:
 
@@ -346,7 +354,7 @@ stops the sessions of the folders that are no longer trusted.
   `${command:pickProcess}` that `inputs` (`[{id, value}]`) does not answer come back as `{needs: [{input: {id, kind,
   description, default, options, password}} | "pickProcess"]}`; a `pickString` answer outside its options is
   `invalid-params` at `inputs`. With every answer: the platform section, the variables, the type's adapter (the user's
-  `adapters`, from the setting `debug.adapters` in the table's fields, before `etc/debug-adapters.toml`'s), and
+  `adapters`, from the setting `debug.adapters` in the table's fields, before the folders'), and
   `{session}`.
 - `debug/control {session, thread?, op, granularity?}` (`continue`, `pause`, `next`, `step-in`, `step-out`, `restart`,
   `stop`, `stop-and-kill`, `disconnect`; `granularity: "instruction"` steps `next`, `step-in` and `step-out` one
@@ -373,7 +381,7 @@ stops the sessions of the folders that are no longer trusted.
 - `debug/hot-reload {session, path}` (`debug/hot_reload.rs`, spec §19.7 D8, Python first): the stopped program takes
   the saved file's changed function bodies. DAP has no code-replace request, so it is for debugpy sessions only (the
   adapter type `debugpy` or `python`; others are refused with words). One `evaluate` (context `clipboard`, so nothing
-  is truncated) in the selected frame runs `etc/debug-hot-reload.py` with `exec` in a namespace of its own (the frame's
+  is truncated) in the selected frame runs `packs/python/helpers/debug-hot-reload.py` with `exec` in a namespace of its own (the frame's
   locals untouched): it compiles the file, walks its code objects by qualified name, and sets `__code__` on each live
   function of that module (module level, classes, static and class methods) whose code changed and whose free
   variables match; nothing at module level runs again. Its answer comes back as JSON hex-encoded in a string, so no
@@ -425,7 +433,7 @@ This page describes the hub's side only.
 - `debug/install` installs a built-in adapter that has an `install` entry in the table; the answer or the error is shown
   to the user.
 
-`drgnx doctor`'s `debug-adapters` line (group Tools) reads `etc/debug-adapters.toml` as data and says which built-in
+`drgnx doctor`'s `debug-adapters` line (group Tools) reads the folders' adapters and says which built-in
 adapters are found (`path` on `PATH`, `python_module` importable by `python3`, `tools` under
 `<data>/debug-adapters/`) and how to get the others (a system package's command, else the install command).
 
@@ -744,7 +752,7 @@ session gets a block of ports and its launch configuration becomes an attach the
   `continueOnAttach`. js-debug writes its bootloader into the program's `NODE_OPTIONS` only once attached (104–166
   ms later on the macOS runner), and it answers the attach only after `configurationDone`, so the program already
   runs by then (holding `configurationDone` for the answer deadlocks): a child started before the bootloader is there
-  would run without a debugger. So `etc/debug-node-preload.js`, first in `NODE_OPTIONS`, makes `child_process`'s
+  would run without a debugger. So `packs/javascript/helpers/debug-node-preload.js`, first in `NODE_OPTIONS`, makes `child_process`'s
   spawn, fork and exec functions wait for it first (`DRGNX_DEBUG_WAIT_BOOTLOADER`, set unless
   `autoAttachChildProcesses` is off), in 5 ms sleeps between which V8 runs the inspector's messages, at most 5 s
   (measured: 128–165 ms on the macOS runner, at most 52 ms on a desktop under full CPU load); past it the child
@@ -923,7 +931,7 @@ What-if tab shows it beside the run. Linux (Gleipnir's full tier: the shim over 
   configuration's cwd) and its `envFile` are bound read-only over empty files at their places in the tree: the
   program reads them, and they are never copied or shown. The configuration's environment values reach the launch
   and never an event.
-- **The shim** (`etc/debug-fork-shim.py`, `etc/debug-fork-shim.js`; the hub's side `debug/fork_mux.rs`): the hub
+- **The shim** (`packs/python/helpers/debug-fork-shim.py`, `packs/javascript/helpers/debug-fork-shim.js`; the hub's side `debug/fork_mux.rs`): the hub
   reaches nothing inside the namespace but stdio, so a shim in the adapter's own runtime (the hub's program and its
   folder stay closed to sandboxes) multiplexes: each message carries `Drgnx-Conn: N`; connection N is one more
   `python -m debugpy.adapter` (debugpy's sub-process sessions), or one more TCP connection to js-debug's server, which
@@ -1049,7 +1057,7 @@ as trees, a slot moved between them, hunks, the card).
 
 ## Where did this come from: the origin trail (spec §19.4)
 
-`debug/origin.rs` is the trail, `debug/origin_wire.rs` the method, `etc/debug-origin.py` the tracer.
+`debug/origin.rs` is the trail, `debug/origin_wire.rs` the method, `packs/python/helpers/debug-origin.py` the tracer.
 
 - **The tracer** runs inside the replayed program, so it is Python (≥ 3.12, `sys.monitoring`, PEP 669; tool id 4,
   else 3 or 1). It is written into the replay's tree (`.drgnx-origin/drgnx_origin.py` with a `sitecustomize.py`,
