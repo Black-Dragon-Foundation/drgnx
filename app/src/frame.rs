@@ -240,6 +240,8 @@ pub struct App {
     pub(crate) asks: crate::looks::Looks,
     /// What the editor knows of the language packs, for the question of the strip ([`crate::packs`]).
     pub(crate) offers: crate::packs::Offers,
+    /// The tab size of each project that shows, as the hub said it.
+    pub(crate) project_tabs: std::collections::HashMap<std::path::PathBuf, u32>,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
@@ -570,6 +572,7 @@ impl App {
             opens: Default::default(),
             asks: Default::default(),
             offers: Default::default(),
+            project_tabs: Default::default(),
             welcome,
             palette,
             projects,
@@ -1072,6 +1075,7 @@ impl App {
                 }
                 Msg::PackRows(number, rows) => shown |= self.rows_came(*number, rows),
                 Msg::Refused(number, value) => shown |= self.refused_came(*number, value),
+                Msg::ProjectTab(root, value) => shown |= self.project_tab_came(root, value),
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Rules(told) => shown |= self.rules_told(told),
@@ -1199,6 +1203,7 @@ impl App {
         let docs = self.docs.documents();
         docs.set_rules(&mut self.engine, rules);
         docs.set_tab(tab);
+        self.retab();
     }
 
     /// Each part gets the values that were fixed numbers as the settings have them now; whether one changed.

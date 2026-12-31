@@ -107,6 +107,8 @@ impl App {
     /// Ask the hub for the rows of the packs and for the setting of the open project: they come back as
     /// [`Msg::PackRows`] and [`Msg::Refused`]. With no hub that answers there is no row, so no question.
     pub(crate) fn read_packs(&mut self) {
+        // the same events say that a project's own values may have changed
+        self.read_project_values();
         let Some(link) = self.link.as_ref().filter(|l| l.hub().state().is_ready()) else {
             // a made scene has no link: its rows stay
             if self.link.is_some() {

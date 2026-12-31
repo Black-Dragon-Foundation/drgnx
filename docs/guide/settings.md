@@ -265,7 +265,7 @@ A value that you notice is a setting. These change at once, in each window:
 
 | Key | Default | What it is |
 |---|---|---|
-| `editor.tab-size` | 4 | Columns of a tab, and the indent of a file that has none |
+| `editor.tab-size` | 4 | Columns of a tab, and the indent of a file that has none. A project may set its own, which its files use when the hub runs |
 | `editor.line-numbers` | `true` | The numbers beside the text of a file |
 | `editor.cursor.blink`, `.blink-time`, `.width` | `false`, 530, 2 | The cursor |
 | `editor.cursor.most` | 10000 | Cursors of one view |

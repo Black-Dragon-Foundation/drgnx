@@ -114,6 +114,16 @@ impl Docs {
         }
     }
 
+    /// Each document has tabs of as many columns as TAB_OF says of its file; whether one changed.
+    pub fn retab(&mut self, tab_of: impl Fn(Option<&Path>) -> u32) -> bool {
+        let mut changed = false;
+        for doc in self.docs.values_mut() {
+            let tab = tab_of(doc.binding.as_deref());
+            changed |= std::mem::replace(&mut doc.tab, tab) != tab;
+        }
+        changed
+    }
+
     /// Takes document ID out of the set (its tab is closed).
     pub fn remove(&mut self, id: DocId) -> Option<Document> {
         self.docs.remove(&id)

@@ -45,6 +45,7 @@ pub mod paste;
 pub mod pointer;
 pub mod private;
 pub mod project;
+mod project_values;
 pub mod projects;
 pub mod quick;
 pub mod raster;

@@ -75,6 +75,8 @@ pub enum Msg {
     PackRows(u64, Box<Vec<runstav::methods::packs::PackRow>>),
     /// The value of `packs.do-not-ask`, of the read of this number.
     Refused(u64, Box<serde_json::Value>),
+    /// The tab size of the project at this folder (`app::project_values`).
+    ProjectTab(std::path::PathBuf, Box<serde_json::Value>),
     Files(Box<crate::quick::Told>),
     /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
     Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),

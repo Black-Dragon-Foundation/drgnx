@@ -344,6 +344,13 @@ impl Documents {
         self.text.store.update(|s| s.docs.set_tab(tab));
     }
 
+    /// Each open text has tabs of as many columns as TAB_OF says of its file; whether one changed.
+    pub fn retab(&mut self, tab_of: impl Fn(Option<&std::path::Path>) -> u32) -> bool {
+        let mut changed = false;
+        self.text.store.update(|s| changed = s.docs.retab(&tab_of));
+        changed
+    }
+
     /// Which texts wrap their lines from now on; whether that changed.
     pub fn set_wrap_rule(&mut self, rule: WrapRule) -> bool {
         let changed = self.text.wrap != rule;

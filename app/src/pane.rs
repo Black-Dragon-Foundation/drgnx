@@ -2519,6 +2519,7 @@ impl App {
                     None => (docs.open_text(doc), false),
                 };
                 self.set_file(&path, Shows::Text(id), false);
+                self.retab();
                 self.file_notice(&path, "failed", None);
                 if old.is_none() {
                     self.unsaved.has_text(&path);
