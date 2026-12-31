@@ -25,6 +25,8 @@ number of changed files beside the branch.
 everything is refused while a file has a conflict, and names the files. **Undo the last commit** is refused on a merge
 commit, because it would lose the merge.
 
+When git or drgnx refuses an action of the view, the reason shows in the view. With the view not shown, it is a notice.
+
 The section heads have the same actions for all their files. A file that git does not hold has no discard action.
 
 With nothing staged, the commit button commits every change, also new files. When a hook of the repository refuses the

@@ -611,6 +611,12 @@ command = "forget.back"
 keys = "escape"
 when = "forget"
 
+# The question over the Extensions page.
+[[bind]]
+command = "extensions.sheet-hide"
+keys = "escape"
+when = "extensionsQuestion"
+
 # The review of an agent's changes: the change that its text stands on, and all files that need no look.
 [[bind]]
 command = "review.keep"

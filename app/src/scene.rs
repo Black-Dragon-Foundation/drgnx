@@ -786,7 +786,7 @@ fn size_of(name: &str) -> (i32, i32) {
         let wide = name.split('-').find_map(|part| part.parse().ok());
         return (wide.unwrap_or(960), high);
     }
-    let narrow = name.split('-').nth(2) == Some("narrow");
+    let narrow = name.split('-').nth(2) == Some("narrow") || name.starts_with("extensions-narrow");
     match name.starts_with("forget") {
         true if narrow => (420, 700),
         true => (900, 700),

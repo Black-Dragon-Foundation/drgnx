@@ -6,7 +6,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use drgnx::frame::App;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common;
 use crate::explorer::{Wire, app_at, pool, until, woken};
@@ -34,7 +34,10 @@ fn merging(
     let mut app = app_at(b, rt, dir, stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     app.open_now(b, &root).unwrap();
-    common::press(&mut app, b, 1, "scm.focus", None);
+    // as the list of the views and the key run it: a press is for the buttons of a view
+    app.run_id(b, 1, "scm.focus", Value::Null);
+    common::turn(&mut app, b, 1);
+    common::draw(&mut app, b, 1);
     until_app(b, rt, &mut app, |app| {
         app.window_text(1).contains("Merge Changes")
     });

@@ -45,7 +45,7 @@ pub(crate) struct Extensions {
     /// The tabs that have the page.
     pages: BTreeMap<u64, TabPage>,
     /// For each line of the question: the language and its servers.
-    offered: Vec<(String, Vec<String>)>,
+    offered: Vec<String>,
     /// The languages that a question installs.
     installing: Vec<String>,
     /// The projects that were asked about.
@@ -330,7 +330,13 @@ impl App {
             }
             ExtMsg::Missing(root, Ok(missing)) => {
                 let refused = self.offers.refused.get(root).cloned().unwrap_or_default();
-                if let Some((offer, ids)) = live::first_question(missing, &refused) {
+                // a page that opens while these are installed does not ask for them again
+                let coming = !live::status_words(&x.all, &x.installing).is_empty()
+                    && missing
+                        .languages
+                        .iter()
+                        .all(|l| x.installing.contains(&l.id));
+                if !coming && let Some((offer, ids)) = live::first_question(missing, &refused) {
                     x.offer = Some(offer);
                     x.offered = ids;
                     x.offered_of = Some(root.clone());
@@ -374,14 +380,11 @@ impl App {
         let Some(offer) = x.offer.as_ref() else {
             return Ok(());
         };
-        let (mut ids, mut servers) = (Vec::new(), Vec::new());
+        let mut ids = Vec::new();
         if offer.kind == "first" {
-            for (line, (id, of)) in offer.lines.iter().zip(&x.offered) {
+            for (line, id) in offer.lines.iter().zip(&x.offered) {
                 if line.on == Some(true) {
                     ids.push(id.clone());
-                    if line.server_on == Some(true) {
-                        servers.extend(of.iter().cloned());
-                    }
                 }
             }
         } else {
@@ -403,10 +406,7 @@ impl App {
             o.primary = String::new();
             o.close = "Stop".to_owned();
         }
-        self.shelf_call(
-            "extensions/install",
-            json!({ "ids": ids, "servers": servers }),
-        )
+        self.shelf_call("extensions/install", json!({ "ids": ids }))
     }
 
     /// The strip over the text of the file PATH while its project lacks languages.
@@ -457,6 +457,15 @@ impl App {
                 put(w, page.lines, &mut page.held, Vec::new());
             });
         }
+    }
+
+    /// Window OS shows a page with a question over it.
+    pub(crate) fn extensions_asks(&mut self, os: u64) -> bool {
+        if self.extensions.offer.is_none() {
+            return false;
+        }
+        let tab = self.current_tab(os);
+        tab.is_some_and(|t| self.extensions.pages.contains_key(&t.0))
     }
 
     pub(crate) fn extensions_tabs(&self) -> Vec<u64> {
@@ -581,6 +590,10 @@ impl App {
             let root = self.root_at(os).map(std::path::Path::to_path_buf);
             let refused = self.refused_of(root.as_deref());
             let x = &mut self.extensions;
+            // a question that was taken away while an installation runs comes back as it stands now
+            if x.offer.is_none() {
+                x.offer = live::progress(&x.all, &x.installing);
+            }
             if x.offer.is_none()
                 && let Some(root) = root
                 && let Some(missing) = x.lacking.get(&root)
@@ -597,7 +610,7 @@ impl App {
         if id == "extensions.sheet-never" {
             let x = &mut self.extensions;
             x.offer = None;
-            let names = x.offered.iter().map(|(id, _)| id.clone()).collect();
+            let names = x.offered.iter().cloned().collect();
             let root = x.offered_of.clone();
             self.refuse_languages(root.as_deref(), names)?;
             self.draw_extensions();
@@ -679,9 +692,9 @@ impl App {
                     x.folded.insert(section);
                 }
             }
-            "extensions.tick" | "extensions.tick-server" => {
+            "extensions.tick" => {
                 if let (Some(offer), Some(line)) = (x.offer.as_mut(), item) {
-                    offer.tick(line, id == "extensions.tick-server");
+                    offer.tick(line);
                 }
             }
             "extensions.sheet-close" => {
@@ -689,6 +702,8 @@ impl App {
                     self.shelf_call("extensions/stop", json!({}))?;
                 }
             }
+            // an installation goes on: only its button stops it
+            "extensions.sheet-hide" => x.offer = None,
             "extensions.sheet-go" => self.extensions_go()?,
             "extensions.not-now" => {
                 x.offer = None;
@@ -788,12 +803,6 @@ extensions_command!(
     KeyOnly
 );
 extensions_command!(
-    "extensions.tick-server",
-    "Choose the server",
-    "Choose the language server of the line, or leave it.",
-    KeyOnly
-);
-extensions_command!(
     "extensions.sheet-go",
     "Go on",
     "Install what is chosen, or try again.",
@@ -821,6 +830,12 @@ extensions_command!(
     "extensions.sheet-close",
     "Close the question",
     "Close the question and install nothing.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.sheet-hide",
+    "Hide the question",
+    "Take the question away; an installation that runs goes on.",
     KeyOnly
 );
 extensions_command!(

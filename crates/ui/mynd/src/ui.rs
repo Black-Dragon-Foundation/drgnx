@@ -310,6 +310,10 @@ impl BlockRef<'_> {
     pub fn line_high(&mut self, high: Lp) -> &mut Self {
         self.mods(|m| m.line_high = Some(high))
     }
+    /// The first text of this row that may be [`Self::cut`] is cut last, after the ones that follow it.
+    pub(crate) fn first_kept(&mut self) -> &mut Self {
+        self.mods(|m| m.first_kept = true)
+    }
     /// The first block of the row, when it is a text, may be [`Self::cut`].
     pub(crate) fn cut_first_text(&mut self) -> &mut Self {
         let first = self.tree.children(self.id).first().copied();

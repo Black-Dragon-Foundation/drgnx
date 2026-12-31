@@ -83,7 +83,9 @@ impl mynd::Present for Row {
                     "run" => {
                         chevron(ui, row, true);
                         ui.text(move |r| row.get(r).name).cut();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                         ui.spacer();
                         let pin = if current {
                             "Let it be removed"
@@ -96,13 +98,17 @@ impl mynd::Present for Row {
                         ui.tree_lead(|_| 2, |_| 0);
                         ui.text(move |r| row.get(r).name).cut();
                         ui.spacer();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                     }
                     "config" => {
                         ui.icon(|_| mynd::Icon("play")).colour(T::Ok);
                         ui.text(move |r| row.get(r).name).cut();
                         ui.spacer();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                         if memory {
                             action(
                                 ui,
@@ -137,7 +143,9 @@ impl mynd::Present for Row {
                             .width(Lp(size::CHEVRON))
                             .colour(T::Error);
                         ui.text(move |r| row.get(r).name).cut();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                         ui.spacer();
                         action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
                     }
@@ -162,8 +170,12 @@ impl mynd::Present for Row {
                             .width(Lp(size::CHEVRON))
                             .colour(T::Error);
                         ui.text(move |r| row.get(r).name).cut();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                         ui.spacer();
+                        ui.text(move |r| row.get(r).line.to_string())
+                            .style(mynd::Style::Small);
                         action(
                             ui,
                             "pencil",
@@ -200,7 +212,7 @@ impl mynd::Present for Row {
     }
 }
 
-/// The title and, with a session, its toolbar.
+/// The title and, with a session, its toolbar on a row of its own: beside the title the buttons have no room.
 fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
     ui.view_head(move |ui| {
         ui.view_title(|_| "Run and Debug".to_owned());
@@ -208,11 +220,20 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
         ui.switch(
             move |r| h.get(r).state,
             |ui, state| {
-                let stopped = state == "stopped";
                 if state.is_empty() {
                     ui.icon_button(mynd::Icon("play"), "Start debugging", "debug.start");
-                    return;
                 }
+            },
+        );
+    });
+    ui.switch(
+        move |r| h.get(r).state,
+        |ui, state| {
+            if state.is_empty() {
+                return;
+            }
+            let stopped = state == "stopped";
+            ui.row(move |ui| {
                 if stopped {
                     ui.icon_button(mynd::Icon("play"), "Continue", "debug.continue");
                     ui.icon_button(mynd::Icon("redo-dot"), "Step over", "debug.step-over");
@@ -231,9 +252,13 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
                 }
                 ui.icon_button(mynd::Icon("rotate-ccw"), "Restart", "debug.restart");
                 ui.icon_button(mynd::Icon("square"), "Stop", "debug.stop");
-            },
-        );
-    });
+            })
+            .pad(Pad::xy(size::S2, 0.0))
+            .gap(Lp(size::TREE_GAP))
+            .height(Lp(size::TREE_ROW))
+            .centre();
+        },
+    );
     ui.when(
         move |r| !h.get(r).error.is_empty(),
         move |ui| {
