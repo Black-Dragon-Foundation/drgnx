@@ -458,6 +458,7 @@ impl App {
         .map_err(|r| villa::Error::internal(format!("A window could not start: {r}")))?;
         self.workbench.write(&mut self.engine, &snap, &changes);
         self.wins.insert(id, win);
+        self.install_scm();
         self.mark_places(true);
         self.sync_chrome();
         self.open_docs(id, size)
@@ -1007,7 +1008,7 @@ impl App {
                 ahead: on.ahead.into(),
                 behind: on.behind.into(),
                 cards: self.cards_waiting(),
-                changes: if empty { 0 } else { self.scm_changes() },
+                changes: if empty { 0 } else { self.scm_changes(os) },
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
                 // a hub that is away says nothing about its index: what is held may be out of date

@@ -20,10 +20,10 @@ pub(crate) enum SideView {
 
 /// The kinds that have a document for each window. A part adds its kind here when it registers those documents; until
 /// then every window shows the one document of the kind.
-const PER_WINDOW: &[SideView] = &[];
+const PER_WINDOW: &[SideView] = &[SideView::Scm];
 
 /// The window's place that keeps the bare names: the first one of the layout. A place is kept over a restart.
-const FIRST: WinId = WinId(1);
+pub(crate) const FIRST: WinId = WinId(1);
 
 impl SideView {
     pub(crate) const ALL: [Self; 5] = [

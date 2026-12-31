@@ -423,8 +423,10 @@ pub(crate) fn follow(link: &Link) -> Option<saman::Task<()>> {
             }
             // how a push or a pull of Source Control goes (`app::scm`)
             if event == "scm-remote" {
+                let root = data["root"].as_str().unwrap_or_default();
+                let root = std::path::PathBuf::from(runstav::path_text::decode(root));
                 let told = crate::scm::ScmMsg::Remote(data);
-                link.tell(Msg::Scm(Box::new(told)));
+                link.tell(Msg::Scm(Box::new((root, told))));
                 continue;
             }
             // what the debug sessions say (`app::debug`)

@@ -19,7 +19,7 @@ pub enum Msg {
     /// What the hub said of the editor's terminals (`app::terminal`).
     Term(Box<crate::terminal::TermMsg>),
     /// What the hub said to Source Control (`app::scm`).
-    Scm(Box<crate::scm::ScmMsg>),
+    Scm(Box<(std::path::PathBuf, crate::scm::ScmMsg)>),
     /// What the hub said to Run and Debug (`app::debug`).
     Debug(Box<crate::debug::DebugMsg>),
     /// What the hub said of the extensions (`app::extensions`).
