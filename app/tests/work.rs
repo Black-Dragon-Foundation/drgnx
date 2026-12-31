@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::agents::{Bench, WIDE};
 use crate::common;
-use crate::explorer::app_at;
+use crate::explorer::app_without_window;
 
 fn row(id: &str, title: &str, labels: &[&str]) -> OutlineRow {
     OutlineRow {
@@ -41,18 +41,31 @@ fn hub_tasks(t: &mut Bench<'_>, id: &str, title: &str) {
     t.stub.answer("tasks/outline", answer);
 }
 
-/// The editor ends and starts again on the same project.
-fn restarts(t: Bench<'_>) -> Bench<'_> {
+/// The editor ends and starts again as the program does it, with the places of its windows. OPENS: they remember no
+/// window, so the project is opened in the new one; else the window of the last time brings it back.
+fn restarts(t: Bench<'_>, opens: bool) -> Bench<'_> {
     let b = t.b;
     let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
     let Bench {
-        app, stub, rt, dir, ..
+        mut app,
+        stub,
+        rt,
+        dir,
+        ..
     } = t;
-    assert!(app.flush_places(b));
+    app.end_places(b);
     drop(app);
-    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    let mut app = app_without_window(b, &rt, dir.path(), stub.socket());
+    let start = app
+        .start_places(b, &dir.path().join("windows"), None)
+        .unwrap();
+    app.add_window(1, start.size, 120);
+    app.begin_places(1).unwrap();
     common::configure(&mut app, 1, WIDE);
-    app.open_now(b, &root).unwrap();
+    common::draw(&mut app, b, 1);
+    if opens {
+        app.open_now(b, &root).unwrap();
+    }
     Bench::over(b, app, stub, rt, dir)
 }
 
@@ -61,18 +74,19 @@ fn restarts(t: Bench<'_>) -> Bench<'_> {
 #[test]
 fn a_work_tab_comes_back_after_a_restart_and_says_that_its_task_is_gone() {
     saman::entry(|b| {
-        let mut t = Bench::start(b, WIDE, &[]);
+        // the first editor keeps no places: it starts again before the user opens the tab
+        let mut t = restarts(Bench::start(b, WIDE, &[]), true);
         hub_tasks(&mut t, "task:a", "Release two");
         t.press(1, "work.open");
         t.until("the task", |app| app.window_text(1).contains("Release two"));
         t.press(1, "work.next");
-        let mut t = restarts(t);
+        let mut t = restarts(t, false);
         t.until("the task in the tab", |app| {
             app.window_text(1).contains("Release two")
         });
         assert!(!t.app.window_text(1).contains("is gone"));
         hub_tasks(&mut t, "task:b", "Release three");
-        let mut t = restarts(t);
+        let mut t = restarts(t, false);
         t.until("that the task is gone", |app| {
             let text = app.window_text(1);
             text.contains("The task that this tab showed is gone")

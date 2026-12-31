@@ -53,7 +53,7 @@ struct Held {
     pic: Pic,
     /// The width in device pixels of the read that runs.
     asked: Option<u32>,
-    /// The file changed while that read ran: what it brings may be old, so the file is read once more.
+    /// The file or the hub's link changed while that read ran: what it brings may be old, so it is read once more.
     again: bool,
     /// The colour that a clear part of the pixels was laid over.
     ground: u32,
@@ -441,9 +441,11 @@ impl App {
         }
     }
 
-    /// The hub's link changed: a picture that waited for it is asked for again when it is drawn.
+    /// The hub's link changed: a picture that waited for it is asked for again when it is drawn. A read that runs was
+    /// asked over the link as it was, and its answer may come after this word of the link, so it is read once more too.
     pub(crate) fn pictures_hub(&mut self) {
         for held in self.pictures.held.values_mut() {
+            held.again |= held.asked.is_some();
             if held.pic.why == AWAY {
                 held.pic.why = "";
             }
