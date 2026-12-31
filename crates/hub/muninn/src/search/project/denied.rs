@@ -58,7 +58,7 @@ impl Inner {
     /// Whether LIST keeps REL under ROOT out; asks the disk only for a path that an entry of the list is near.
     fn denied_by(list: &DenyList, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
         let at = root.join(rel);
-        list.reaches(&at) && list.check(b, &at) != Verdict::Allowed
+        list.reaches(b, &at) && list.check(b, &at) != Verdict::Allowed
     }
 
     /// Everything of the files that LIST denies or that the settings keep out, out of the project's stores.
@@ -86,7 +86,11 @@ impl Inner {
             .meta_get(META_FORGET)
             .await?
             .is_some_and(|v| v == "1");
-        let looks = owes || new_rules.is_some() || list.reaches(&self.base);
+        let (list_now, base) = (list.clone(), self.base.clone());
+        let reached = saman::blocking::FS
+            .run("muninn-deny-reach", move |b| list_now.reaches(b, &base))
+            .await?;
+        let looks = owes || new_rules.is_some() || reached;
         let history = if looks && has_history {
             Some(self.history().await?)
         } else {
@@ -195,7 +199,15 @@ impl Inner {
             .into_iter()
             .map(|t| (t.id, PathBuf::from(t.root)))
             .collect();
-        let reaches = list.reaches(&self.base) || trees.iter().any(|(_, r)| list.reaches(r));
+        let roots: Vec<PathBuf> = std::iter::once(self.base.clone())
+            .chain(trees.iter().map(|(_, r)| r.clone()))
+            .collect();
+        let list_now = list.clone();
+        let reaches = saman::blocking::FS
+            .run("muninn-deny-reach", move |b| {
+                roots.iter().any(|r| list_now.reaches(b, r))
+            })
+            .await?;
         if rules.is_none() && !reaches {
             return Ok(Vec::new());
         }

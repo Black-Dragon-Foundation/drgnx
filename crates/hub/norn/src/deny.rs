@@ -22,6 +22,7 @@ use crate::hidden;
 mod crossing;
 mod look;
 mod private;
+mod worktrees;
 
 use look::Origin;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -766,6 +767,12 @@ impl DenyList {
                 worst = v;
             }
         }
+        // an entry covers its path in every checkout of its repository
+        if strictness(&worst) < 2
+            && let Some(why) = worktrees::covers(b, &self.user, |p| self.user_hit(&fold(p)), &real)
+        {
+            worst = denied(why, Tier::Hard);
+        }
         worst
     }
 
@@ -827,6 +834,21 @@ impl DenyList {
                     {
                         denied.extend(glob_matches(b, dir, &pattern.to_string_lossy()));
                     }
+                }
+            }
+        }
+        // the same entries in the other checkouts of their repositories that lie in the root
+        for entry in &self.user {
+            for dir in worktrees::forms(b, entry) {
+                if !inside(&dir) {
+                    continue;
+                }
+                match (entry.kind, entry.path.file_name()) {
+                    (EntryKind::Glob, Some(pattern)) => {
+                        denied.extend(glob_matches(b, &dir, &pattern.to_string_lossy()));
+                    }
+                    _ if eitri::fs::present(b, &dir) => denied.push(dir),
+                    _ => {}
                 }
             }
         }
@@ -951,21 +973,23 @@ impl DenyList {
 
     /// Whether this list may deny a path under ROOT, canonical: false only when none can be. Links are not followed: for a
     /// reader that never reads through one. An entry for a file reaches the hidden files of its mirror ([`crate::hidden`]).
-    pub fn reaches(&self, root: &Path) -> bool {
+    pub fn reaches(&self, b: &saman::Blocking, root: &Path) -> bool {
         overlap(&self.org, root)
             || self.sessions.iter().any(|s| overlap(s, root))
             || self.user.iter().any(|e| overlap(e.zone(), root))
-            || hidden::file_of(root).is_some_and(|file| self.reaches(&file))
+            // ROOT or an entry is in a linked worktree: the entry can hold in another checkout
+            || worktrees::crosses(b, root, &self.user.iter().collect::<Vec<_>>())
+            || hidden::file_of(root).is_some_and(|file| self.reaches(b, &file))
     }
 
     /// Whether OLD and this list may differ about being [`Verdict::Allowed`] for a path under ROOT, canonical. The opt-ins
     /// do not count: a file that needs one is not `Allowed` with it either. A bypass that began or ended counts everywhere:
     /// it holds more than files (no new vectors).
-    pub fn moved_under(&self, old: &DenyList, root: &Path) -> bool {
-        let only_in = |a: &DenyList, b: &DenyList| {
-            a.user
-                .iter()
-                .any(|e| !b.user.contains(e) && overlap(e.zone(), root))
+    pub fn moved_under(&self, b: &saman::Blocking, old: &DenyList, root: &Path) -> bool {
+        let only_in = |a: &DenyList, other: &DenyList| {
+            let changed: Vec<&UserEntry> =
+                a.user.iter().filter(|e| !other.user.contains(e)).collect();
+            changed.iter().any(|e| overlap(e.zone(), root)) || worktrees::crosses(b, root, &changed)
         };
         only_in(self, old)
             || only_in(old, self)
@@ -1675,6 +1699,8 @@ mod tests {
 
     use super::*;
 
+    mod checkouts;
+
     /// A temp HOME and config dir; nothing here reaches the real `~`. Files are fixtures, never read.
     struct Home {
         _dir: tempfile::TempDir,
@@ -2211,7 +2237,7 @@ mod tests {
             }
             let (a, other) = (h.path("$HOME/a"), h.path("$HOME/b"));
             let none = h.load(b);
-            assert!(!none.reaches(&a) && none.reaches(&h.path("$HOME")));
+            assert!(!none.reaches(b, &a) && none.reaches(b, &h.path("$HOME")));
             for entry in [
                 json!([{"kind": "file", "path": "~/a/den/x.md"}]),
                 json!([{"kind": "folder", "path": "~/a/den"}]),
@@ -2220,16 +2246,16 @@ mod tests {
             ] {
                 h.deny(b, entry.clone());
                 let list = h.load(b);
-                assert!(list.reaches(&a), "{entry}");
-                assert!(!list.reaches(&other), "{entry}");
-                assert!(list.moved_under(&none, &a), "added: {entry}");
-                assert!(none.moved_under(&list, &a), "taken away: {entry}");
-                assert!(!list.moved_under(&none, &other), "{entry}");
-                assert!(!list.moved_under(&h.load(b), &a), "the same: {entry}");
+                assert!(list.reaches(b, &a), "{entry}");
+                assert!(!list.reaches(b, &other), "{entry}");
+                assert!(list.moved_under(b, &none, &a), "added: {entry}");
+                assert!(none.moved_under(b, &list, &a), "taken away: {entry}");
+                assert!(!list.moved_under(b, &none, &other), "{entry}");
+                assert!(!list.moved_under(b, &h.load(b), &a), "the same: {entry}");
             }
             h.deny(b, json!([]));
             h.allow(b, &["$HOME/org/reading.org"]);
-            assert!(!h.load(b).moved_under(&none, &h.path("$HOME")));
+            assert!(!h.load(b).moved_under(b, &none, &h.path("$HOME")));
         })
         .unwrap();
     }
@@ -2295,9 +2321,9 @@ mod tests {
             h.file(b, "a/x.md");
             h.deny(b, json!([{"kind": "file", "path": "~/a/x.md"}]));
             let list = h.load(b);
-            assert!(list.reaches(&h.path("$HOME/a/.x.md.mirror-swap")));
-            assert!(list.reaches(&h.path("$HOME/a/.x.md.mirror-save-1")));
-            assert!(!list.reaches(&h.path("$HOME/a/.z.md.mirror-swap")));
+            assert!(list.reaches(b, &h.path("$HOME/a/.x.md.mirror-swap")));
+            assert!(list.reaches(b, &h.path("$HOME/a/.x.md.mirror-save-1")));
+            assert!(!list.reaches(b, &h.path("$HOME/a/.z.md.mirror-swap")));
         })
         .unwrap();
     }
@@ -2522,7 +2548,7 @@ mod tests {
             let list = shared.held().search().unwrap();
             assert_eq!(list.bypassed().unwrap().1, Holds::LastWhole);
             assert!(denies(&list, "a/x.md") && denies(&list, "org/reading.org"));
-            assert!(list.moved_under(&shared.held().now(), &h.path("$HOME/a")));
+            assert!(list.moved_under(b, &shared.held().now(), &h.path("$HOME/a")));
 
             // another file moved and the problem is the same one: it goes on
             h.allow(b, &[]);

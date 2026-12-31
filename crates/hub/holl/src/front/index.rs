@@ -217,7 +217,10 @@ impl Search {
         let list = looked
             .search()
             .map_err(|why| Error::new(runstav::wire::ErrorCode::NotAllowed, why.to_string()))?;
-        Ok(list.reaches(root))
+        let root = root.to_path_buf();
+        crate::clock::blocking(move |b| list.reaches(b, &root))
+            .await
+            .map_err(|e| Error::new(runstav::wire::ErrorCode::Internal, e.to_string()))
     }
 
     /// Why each of PATHS is not for an agent ([`methods::agent_refusals`]).

@@ -607,7 +607,7 @@ pub(super) async fn refuses(list: &Arc<DenyList>, root: &Path) -> bool {
 
 /// Whether the change from the list that the rows of O hold to, to NOW, can touch a file of O: its checkout, the checkout of
 /// its base, or one of its worktrees.
-pub(super) async fn touched(o: &Open, now: &DenyList) -> bool {
+pub(super) async fn touched(o: &Open, now: &Arc<DenyList>) -> bool {
     let mut roots: Vec<PathBuf> = vec![
         o.project.root().to_path_buf(),
         o.project.base_root().to_path_buf(),
@@ -618,7 +618,11 @@ pub(super) async fn touched(o: &Open, now: &DenyList) -> bool {
         Err(_) => return true,
     }
     let judged = o.project.judged();
-    roots.iter().any(|r: &PathBuf| now.moved_under(&judged, r))
+    let now = now.clone();
+    crate::clock::blocking(move |b| roots.iter().any(|r| now.moved_under(b, &judged, r)))
+        .await
+        // it cannot be asked, so the change may touch one
+        .unwrap_or(true)
 }
 
 /// Whether an agent may have the file PATH by LIST and by its name.
@@ -630,7 +634,7 @@ pub(super) fn may_give(list: &DenyList, b: &saman::Blocking, path: &Path) -> boo
 /// near, so a list of every file of a project can be asked.
 pub(super) fn may_name(list: &DenyList, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
     let at = root.join(rel);
-    !list.reaches(&at) || list.refusal(b, &at).is_none()
+    !list.reaches(b, &at) || list.refusal(b, &at).is_none()
 }
 
 #[cfg(test)]
