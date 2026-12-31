@@ -616,6 +616,15 @@ impl Shelf {
                 ..old.clone()
             };
         }
+        let lists: Vec<PathBuf> = [Some(dirs.taken()), self.release.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
+        for parser in &entry.parsers {
+            let grammars = dirs.data.join("grammars");
+            skald::registry::keep_list(b, &grammars, parser, &lists, &self.keys)
+                .map_err(|e| format!("The list beside the parser cannot be written: {e}."))?;
+        }
         record.replace(entry);
         store::write(b, &dirs.config, &record)
             .map_err(|e| format!("The record of what is installed cannot be written: {e}."))?;

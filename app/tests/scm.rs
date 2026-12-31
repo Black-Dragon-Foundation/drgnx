@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::common;
 use crate::explorer::{Wire, app_at, pool, until, woken};
-use crate::pane::until_app;
+use crate::pane::{notices, until_app};
 
 const MARKED: &str = "<<<<<<< ours\nmain\n=======\nside\n>>>>>>> theirs\n";
 
@@ -160,6 +160,75 @@ fn a_commit_message_is_there_after_a_restart() {
         shown(&mut app, b);
         until_app(b, &rt, &mut app, |app| {
             app.window_text(1).contains("kept words")
+        });
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+// Proves: the answer to a commit whose project the window has left is not lost: after a yes the field is empty when the
+// window comes back, after a no the words are there and the reason was said; and its Source Control is then let go.
+#[test]
+fn a_commit_that_ends_after_its_project_was_left_is_not_lost() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let mut stub = Wire::start(&rt);
+        stub.hold("explorer/list");
+        stub.hold("git/commit");
+        stub.answer(
+            "git/changes",
+            json!({ "branch": "main", "changes": [{ "path": "a.txt", "unstaged": "M" }], "total": 1 }),
+        );
+        let [root, other] = ["proj", "other"].map(|name| {
+            let folder = dir.path().join(name);
+            eitri::fs::create_dir_all(b, &folder).unwrap();
+            eitri::fs::canonicalize(b, folder).unwrap()
+        });
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        let shows = |app: &mut App, b: &saman::Blocking, project: &std::path::Path| {
+            app.open_now(b, project).unwrap();
+            app.run_id(b, 1, "scm.focus", Value::Null);
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+            until_app(b, &rt, app, |app| {
+                app.window_text(1).contains("Commit all 1")
+            });
+        };
+        let types = |app: &mut App, b: &saman::Blocking, words: &str| {
+            let boxes = app.window_boxes(1);
+            let field = boxes.iter().find(|x| x.kind == "input").expect("the field").rect;
+            let at = (field.x.0 + field.w.0 / 2.0, field.y.0 + field.h.0 / 2.0);
+            common::click(app, b, 1, at);
+            common::type_keys(app, b, 1, words);
+            common::turn(app, b, 1);
+        };
+
+        shows(&mut app, b, &root);
+        types(&mut app, b, "taken words");
+        common::press(&mut app, b, 1, "scm.commit", None);
+        let sent = rt.drive(until(&mut stub, "git/commit"));
+        shows(&mut app, b, &other);
+        assert_eq!(app.scm_held(), 2, "kept for the answer");
+        stub.push(&json!({ "id": sent["id"], "result": {} }));
+        until_app(b, &rt, &mut app, |app| app.scm_held() == 1);
+        shows(&mut app, b, &root);
+        common::turn(&mut app, b, 1);
+        assert_eq!(app.scm_message(1).as_deref(), Some(""));
+
+        types(&mut app, b, "refused words");
+        common::press(&mut app, b, 1, "scm.commit", None);
+        let sent = rt.drive(until(&mut stub, "git/commit"));
+        shows(&mut app, b, &other);
+        stub.push(&json!({ "id": sent["id"], "error": { "code": "refused", "message": "the hook said no" } }));
+        until_app(b, &rt, &mut app, |app| {
+            notices(app).iter().any(|(t, x)| format!("{t} {x}").contains("hook said no"))
+        });
+        until_app(b, &rt, &mut app, |app| app.scm_held() == 1);
+        shows(&mut app, b, &root);
+        until_app(b, &rt, &mut app, |app| {
+            app.scm_message(1).as_deref() == Some("refused words")
         });
         drop((stub, app, rt));
     })

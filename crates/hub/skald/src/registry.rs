@@ -178,18 +178,39 @@ impl Grammars {
     }
 
     /// The lock in LOCK_FILE and the libraries under GRAMMARS, loaded. A lock that is missing names none. A grammar that
-    /// is not one of the shipped pins is not opened: it is [`MissingWhy::NotShipped`].
+    /// is not one of the shipped pins is not opened: it is [`MissingWhy::NotShipped`]. A parser of the record of extensions
+    /// also opens when the signed list beside its library names its bytes.
     pub fn load_lock(
+        b: &saman::Blocking,
+        lock_file: &Path,
+        grammars: &Path,
+    ) -> villa::Result<Grammars> {
+        Grammars::load_keyed(b, lock_file, grammars, crate::signature::RELEASE_KEYS)
+    }
+
+    /// [`Grammars::load_lock`] with the keys of a test.
+    #[cfg(feature = "test-support")]
+    pub fn load_signed(
+        b: &saman::Blocking,
+        lock_file: &Path,
+        grammars: &Path,
+        keys: &[crate::signature::PublicKey],
+    ) -> villa::Result<Grammars> {
+        Grammars::load_keyed(b, lock_file, grammars, keys)
+    }
+
+    fn load_keyed(
         b2: &saman::Blocking,
         lock_file: &Path,
         grammars: &Path,
+        keys: &[crate::signature::PublicKey],
     ) -> villa::Result<Grammars> {
         let (mut entries, mut refused) = match eitri::fs::read(b2, lock_file) {
             Ok(b) => rows(&b, grammars)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
             Err(e) => return Err(villa::Error::io(format!("{}: {e}", lock_file.display()))),
         };
-        for parser in of_record(b2, lock_file, grammars) {
+        for parser in of_record(b2, lock_file, grammars, keys) {
             entries.retain(|e| e.name != parser.name);
             refused.retain(|m| m.name != parser.name);
             entries.push(parser);
@@ -292,8 +313,14 @@ fn rows(lock: &[u8], grammars: &Path) -> villa::Result<(Vec<Entry>, Vec<Missing>
 }
 
 /// The parsers that the record of extensions beside LOCK_FILE names, which an install from Extensions writes: they
-/// come before the rows of the older lock. Only a shipped pin, as for the lock. A record that does not read names none.
-fn of_record(b: &saman::Blocking, lock_file: &Path, grammars: &Path) -> Vec<Entry> {
+/// come before the rows of the older lock. A shipped pin, as for the lock, or bytes that a signed list names. A record
+/// that does not read names none.
+fn of_record(
+    b: &saman::Blocking,
+    lock_file: &Path,
+    grammars: &Path,
+    keys: &[crate::signature::PublicKey],
+) -> Vec<Entry> {
     let Some(config) = lock_file.parent() else {
         return Vec::new();
     };
@@ -308,13 +335,70 @@ fn of_record(b: &saman::Blocking, lock_file: &Path, grammars: &Path) -> Vec<Entr
         .extensions
         .into_iter()
         .flat_map(|e| e.parsers)
-        .filter(|p| crate::builtin::ships(&p.name, &p.commit))
+        .filter(|p| crate::builtin::ships(&p.name, &p.commit) || signed(b, grammars, p, keys))
         .map(|p| Entry {
             lib: lib_path(grammars, &p.name, &p.commit),
             name: p.name,
             sha256: p.lib_sha256,
         })
         .collect()
+}
+
+/// Whether the signed list that [`keep_list`] put beside the library of PARSER names its bytes for this computer. The
+/// list was not older than the one in use when it was taken; a newer one that came since does not take the parser away.
+fn signed(
+    b: &saman::Blocking,
+    grammars: &Path,
+    parser: &crate::store::Parser,
+    keys: &[crate::signature::PublicKey],
+) -> bool {
+    let lib = lib_path(grammars, &parser.name, &parser.commit);
+    lib.parent()
+        .is_some_and(|beside| names(b, beside, parser, keys))
+}
+
+/// Whether the list in the folder AT has a good signature of KEYS and names the bytes of PARSER for this computer.
+fn names(
+    b: &saman::Blocking,
+    at: &Path,
+    parser: &crate::store::Parser,
+    keys: &[crate::signature::PublicKey],
+) -> bool {
+    let Some(platform) = crate::store::platform() else {
+        return false;
+    };
+    crate::store::open_list(b, at, keys, crate::list::Seen::default()).is_ok_and(|taken| {
+        taken
+            .list
+            .rows
+            .iter()
+            .filter_map(|r| r.ready.get(platform))
+            .flatten()
+            .any(|r| r.grammar == parser.name && r.sha256 == parser.lib_sha256)
+    })
+}
+
+/// Puts beside the library of PARSER the first signed list of the folders LISTS that names it, for the loader: a pin
+/// of a later list is in no text of this release. A parser that no list names has none.
+pub fn keep_list(
+    b: &saman::Blocking,
+    grammars: &Path,
+    parser: &crate::store::Parser,
+    lists: &[PathBuf],
+    keys: &[crate::signature::PublicKey],
+) -> villa::Result<()> {
+    let lib = lib_path(grammars, &parser.name, &parser.commit);
+    let Some(beside) = lib.parent() else {
+        return Ok(());
+    };
+    let Some(from) = lists.iter().find(|at| names(b, at, parser, keys)) else {
+        return Ok(());
+    };
+    for file in [crate::store::LIST, crate::store::SIGNATURE] {
+        eitri::fs::copy(b, from.join(file), beside.join(file))
+            .map_err(|e| villa::Error::io(format!("{}: {e}", beside.display())))?;
+    }
+    Ok(())
 }
 
 /// The entries of the lock LOCK that this binary may open. A lock with no grammars names none.

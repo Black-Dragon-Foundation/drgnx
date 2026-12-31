@@ -1,0 +1,33 @@
+# The parsers of the release c78 (grammar name, commit). The download of a later release carries the parser of each one
+# whose pin moved, so that an update from c78 downloads nothing and keeps the colours (docs/develop/packs.md).
+# c78 also built jsdoc and phpdoc; no query used them, so they have no line here.
+bash 487734f87fd87118028a65a4599352fa99c9cde8
+c 3aa2995549d5d8b26928e8d3fa2770fd4327414e
+containerfile 1df9124b22a72dde8683aab6f762ff4857acfeab
+cpp f41b4f66a42100be405f96bdc4ebc4a61095d3e8
+c-sharp 362a8a41b265056592a0c3771664a21d23a71392
+css 6a442a3cf461b0ce275339e5afa178693484c927
+elisp 0cbf0906d9ee707c8c109422fba9cdd17ae13dcf
+elixir 02a6f7fd4be28dd94ee4dd2ca19cb777053ea74e
+go 12fe553fdaaa7449f764bc876fd777704d4fb752
+haskell c30d812bc90827f1a54106a25bc9a6307f5cdcec
+heex f6b83f305a755cd49cf5f6a66b2b789be93dc7b9
+html d9219ada6e1a2c8f0ab0304a8bd9ca4285ae0468
+java 94703d5a6bed02b98e438d7cad1136c01a60ba2c
+javascript 108b2d4d17a04356a340aea809e4dd5b801eb40d
+json 4d770d31f732d50d3ec373865822fbe659e47c75
+kotlin d6af96d2e23ef0a8ff5ab512864378cf08fba311
+lua db16e76558122e834ee214c8dc755b4a3edc82a9
+markdown a17750cc77a990ed1995a148dc1fc32acc6929eb
+markdown-inline a17750cc77a990ed1995a148dc1fc32acc6929eb
+php 5b5627faaa290d89eb3d01b9bf47c3bb9e797dea
+python bffb65a8cfe4e46290331dfef0dbf0ef3679de11
+ruby 71bd32fb7607035768799732addba884a37a6210
+rust 18b0515fca567f5a10aee9978c6d2640e878671a
+sql 2d088525f3f986108d969dab526a0d7129281e24
+swift 82bb3a533e0801fd2bbaa11dc49676e10bf41948
+toml 64b56832c2cffe41758f28e05c756a3a98d16f41
+tsx 8e13e1db35b941fc57f2bd2dd4628180448c17d5
+typescript 8e13e1db35b941fc57f2bd2dd4628180448c17d5
+yaml 94334abed8e6fdce340151d0bddd6226c36c03e8
+zig 6479aa13f32f701c383083d8b28360ebd682fb7d
