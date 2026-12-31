@@ -332,8 +332,15 @@ impl Shelf {
             }
         };
         // a stranger's parser never runs in the editor: the grammars with no ready library stay so
-        let mut placed = store::place(b, &dirs.data, &row, source, &staging)
-            .map_err(|e| invalid(e.message()))?;
+        let mut placed = store::place(b, &dirs.data, &row, source, &staging).map_err(|e| {
+            // no list names these files: the user's yes does
+            invalid(match e.message() {
+                store::NOT_THE_LIST => {
+                    "The downloaded files are not the ones that were shown to you."
+                }
+                other => other,
+            })
+        })?;
         placed.entry.endings = endings;
         {
             let _turn = self.record.enter(b);

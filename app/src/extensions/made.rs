@@ -22,6 +22,13 @@ fn row(id: &str, name: &str, size: u64, state: &str, more: Value) -> Value {
     let mut row = json!({
         "id": id, "name": name, "ours": true, "state": state, "size": size, "needs_compiler": false,
     });
+    // what each gives, as the list says it; one says nothing
+    let kinds: &[&str] = match id {
+        "python" => &[],
+        "kotlin" | "zig" => &["colours"],
+        _ => &["colours", "definitions"],
+    };
+    row["kinds"] = json!(kinds);
     if let (Some(row), Value::Object(more)) = (row.as_object_mut(), more) {
         row.extend(more);
     }
@@ -194,8 +201,8 @@ impl App {
     }
 
     fn made_offline(&mut self) -> villa::Result<()> {
-        let parser = json!({ "reason": "the list has no ready parser for this computer" });
-        let files = json!({ "reason": "the files are not those that were named for the yes" });
+        let parser = json!({ "reason": "The list has no ready parser for this computer yet." });
+        let files = json!({ "reason": "The downloaded files do not match the signed list." });
         self.made_install(
             lacking(&[
                 ("cpp", "C++", 33, 3_500_000),

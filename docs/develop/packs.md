@@ -318,7 +318,7 @@ maps the build folder out of the library, so the bytes do not depend on it) and
 keeps only equal bytes; `--ready linux-x64=DIR` puts each into its repository as a commit with one file on a ref
 `ready/...` and writes the rows. Rows of a platform that a run does not name stay while the grammars are the same, and
 the run stops when they are not. Only `linux-x64` has ready parsers now; on another platform an extension with a grammar
-is "not for this computer yet", unless its parser is on the computer already.
+fails with "The list has no ready parser for this computer yet.", unless its parser is on the computer already.
 
 **Signing.** The list to sign is `etc/extensions-list/list.toml`. The user runs `bash etc/extensions-sign.sh KEY` in a
 terminal (`ssh-keygen` asks for the key's password). The two public keys are `etc/extensions-list/keys.pub` and

@@ -197,9 +197,31 @@ pub fn open_list(
     Ok(Taken { list, seen })
 }
 
-/// What the user reads when a part of an install fails.
+/// What the user reads when the files are not those of the hash of their row.
+pub const NOT_THE_LIST: &str = "The downloaded files do not match the signed list.";
+
+/// What the user reads when a part of an install fails: WHY is a whole sentence.
 fn said(why: impl std::fmt::Display) -> villa::Error {
     villa::Error::invalid(why.to_string())
+}
+
+/// [`said`] for a failure with words of a program or of the system: what did not work, in words for a person, then
+/// those words.
+fn failed_with(what: &str, detail: impl std::fmt::Display) -> villa::Error {
+    let detail = detail.to_string();
+    said(format!("{what}: {}.", detail.trim_end_matches('.')))
+}
+
+fn disk(e: std::io::Error) -> villa::Error {
+    failed_with("The files cannot be written", e)
+}
+
+fn job_failed(e: job::JobError) -> villa::Error {
+    match e {
+        job::JobError::Fetch(why) => failed_with("The download did not work", why),
+        job::JobError::Tree(why) => failed_with("A file of the extension cannot be installed", why),
+        other => failed_with("The files cannot be written", other),
+    }
 }
 
 /// Where the files of an extension come from: the network, or a folder on this computer.
@@ -367,7 +389,7 @@ impl Source for Folder {
         // any name that a person gave the repository, as long as it is one folder's name
         if matches!(name, "" | "." | "..") || name.contains(['\\', ':']) {
             return Err(said(format!(
-                "the address {:?} names no repository",
+                "The address {:?} names no repository.",
                 row.address
             )));
         }
@@ -375,7 +397,7 @@ impl Source for Folder {
         if eitri::fs::is_dir(b, &repo) {
             Ok((repo, row.commit.clone()))
         } else {
-            Err(said(format!("the folder has no {name}")))
+            Err(said(format!("The folder has no {name}.")))
         }
     }
 
@@ -387,7 +409,7 @@ impl Source for Folder {
         _at: &Path,
     ) -> villa::Result<PathBuf> {
         if ready.sha256.len() != 64 || !ready.sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err(said("the hash of the list is not a hash"));
+            return Err(said("The list has a damaged entry."));
         }
         Ok(self.0.join("ready").join(&ready.sha256))
     }
@@ -403,7 +425,8 @@ impl Source for Git<'_> {
         row: &Row,
         at: &Path,
     ) -> villa::Result<(PathBuf, String)> {
-        let commit = job::fetch_tree(b, &row.address, &row.commit, at, self.0).map_err(said)?;
+        let commit =
+            job::fetch_tree(b, &row.address, &row.commit, at, self.0).map_err(job_failed)?;
         Ok((at.to_path_buf(), commit))
     }
 
@@ -415,13 +438,13 @@ impl Source for Git<'_> {
         at: &Path,
     ) -> villa::Result<PathBuf> {
         let address = ready.address.as_deref().unwrap_or(&row.address);
-        job::fetch_tree(b, address, &ready.commit, at, self.0).map_err(said)?;
+        job::fetch_tree(b, address, &ready.commit, at, self.0).map_err(job_failed)?;
         // the commit of a ready library has one file
-        let mut files = eitri::fs::read_dir(b, at).map_err(said)?;
+        let mut files = eitri::fs::read_dir(b, at).map_err(disk)?;
         match (files.next(), files.next()) {
             (Some(Ok(file)), None) => Ok(file.path()),
             _ => Err(said(format!(
-                "the ready parser of {:?} is not one file",
+                "The download of the parser of {:?} is not one file.",
                 row.id
             ))),
         }
@@ -507,27 +530,28 @@ pub fn look(
     source: &dyn Source,
     staging: &Path,
 ) -> villa::Result<Looked> {
-    let io = |e: std::io::Error| said(e);
+    let io = disk;
     eitri::fs::create_dir_all(b, staging).map_err(io)?;
     let (mut from, commit) = source.repository(b, row, &staging.join("repository"))?;
     // no part of the folder is a link that leads out of the repository
     for part in row.folder.iter().flat_map(|f| f.split('/')) {
         from.push(part);
         if !eitri::fs::symlink_metadata(b, &from).map_err(io)?.is_dir() {
-            return Err(said(format!("{part} is not a folder of the repository")));
+            return Err(said(format!("The repository has no folder {part}.")));
         }
     }
     let tree = staging.join("tree");
-    job::copy_tree(b, &from, &tree).map_err(said)?;
+    job::copy_tree(b, &from, &tree).map_err(job_failed)?;
     // the hash is of the copy: what is checked is what stays
-    let hash = job::tree_hash(b, &tree).map_err(said)?;
+    let hash = job::tree_hash(b, &tree).map_err(job_failed)?;
     if !row.hash.is_empty() && hash != row.hash {
-        return Err(said("the files are not those that were named for the yes"));
+        return Err(said(NOT_THE_LIST));
     }
-    let manifest = dir::manifest_of(b, &tree).map_err(|e| said(e.message))?;
+    let manifest = dir::manifest_of(b, &tree)
+        .map_err(|e| failed_with("The description of the extension cannot be read", e.message))?;
     if !row.id.is_empty() && manifest.pack != row.id {
         return Err(said(format!(
-            "the folder says that it is {:?}, not {:?}",
+            "The downloaded extension is {:?}, not {:?}.",
             manifest.pack, row.id
         )));
     }
@@ -546,12 +570,10 @@ fn place_from(
     source: &dyn Source,
     staging: &Path,
 ) -> villa::Result<Placed> {
-    let io = |e: std::io::Error| said(e);
+    let io = disk;
     // what is put in place is exactly what a signed list or the user's yes names
     if row.hash.is_empty() || row.id.is_empty() {
-        return Err(said(
-            "an install names its extension and the hash of its files",
-        ));
+        return Err(said("The list does not name the files of this extension."));
     }
     let Looked {
         manifest,
@@ -590,7 +612,7 @@ fn libraries(
     source: &dyn Source,
     staging: &Path,
 ) -> villa::Result<(Vec<Parser>, Vec<Grammar>)> {
-    let io = |e: std::io::Error| said(e);
+    let io = disk;
     let ready = platform()
         .and_then(|p| row.ready.get(p))
         .map_or(&[][..], Vec::as_slice);
@@ -606,7 +628,7 @@ fn libraries(
         };
         if !list::plain_id(&grammar.name) || !commit.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(said(format!(
-                "the grammar {:?} has no plain name and commit",
+                "The parser {:?} of this extension has no proper name and version.",
                 grammar.name
             )));
         }
@@ -631,7 +653,7 @@ fn libraries(
         let file = source.library(b, row, ready, &staging.join(format!("ready-{n}")))?;
         if !eitri::fs::symlink_metadata(b, &file).map_err(io)?.is_file() {
             return Err(said(format!(
-                "the ready parser of {} is not a file",
+                "The downloaded parser of {} is not a file.",
                 grammar.name
             )));
         }
@@ -639,7 +661,7 @@ fn libraries(
         let bytes = eitri::fs::read_capped(b, &file, MAX_LIBRARY).map_err(io)?;
         if job::sha256(&bytes) != ready.sha256 {
             return Err(said(format!(
-                "the ready parser of {} is not the one that the signed list names",
+                "The downloaded parser of {} does not match the signed list.",
                 grammar.name
             )));
         }

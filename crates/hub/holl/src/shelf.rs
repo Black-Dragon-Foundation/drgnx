@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Why an extension cannot be installed: the list has no ready parser for this computer.
-const NOT_HERE: &str = "not for this computer yet";
+const NOT_HERE: &str = "The list has no ready parser for this computer yet.";
 
 /// The installs that run at the same time: each can fetch and build.
 const AT_ONCE: usize = 4;
@@ -543,20 +543,22 @@ impl Shelf {
             }
         };
         let source = self.with_disk(b, dirs, source);
-        let placed =
-            store::place(b, &dirs.data, row, &source, &staging).map_err(|e| e.to_string())?;
+        let placed = store::place(b, &dirs.data, row, &source, &staging)
+            .map_err(|e| e.message().to_owned())?;
         if !placed.unbuilt.is_empty() {
             return Err(NOT_HERE.to_owned());
         }
         let _turn = self.record.enter(b);
-        let mut record = store::read(b, &dirs.config).map_err(|e| e.to_string())?;
+        let mut record = store::read(b, &dirs.config)
+            .map_err(|e| format!("The record of what is installed cannot be read: {e}."))?;
         // a Stop while the files came: nothing is installed
         if !self.wanted(&row.id, op) {
             store::clear(b, &dirs.data, &record);
             return Ok(());
         }
         record.replace(placed.entry);
-        store::write(b, &dirs.config, &record).map_err(|e| e.to_string())?;
+        store::write(b, &dirs.config, &record)
+            .map_err(|e| format!("The record of what is installed cannot be written: {e}."))?;
         store::clear(b, &dirs.data, &record);
         Ok(())
     }

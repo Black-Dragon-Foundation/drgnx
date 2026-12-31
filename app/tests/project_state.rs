@@ -227,13 +227,17 @@ fn a_window_with_no_project_has_the_installed_languages() {
     .unwrap();
 }
 
-/// The x at the end of the line of the question's TITLE, not the one of a tab.
+/// The x at the end of a line that says TITLE: of the question's title, or of a tab's.
 fn x_beside(app: &mut App, title: &str) -> (f32, f32) {
     let boxes = app.window_boxes(1);
-    let line = boxes.iter().find(|x| x.text == title).unwrap().rect.y.0;
     let x = boxes
         .iter()
-        .find(|x| x.kind == "button" && x.text == "Close" && (x.rect.y.0 - line).abs() < 20.0)
+        .filter(|t| t.text == title)
+        .find_map(|t| {
+            boxes.iter().find(|x| {
+                x.kind == "button" && x.text == "Close" && (x.rect.y.0 - t.rect.y.0).abs() < 20.0
+            })
+        })
         .unwrap()
         .rect;
     (x.x.0 + x.w.0 / 2.0, x.y.0 + x.h.0 / 2.0)
@@ -324,7 +328,9 @@ fn the_x_and_escape_take_the_question_away_and_the_installation_goes_on() {
         common::click(&mut app, b, 1, status);
         says(&mut app, title);
         // a page that is opened again asks what is lacking, and the answer leaves the question as it is
-        run(&mut app, "tab.close");
+        // by the x of its tab: the command of a tab is its button's alone, and names no tab by itself
+        let at = x_beside(&mut app, "Extensions");
+        common::click(&mut app, b, 1, at);
         let shut = text(&mut app, b, 1);
         assert!(!shut.contains(title), "{shut}");
         run(&mut app, "extensions.open");
@@ -363,7 +369,7 @@ fn each_reason_of_a_failed_installation_is_read_whole_and_said_one_time() {
         let stub = Wire::start(&rt);
         let long = "github.com did not give the repository: fatal: unable to access \
             'https://github.com/black-dragon-foundation/drgnx-ext-madeup/': Could not resolve host: github.com";
-        let short = "the list has no ready parser for this computer";
+        let short = "The list has no ready parser for this computer yet.";
         let languages = [("mu", "Madeup", long), ("nu", "Othery", short), ("xi", "Thirdly", long)];
         let shelf = |failed: bool| {
             let rows: Vec<_> = languages

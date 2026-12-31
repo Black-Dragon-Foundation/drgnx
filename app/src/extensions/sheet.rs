@@ -10,7 +10,7 @@ use tafl::{List, Obj};
 use kvardi::Lp;
 
 const NAME: f32 = 120.0;
-const NUMBER: f32 = 96.0;
+const NUMBER: f32 = 112.0;
 /// The height of each line of a question, as the approved pictures 1 to 3 have it.
 const ROW: f32 = 28.0;
 
@@ -173,11 +173,19 @@ impl mynd::Present for Item {
             ui.when(
                 move |r| !row.get(r).why.is_empty(),
                 move |ui| {
-                    ui.text(move |r| row.get(r).why)
-                        .style(Style::Small)
-                        .colour(T::Warn)
-                        .width(Size::Fill(1.0))
-                        .wrap();
+                    // the room under it keeps it with the line that it explains
+                    ui.column(move |ui| {
+                        ui.text(move |r| row.get(r).why)
+                            .style(Style::Small)
+                            .colour(T::Warn)
+                            .width(Size::Fill(1.0))
+                            .wrap();
+                    })
+                    .width(Size::Fill(1.0))
+                    .pad(Pad {
+                        bottom: size::S3,
+                        ..Pad::default()
+                    });
                 },
             );
         })

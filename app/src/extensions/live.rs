@@ -86,6 +86,16 @@ pub(super) fn size_words(bytes: u64) -> String {
     }
 }
 
+/// GOT of the SIZE bytes of a download, in the unit of the whole: `0.7 of 3.5 MB`.
+fn come_of(got: u64, size: u64) -> String {
+    let got = if size < 1_000_000 {
+        got.div_ceil(1000).to_string()
+    } else {
+        format!("{}.{}", got / 1_000_000, (got % 1_000_000) / 100_000)
+    };
+    format!("{got} of {}", size_words(size))
+}
+
 fn step_words(step: &str) -> &'static str {
     match step {
         "fetch" => "downloading",
@@ -114,8 +124,13 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         "A newer one comes with the download. Yours stays.".to_owned()
     } else if row.needs_compiler {
         "Not for this computer yet.".to_owned()
-    } else if gives.is_empty() && stands == Stands::Available && !size.is_empty() {
-        format!("A download of {size}.")
+    } else if stands == Stands::Available && !size.is_empty() {
+        // what a yes brings stands first, so that the end of a long line cannot cut it away
+        if gives.is_empty() {
+            format!("A download of {size}.")
+        } else {
+            format!("{size} \u{b7} {gives}")
+        }
     } else {
         gives
     };
@@ -289,11 +304,7 @@ pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) ->
                 .unwrap_or_default(),
             warn: l.stands == Stands::Failed,
             size: match l.got {
-                Some(got) if l.stands == Stands::Working => {
-                    let got = size_words(got);
-                    let got = got.trim_end_matches(" MB");
-                    format!("{got} of {}", size_words(l.size))
-                }
+                Some(got) if l.stands == Stands::Working => come_of(got, l.size),
                 // one that waits has nothing to count yet
                 None if l.stands == Stands::Working => String::new(),
                 _ => size_words(l.size),
@@ -514,7 +525,7 @@ mod tests {
         assert_eq!(found(Tab::Available, "two"), [of("made-up-two", "Install")]);
         let mut r = row("made-up-far", ShelfState::Absent, None);
         r.kinds = vec!["colours".to_owned()];
-        assert_eq!(language(&r).about, "Colours and folding.");
+        assert_eq!(language(&r).about, "2.9 MB \u{b7} Colours and folding.");
         r.needs_compiler = true;
         let far = language(&r);
         assert_eq!(far.about, "Not for this computer yet.");

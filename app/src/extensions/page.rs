@@ -132,7 +132,13 @@ fn language(ui: &mut Ui, row: Obj<ExtensionRow>, picked: bool) {
             })
             .gap(Lp(size::S1))
             .centre();
-            ui.text(move |r| row.get(r).about).style(Style::Small).cut();
+            // with nothing to say the name is the one line, level with the middle of the mark
+            ui.when(
+                move |r| !row.get(r).about.is_empty(),
+                move |ui| {
+                    ui.text(move |r| row.get(r).about).style(Style::Small).cut();
+                },
+            );
         })
         .width(Size::Fill(1.0));
         ui.switch(
