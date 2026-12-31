@@ -21,7 +21,7 @@ use gleipnir::net::policy::PrivateTarget;
 use norn::grants;
 use norn::matrix::{
     Action, Cell, Column, Effective, Matrix, Preset, TimePreset, Verdict, Who, Widening, active,
-    decide, effective, meet, narrow, preset,
+    chat_only, decide, effective, meet, narrow, preset,
 };
 use norn::store::{CoordError, WTx};
 use norn::write::cards::{MatrixAsk, matrix_card, matrix_card_get};
@@ -34,7 +34,7 @@ use runstav::methods::matrix::{
 use runstav::types::Bounded;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 
@@ -153,6 +153,9 @@ struct State {
     user: Matrix,
     /// Worker session → what its manager handed it.
     delegated: BTreeMap<String, Delegation>,
+    /// The sessions whose lock drgnx holds. Each other session of the hub is chat only, so one that nothing was said
+    /// of is too.
+    locked: BTreeSet<String>,
     /// Who hears of a new matrix card (none in unit tests).
     editors: Option<Arc<crate::settings::agents::Editors>>,
     /// `agents-browser-once-window` as last read (none: [`DEFAULT_ONCE_WINDOW`]).
@@ -537,6 +540,38 @@ impl MatrixGate {
         ctx: &ActionCtx,
         now: f64,
     ) -> Effective {
+        let cells = self.granted_cells(conn, who, ctx, now);
+        match &ctx.session {
+            // the last step, after every preset, rule and delegation
+            Some(sid) if !is_outside(ctx) && self.capped(sid) => meet(&cells, &chat_only()),
+            _ => cells,
+        }
+    }
+
+    /// Whether session SID of the hub can only chat.
+    pub fn capped(&self, sid: &str) -> bool {
+        !saman::lock(&self.st).locked.contains(sid)
+    }
+
+    /// Session SID can only chat (CAPPED), or drgnx holds its agent's lock. The one writer is the start of the
+    /// session, before it reads its cells.
+    pub fn set_cap(&self, sid: &str, capped: bool) {
+        let mut st = saman::lock(&self.st);
+        if capped {
+            st.locked.remove(sid);
+        } else {
+            st.locked.insert(sid.to_owned());
+        }
+    }
+
+    /// [`MatrixGate::effective_for`] before the cap of a session with no lock.
+    fn granted_cells(
+        &self,
+        conn: &urdr::Connection,
+        who: &Who,
+        ctx: &ActionCtx,
+        now: f64,
+    ) -> Effective {
         if is_outside(ctx) {
             // an outside agent: rights only from the user's binding (its role), its role's and kind's cells from every
             // layer, then the caps (`norn::matrix::outside_effective`); no manager delegates to it
@@ -578,6 +613,17 @@ impl MatrixGate {
         let why = match v {
             Verdict::Allow => String::new(),
             Verdict::Ask => format!("{} needs the user's yes", a.id()),
+            Verdict::Never
+                if ctx
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| !is_outside(ctx) && self.capped(s)) =>
+            {
+                format!(
+                    "{} is never allowed here: this agent can only chat, since drgnx holds no lock for it",
+                    a.id()
+                )
+            }
             Verdict::Never => match (e.cell(a).verdict, e.cell(a).limit) {
                 (Verdict::Never, _) => format!("{} is never allowed here", a.id()),
                 _ => format!("{} is over its limit and going over is not allowed", a.id()),

@@ -266,6 +266,25 @@ pub fn meet(x: &Effective, y: &Effective) -> Effective {
     }
 }
 
+/// What a session may do whose agent has no lock that drgnx holds: read, and talk to its model. A [`meet`] with it only
+/// narrows, so no preset, rule, delegation or earlier yes lifts it.
+pub fn chat_only() -> Effective {
+    let open = Cell {
+        verdict: Verdict::Allow,
+        limit: None,
+    };
+    let kept = [
+        Action::CodeRead,
+        Action::ChatProjectRead,
+        Action::Network,
+        Action::Spend,
+        Action::SpendOver,
+    ];
+    Effective {
+        cells: kept.into_iter().map(|a| (a, open)).collect(),
+    }
+}
+
 /// The verdict for ACTION with AMOUNT (in the cell's unit).  Over the cell's limit the answer is Ask when
 /// `spend.over` allows asking, else Never; a limit with no amount is not exceeded.  A row capped at Ask never answers
 /// Allow, whatever the cells it is handed say.

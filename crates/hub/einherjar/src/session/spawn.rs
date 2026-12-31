@@ -575,6 +575,10 @@ pub(crate) async fn prepare(
     };
     let profile = &profile;
     let who = who_of(role, profile);
+    // chat only unless drgnx holds the agent's lock, and said before the first read of the cells
+    let locked = plock::plan(profile, role, &norn::matrix::Effective::default()).enforced
+        == plock::Enforced::Yes;
+    front.matrix().set_cap(sid, !locked);
     let eff = front
         .matrix()
         .effective_now(
@@ -698,10 +702,10 @@ pub(crate) async fn prepare(
     };
     if let Some(why) = why
         && matches!(role, Role::Worker | Role::Manager)
-        && front.matrix().active_preset(now()) != runstav::methods::matrix::Preset::Autonomous
     {
         return Err(refuse(&format!(
-            "{}'s lock is not enforced, so it may not work here: {why}",
+            "{}'s lock is not enforced, so it may not work here: {why}. It can only chat: start it as a chat, or give \
+             the work to Claude, Codex or Kimi",
             profile.name
         )));
     }
