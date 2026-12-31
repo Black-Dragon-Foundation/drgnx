@@ -3,7 +3,7 @@ schema = 1
 id = "java-properties"
 name = "Java properties"
 version = "1"
-license = "MIT"
+license = "Apache-2.0"
 maintainers = ["Your name"]
 
 [parts]
