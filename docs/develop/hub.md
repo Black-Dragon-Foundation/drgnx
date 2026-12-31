@@ -342,6 +342,13 @@ The beginning of a question starts at a multiple of 32 lines, so the server's re
 At a new place the question is short (`first_tokens`); the full one is read behind it for the keys that follow. A
 newer question of the connection, or `complete/cancel`, drops the request, and the server stops.
 
+For a llama.cpp server the full question also holds pieces of other files (`input_extra`): the heads of at most 6
+definitions of names near the cursor, from the index, and at most 4 changed parts of the user's other unsaved files.
+The hub looks for them when the place changes. Each piece passes the same privacy word and look for secrets as the
+file at the cursor; a piece that does not pass is left out. Other server kinds get the file at the cursor only.
+
+The answer is one JSON value with the whole text. There is no stream in this version.
+
 ## Language servers
 
 `tulkr` holds the hub's client of a language server and the service over it (`tulkr::service`). The service names no
