@@ -1,14 +1,20 @@
-//! The built-in extensions' folders, compiled in as they are (`packs/NAME/`): what the hub reads for its own languages
-//! without an install (Hrafn's chunker, the debug adapters, inline values and origin trails), as the folders of installed
-//! packs are read from disk. Every part of drgnx asks here: none has a list of languages of its own.
+//! The languages drgnx knows now: the one door to them (the hub's chunker, the debug adapters, inline values and origin
+//! trails, the editor's colouring). Every part of drgnx asks here: none has a list of languages of its own.
+//!
+//! A release has no language in its binary. [`open`] reads them from the installed extensions; until the list of
+//! extensions is public they come with the download, in `share/extensions/adopt` ([`download_texts`]). A test build
+//! (feature `test-grammars`) has `packs/` compiled in and reads no folder.
 
 use crate::manifest::{Manifest, read_extension};
-use std::path::Path;
+use crate::{adopt, dir, lock, store};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The files of the folder of one extension: (name in the folder, text).
+#[cfg(any(test, feature = "test-grammars"))]
 type Folder = &'static [(&'static str, &'static str)];
 
+#[cfg(any(test, feature = "test-grammars"))]
 macro_rules! pack {
     ($p:literal: $($f:literal),*) => {
         (
@@ -18,7 +24,8 @@ macro_rules! pack {
     };
 }
 
-/// (name, folder) of every built-in extension, by name. A test holds it equal to `packs/`.
+/// (name, folder) of every extension of `packs/`, by name. A test holds it equal to `packs/`. No release build has it.
+#[cfg(any(test, feature = "test-grammars"))]
 pub const FOLDERS: &[(&str, Folder)] = &[
     pack!("c": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("cmake": "extension.toml", "pack.toml", "queries/highlights.scm"),
@@ -72,37 +79,204 @@ pub const FOLDERS: &[(&str, Folder)] = &[
     pack!("zig": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
 ];
 
-/// The text of the file FILE in the folder of the built-in extension PACK.
-pub fn file(pack: &str, file: &str) -> Option<&'static str> {
-    let (_, folder) = FOLDERS.iter().find(|(name, _)| *name == pack)?;
-    folder
-        .iter()
-        .find(|(f, _)| *f == file)
-        .map(|(_, text)| *text)
+/// A file of the folder of a language is at most this long.
+const MAX_FILE: u64 = 1 << 20;
+
+/// The set of languages a process reads: the folders, their manifests, and the grammar pins of the release's texts.
+#[derive(Default)]
+pub(crate) struct Set {
+    folders: Vec<(String, Vec<(String, String)>)>,
+    /// By pack name, as FOLDERS.
+    pub(crate) manifests: Vec<Manifest>,
+    /// (name, commit) of each grammar that a text of the release pins: never from a folder the user can write.
+    pins: Vec<(String, String)>,
 }
 
-/// The text of the debugger's helper file NAME of the built-in extension PACK. A test holds that each `helpers` entry
-/// of a manifest is compiled in.
+impl Set {
+    /// The set before [`open`]: empty in a release, `packs/` in a test build.
+    fn first() -> Set {
+        let compiled: Option<Set> = None;
+        #[cfg(any(test, feature = "test-grammars"))]
+        let compiled = compiled.or_else(|| Some(Set::compiled()));
+        compiled.unwrap_or_default()
+    }
+
+    #[cfg(any(test, feature = "test-grammars"))]
+    fn compiled() -> Set {
+        let folders: Vec<(String, Vec<(String, String)>)> = FOLDERS
+            .iter()
+            .map(|(name, files)| {
+                let files = files
+                    .iter()
+                    .map(|(f, t)| ((*f).to_owned(), (*t).to_owned()));
+                ((*name).to_owned(), files.collect())
+            })
+            .collect();
+        let manifests: Vec<Manifest> = folders
+            .iter()
+            .map(|(name, files)| {
+                let text = |f| text_of(files, f).unwrap_or_default().as_bytes();
+                // a shipped manifest that does not read is a bug (a test reads each)
+                read_extension(text("extension.toml"), text("pack.toml"))
+                    .unwrap_or_else(|e| panic!("the {name} pack: {e}"))
+            })
+            .collect();
+        let pins = pins_of(manifests.iter());
+        Set {
+            folders,
+            manifests,
+            pins,
+        }
+    }
+}
+
+fn text_of<'a>(files: &'a [(String, String)], file: &str) -> Option<&'a str> {
+    files
+        .iter()
+        .find(|(f, _)| f == file)
+        .map(|(_, text)| text.as_str())
+}
+
+fn pins_of<'a>(manifests: impl Iterator<Item = &'a Manifest>) -> Vec<(String, String)> {
+    manifests
+        .flat_map(|m| &m.grammars)
+        .filter_map(|g| Some((g.name.clone(), g.commit.clone()?)))
+        .collect()
+}
+
+/// The set of this install, written once by [`open`]: a language added later is read by the next start of a program.
+static OPENED: OnceLock<Set> = OnceLock::new();
+
+fn set() -> &'static Set {
+    static FIRST: OnceLock<Set> = OnceLock::new();
+    OPENED
+        .get()
+        .unwrap_or_else(|| FIRST.get_or_init(Set::first))
+}
+
+/// The folder of the download with the texts of the languages: `share/extensions/adopt` beside `bin/` of the version
+/// folder that this program runs from; a build that is no release has none. THE ONE SWITCH to take when the list of
+/// extensions is public: without it a fresh install has no language until the user adds one.
+pub fn download_texts(release: &Path) -> PathBuf {
+    release.join(adopt::TEXTS)
+}
+
+/// `share/extensions` of the version folder of this program.
+pub fn release_folder() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    Some(program.parent()?.parent()?.join("share").join("extensions"))
+}
+
+/// Reads the languages of this process from the record in CONFIG, the folders under DATA and the RELEASE folder of
+/// extensions. Each program calls it once at its start; the hub that serves, after it compared the download with the
+/// record. A second call does nothing, and a test build keeps its compiled set.
+pub fn open(b: &saman::Blocking, data: &Path, config: &Path, release: Option<&Path>) {
+    if !cfg!(feature = "test-grammars") {
+        OPENED.get_or_init(|| read_set(b, data, config, release));
+    }
+}
+
+/// The set of this install. With no record yet (the hub has not run): the texts of the download, without the ones an
+/// older install removed. With a record: the folders it names for the languages of the download, so that a removed one
+/// stays away and a changed one is read as the user left it. (An extension of the list is not read here yet.)
+pub(crate) fn read_set(
+    b: &saman::Blocking,
+    data: &Path,
+    config: &Path,
+    release: Option<&Path>,
+) -> Set {
+    let Some(texts) = release.map(download_texts) else {
+        return Set::default();
+    };
+    let mut ids: Vec<(String, PathBuf)> = eitri::fs::read_dir(b, &texts)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            Some((path.file_name()?.to_str()?.to_owned(), path))
+        })
+        .collect();
+    ids.sort();
+    let pins = pins_of(
+        ids.iter()
+            .filter_map(|(_, from)| dir::manifest_of(b, from).ok())
+            .collect::<Vec<_>>()
+            .iter(),
+    );
+    let record = eitri::fs::exists(b, config.join(store::FILE))
+        .unwrap_or(false)
+        .then(|| store::read(b, config))
+        .and_then(|r| r.inspect_err(|e| tracing::warn!("extensions: {e}")).ok());
+    let removed = eitri::fs::read_capped(b, config.join(lock::FILE), MAX_FILE)
+        .ok()
+        .and_then(|bytes| lock::read(&bytes).ok())
+        .map(|l| l.removed_packs)
+        .unwrap_or_default();
+    let mut set = Set {
+        pins,
+        ..Set::default()
+    };
+    for (id, from) in ids {
+        let folder = match &record {
+            Some(r) => match r.get(&id) {
+                Some(e) => store::folder(data, &id, &e.hash),
+                None => continue,
+            },
+            None if removed.contains(&id) => continue,
+            None => from,
+        };
+        match dir::manifest_of(b, &folder) {
+            Ok(m) if m.pack == id => {
+                let mut files = Vec::new();
+                files_of(b, &folder, "", &mut files);
+                set.folders.push((id, files));
+                set.manifests.push(m);
+            }
+            Ok(m) => tracing::warn!("extension {id}: its manifest names {}", m.pack),
+            Err(e) => tracing::warn!("extension {id}: {}", e.message),
+        }
+    }
+    set
+}
+
+/// The files under AT, with their names from the folder of the extension (`queries/highlights.scm`), two levels deep.
+fn files_of(b: &saman::Blocking, at: &Path, under: &str, into: &mut Vec<(String, String)>) {
+    for entry in eitri::fs::read_dir(b, at).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let name = format!("{under}{name}");
+        if eitri::fs::is_dir(b, &path) {
+            if under.is_empty() {
+                files_of(b, &path, &format!("{name}/"), into);
+            }
+        } else if let Ok(bytes) = eitri::fs::read_capped(b, &path, MAX_FILE)
+            && let Ok(text) = String::from_utf8(bytes)
+        {
+            into.push((name, text));
+        }
+    }
+}
+
+/// The text of the file FILE in the folder of the language PACK.
+pub fn file(pack: &str, file: &str) -> Option<&'static str> {
+    let (_, files) = set().folders.iter().find(|(name, _)| name == pack)?;
+    text_of(files, file)
+}
+
+/// The text of the debugger's helper file NAME of the language PACK. A test holds that each `helpers` entry of a
+/// manifest of `packs/` is there.
 pub fn helper(pack: &str, name: &str) -> &'static str {
     file(pack, &format!("helpers/{name}")).unwrap_or_default()
 }
 
-/// Every built-in manifest, read once, by name. An unreadable shipped manifest is a bug (a test reads each).
+/// Every manifest of the set, by name.
 pub fn manifests() -> &'static [Manifest] {
-    static ALL: OnceLock<Vec<Manifest>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        FOLDERS
-            .iter()
-            .map(|(name, _)| {
-                let text = |f| file(name, f).unwrap_or_default().as_bytes();
-                read_extension(text("extension.toml"), text("pack.toml"))
-                    .unwrap_or_else(|e| panic!("the {name} pack: {e}"))
-            })
-            .collect()
-    })
+    &set().manifests
 }
 
-/// The built-in manifest named NAME.
+/// The manifest named NAME.
 pub fn get(name: &str) -> Option<&'static Manifest> {
     manifests().iter().find(|m| m.pack == name)
 }
@@ -112,13 +286,10 @@ pub fn get(name: &str) -> Option<&'static Manifest> {
 /// yet, so it is empty.
 const EARLIER: &[(&str, &str, &str)] = &[];
 
-/// Whether the grammar NAME at COMMIT is a pin of this binary, of a shipped pack or of an earlier release. Only such a
+/// Whether the grammar NAME at COMMIT is a pin of a text of this release, or of an earlier release. Only such a
 /// library is opened outside a sandbox.
 pub fn ships(name: &str, commit: &str) -> bool {
-    manifests()
-        .iter()
-        .flat_map(|m| &m.grammars)
-        .any(|g| g.name == name && g.commit.as_deref() == Some(commit))
+    set().pins.iter().any(|(n, c)| n == name && c == commit)
         || EARLIER.iter().any(|(n, c, _)| *n == name && *c == commit)
 }
 

@@ -17,7 +17,7 @@ fn write(b: &saman::Blocking, copy: &Path, id: &str, version: &str, command: &st
     eitri::fs::write(b, at.join("extension.toml"), extension).unwrap();
     let pack = format!(
         "schema = 1\nsummary = \"s\"\n[files]\nextensions = [\"m1\", \"{id}x\"]\n[[servers]]\n\
-         id = \"serve\"\nlanguages = [\"{id}\"]\ncommand = {command}\n"
+         id = \"serve\"\nlanguages = [\"{id}\"]\ncommand = {command}\nfind = {{ path = \"serve\" }}\n"
     );
     eitri::fs::write(b, at.join("pack.toml"), pack).unwrap();
     skald::job::tree_hash(b, &at).unwrap()

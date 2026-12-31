@@ -206,6 +206,17 @@ fn window(b: &saman::Blocking, spec: &draugr::Spec, wait: bool) -> std::io::Resu
 
 /// COMMAND on the main thread, B its token: `kvedja`'s commands, then the ones that need the hub's crates.
 fn run(b: &saman::Blocking, command: Command) -> ExitCode {
+    // the languages of this install: a release has none in the binary (inside a sandbox there is no record, and no
+    // helper there asks for one). The hub that serves reads them after it compared the download with the record
+    if !matches!(command, Command::Serve(_)) {
+        let env = Env::process();
+        skald::builtin::open(
+            b,
+            &runstav::paths::data_dir(&env),
+            &runstav::paths::config_dir(&env),
+            skald::builtin::release_folder().as_deref(),
+        );
+    }
     let command = match kvedja::run_client(b, command, version::build_id()) {
         Ok(done) => return done,
         Err(command) => *command,

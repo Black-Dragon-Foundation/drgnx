@@ -29,6 +29,24 @@ pub fn check(b: &saman::Blocking) -> villa::Result<()> {
     if mot::Theme::builtin().is_empty() {
         return Err(villa::Error::internal("The editor has no built-in theme."));
     }
+    languages(b)
+}
+
+/// A release brings its languages with the download: an editor that reads none from there is not kept. It reads the
+/// download only, with no record of the user's (a user may have removed any language).
+fn languages(b: &saman::Blocking) -> villa::Result<()> {
+    let Some(release) = skald::builtin::release_folder()
+        .filter(|r| eitri::fs::is_dir(b, skald::builtin::download_texts(r)))
+    else {
+        return Ok(());
+    };
+    let no_record = release.join("no-record");
+    skald::builtin::open(b, &no_record, &no_record, Some(&release));
+    if skald::builtin::file("rust", "queries/highlights.scm").is_none() {
+        return Err(villa::Error::unavailable(
+            "the languages that come with the download do not read",
+        ));
+    }
     Ok(())
 }
 
