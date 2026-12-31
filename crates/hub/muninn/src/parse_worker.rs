@@ -295,8 +295,14 @@ fn copies_root(env: &runstav::paths::Env) -> PathBuf {
     crate::sandbox::tmp_dir(env).join(format!("drgnx-grammar-{}", env.uid))
 }
 
-/// Removes the copies that an ended or killed process left in ROOT: a folder is `PID-N` ([`Copies::make`]), and no
-/// process of that id lives. A ROOT that is not this user's own, and a name of another form, stay.
+/// The file in a folder of copies that its maker holds a lock on until the folder goes. The kernel lets the lock go at the
+/// end of the process, however it ends.
+const HELD: &str = "held";
+
+/// Removes the copies that an ended or killed process left in ROOT: a folder `PID-N` ([`Copies::make`]) whose lock can be
+/// taken. A process id does not say who lives: two hubs may have other process numbers and one temporary folder. A folder
+/// with no lock file is of a program that took none: it goes when no process of its id lives. A ROOT or a folder that is
+/// not this user's own, a link, and a name of another form stay.
 fn remove_left_copies(b: &saman::Blocking, root: &Path) {
     if !eitri::fs::present(b, root) || runstav::paths::private_dir(b, root).is_err() {
         return;
@@ -312,14 +318,34 @@ fn remove_left_copies(b: &saman::Blocking, root: &Path) {
         let (Ok(pid), Ok(_)) = (pid.parse::<i32>(), n.parse::<u64>()) else {
             continue;
         };
-        if !draugr::alive(pid) {
-            Copies {
-                dir: entry.path(),
-                files: Vec::new(),
-            }
-            .end(b);
+        let dir = entry.path();
+        if runstav::paths::private_dir(b, &dir).is_err() {
+            continue;
         }
+        let lock = if eitri::fs::present(b, dir.join(HELD)) {
+            match held(b, &dir) {
+                Ok(lock) => Some(lock),
+                Err(_) => continue,
+            }
+        } else if draugr::alive(pid) {
+            continue;
+        } else {
+            None
+        };
+        Copies {
+            dir,
+            files: Vec::new(),
+            lock,
+        }
+        .end(b);
     }
+}
+
+/// The lock of the folder of copies DIR, taken now; an error while another holds it.
+fn held(b: &saman::Blocking, dir: &Path) -> std::io::Result<eitri::LockFile> {
+    let lock = eitri::open_lock(b, &dir.join(HELD), 0o600).map_err(std::io::Error::other)?;
+    lock.try_lock().map_err(std::io::Error::from)?;
+    Ok(lock)
 }
 
 /// The files of one child, copied out of the hub's own folders. The installed libraries and the pack job's work folder are
@@ -329,6 +355,8 @@ struct Copies {
     dir: PathBuf,
     /// The copies, in the order of the files asked for.
     files: Vec<PathBuf>,
+    /// The lock on the folder's [`HELD`] file, so long as the folder is in use.
+    lock: Option<eitri::LockFile>,
 }
 
 impl Copies {
@@ -343,6 +371,7 @@ impl Copies {
         let mut copies = Copies {
             dir: root.join(name),
             files: Vec::new(),
+            lock: None,
         };
         match copies.fill(b, root, files) {
             Ok(()) => Ok(copies),
@@ -358,9 +387,12 @@ impl Copies {
     }
 
     fn fill(&mut self, b: &saman::Blocking, root: &Path, files: &[PathBuf]) -> std::io::Result<()> {
-        for d in [root, self.dir.as_path()] {
-            runstav::paths::private_dir(b, d)?;
-        }
+        runstav::paths::private_dir(b, root)?;
+        // locked before it has its name: nobody takes a folder that is being made for a left one
+        let made = self.dir.with_extension("new");
+        runstav::paths::private_dir(b, &made)?;
+        self.lock = Some(held(b, &made)?);
+        eitri::fs::rename(b, &made, &self.dir)?;
         // the real path: a spec's read is refused through a link (macOS's temporary folder is one)
         let dir = eitri::fs::canonicalize(b, &self.dir)?;
         for (i, file) in files.iter().enumerate() {
@@ -1431,6 +1463,56 @@ mod tests {
             assert!(!eitri::fs::present(b, &left));
             assert!(eitri::fs::present(b, &live));
             assert!(eitri::fs::present(b, &other));
+        })
+        .unwrap();
+    }
+
+    /// test-pattern: example rows. Catches: a hub with other process numbers loses its copies to another hub's start, or
+    /// the copies of an ended one stay because a process here has its number.
+    #[test]
+    fn the_lock_says_whether_the_maker_of_copies_lives() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("copies");
+            runstav::paths::private_dir(b, &root).unwrap();
+            // no system gives a process this id
+            let elsewhere = root.join("2000000001-0");
+            let ended = root.join(format!("{}-1", std::process::id()));
+            for d in [&elsewhere, &ended] {
+                runstav::paths::private_dir(b, d).unwrap();
+            }
+            let lock = held(b, &elsewhere).unwrap();
+            drop(held(b, &ended).unwrap());
+            remove_left_copies(b, &root);
+            assert!(eitri::fs::present(b, &elsewhere), "its lock is held");
+            assert!(!eitri::fs::present(b, &ended), "nobody holds its lock");
+            drop(lock);
+            remove_left_copies(b, &root);
+            assert!(!eitri::fs::present(b, &elsewhere));
+        })
+        .unwrap();
+    }
+
+    /// test-pattern: example rows. Catches: the start follows a link in the folder of the copies, or removes what is no
+    /// folder of copies.
+    #[test]
+    fn a_link_and_a_file_with_the_name_of_copies_stay() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("copies");
+            let away = dir.path().join("away");
+            for d in [&root, &away] {
+                runstav::paths::private_dir(b, d).unwrap();
+            }
+            eitri::fs::write(b, away.join("kept"), b"not a copy").unwrap();
+            let link = root.join("2000000002-0");
+            eitri::fs::symlink(b, &away, &link).unwrap();
+            let file = root.join("2000000003-0");
+            eitri::fs::write(b, &file, b"a file").unwrap();
+            remove_left_copies(b, &root);
+            assert!(eitri::fs::present(b, away.join("kept")));
+            assert!(eitri::fs::symlink_metadata(b, &link).is_ok());
+            assert!(eitri::fs::present(b, &file));
         })
         .unwrap();
     }

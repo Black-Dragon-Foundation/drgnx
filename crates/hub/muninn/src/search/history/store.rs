@@ -34,28 +34,22 @@ const TABLES: &str = "create table tip(name text primary key, sha text not null)
      create table key_state(fp text not null, kind integer not null, key blob not null, reason text not null,
                             attempts integer not null, next_try integer, primary key(fp, kind, key)) without rowid;";
 
-/// The step to 5: the table of the refused keys.
-const KEY_STATE: &str = "create table key_state(fp text not null, kind integer not null, key blob not null,
-     reason text not null, attempts integer not null, next_try integer, primary key(fp, kind, key)) without rowid;";
-
 fn create() -> String {
     TABLES.to_string()
 }
 
-/// The commit history's schema chain: derived (the history is read again from git, no backup), base 4. Base 4 (B1): a
-/// file with a secret inside keeps its name and no hunk, so a history built at base 3, which may hold such hunks, is
-/// below the base and is read again. 5: `key_state`.
+/// The commit history's schema chain: derived (the history is read again from git, no backup), base 6. A base moves
+/// when a history of the number before may hold text that no history may hold: it is below the base, its file goes and
+/// the history is read again. 4 (B1): a file with a secret inside keeps its name and no hunk. 5: `key_state`. 6: a
+/// renamed secret file (`.env` to another name) keeps no hunk. A program with an older number reads the history again
+/// too (the store is newer than it).
 pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     file: "history/<id>.db",
     place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "history/*.db"),
     class: urdr::schema::Class::Derived,
-    base: 4,
+    base: 6,
     create,
-    steps: &[urdr::schema::Step {
-        to: 5,
-        up: urdr::schema::Up::Sql(KEY_STATE),
-        foreign_keys_off: false,
-    }],
+    steps: &[],
     refill: urdr::schema::Refill::OwnerPass,
     commit: None,
 };

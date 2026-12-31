@@ -2152,9 +2152,10 @@ fn status_commits_and_index_now_give_one_number() {
     .unwrap()
 }
 
-/// A history of the number before keeps its rows and gets the empty table of the refused keys.
+/// A history of the number before may hold the lines of a `.env` that was renamed: it is read again from git, and none
+/// of its rows stays.
 #[test]
-fn the_step_keeps_every_row() {
+fn a_history_of_the_number_before_keeps_no_row_of_a_renamed_secret_file() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
@@ -2163,15 +2164,16 @@ fn the_step_keeps_every_row() {
                 let c = urdr::open_fixture(&db).unwrap();
                 c.execute_batch(
                     "create table meta(key text primary key, value text not null);
-                     insert into meta values ('schema', '4');",
+                     insert into meta values ('schema', '5');",
                 )
                 .unwrap();
-                c.execute_batch(include_str!("../schema/history_id.db/4.sql"))
+                c.execute_batch(include_str!("../schema/history_id.db/5.sql"))
                     .unwrap();
                 c.execute_batch(
                     "insert into commits values ('aa', '', 5, 'a', 'first words', '', 0, 0, x'01', null);
-                     insert into hunks values (1, 'aa', 0, 'a.txt', 1, 1, '+one', x'02');
-                     insert into fts values ('first words', 'aa', 0);",
+                     insert into files values ('aa', 0, 'settings.txt', '.env', 'R', 2);
+                     insert into hunks values (1, 'aa', 0, 'settings.txt', 1, 1, '+MADE_UP=one', x'02');
+                     insert into fts values ('+MADE_UP=one', 'aa', 1);",
                 )
                 .unwrap();
             }
@@ -2183,17 +2185,11 @@ fn the_step_keeps_every_row() {
             )
             .unwrap();
             let counts = h.counts().await.unwrap();
-            assert_eq!((counts.commits, counts.hunks), (1, 1));
+            assert_eq!((counts.commits, counts.hunks), (0, 0));
             h.close().await;
             let c = urdr::open_fixture(&db).unwrap();
             let count = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-            assert_eq!(
-                count("select count(*) from sqlite_schema where name = 'key_state'"),
-                1,
-                "the step made the table"
-            );
-            assert_eq!(count("select count(*) from key_state"), 0);
-            assert_eq!(count("select count(*) from fts where fts match 'first'"), 1);
+            assert_eq!(count("select count(*) from fts"), 0);
         })
     })
     .unwrap()

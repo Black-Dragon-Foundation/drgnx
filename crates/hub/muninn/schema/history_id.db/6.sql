@@ -1,4 +1,4 @@
--- drgnx schema dump: history/<id>.db at 4 (cargo test with UPDATE_SCHEMA_DUMPS=1 writes it)
+-- drgnx schema dump: history/<id>.db at 6 (cargo test with UPDATE_SCHEMA_DUMPS=1 writes it)
 CREATE TABLE tip(name text primary key, sha text not null) without rowid;
 CREATE TABLE commits(sha text primary key, parents text not null, time integer not null,
                           author text not null, subject text not null, body text not null,
@@ -17,3 +17,5 @@ CREATE TABLE syms(sha text not null, path text not null, name text not null, cha
                        primary key(sha, path, name)) without rowid;
 CREATE INDEX syms_name on syms(name);
 CREATE VIRTUAL TABLE fts using fts5(text, sha unindexed, hunk unindexed);
+CREATE TABLE key_state(fp text not null, kind integer not null, key blob not null, reason text not null,
+                            attempts integer not null, next_try integer, primary key(fp, kind, key)) without rowid;
