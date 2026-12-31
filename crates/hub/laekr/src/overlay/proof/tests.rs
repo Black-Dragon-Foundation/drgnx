@@ -211,6 +211,25 @@ fn a_server_that_does_not_answer_changes_nothing_also_in_rust() {
 }
 
 #[test]
+fn a_server_that_does_not_rename_the_definition_itself_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", DEF), ("b.py", USE)]).await;
+        let f = fake(Ok("pyright"), |ask| {
+            let mut said = edits(ask);
+            said.places.remove(0);
+            Ok(said)
+        })
+        .await;
+        let err = rename(&f, &svc, &seat, &asked("size"), &all(), &[])
+            .await
+            .unwrap_err();
+        assert!(err.message().contains("definition itself"), "{err}");
+        assert_eq!(text_of(&svc, &seat, "b.py").await, None);
+    });
+}
+
+#[test]
 fn while_no_server_can_run_rust_is_left_to_the_built_rules() {
     let d = tempfile::tempdir().unwrap();
     run(async {

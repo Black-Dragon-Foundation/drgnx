@@ -257,3 +257,25 @@ pub async fn serve(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Proves: an answer of a server that is not whole is no answer for an agent's change.
+    #[test]
+    fn a_cut_list_and_a_file_that_the_server_does_not_see_are_no_answer() {
+        let edit = json!({"path": "/p/a.py", "line": 0, "column": 0, "end_line": 0, "end_column": 1, "text": "b"});
+        let whole = json!({"edits": [edit], "cut": false, "not_seen": []});
+        assert_eq!(said(&whole).unwrap().places.len(), 1);
+        for (key, value, why) in [
+            ("cut", json!(true), "too long"),
+            ("not_seen", json!(["/p/c.py"]), "does not see /p/c.py"),
+        ] {
+            let mut part = whole.clone();
+            part[key] = value;
+            let err = said(&part).unwrap_err();
+            assert!(err.message().contains(why), "{err}");
+        }
+    }
+}
