@@ -1,0 +1,18 @@
+{"scenario": "agents/a-card-keeps-private-values-back", "requires": ["v1", "test-hooks"], "doc": "A card's values that a click opens, and those of extra rights that it says at once, are masked in the rows when one of them names a private file. A request with the call's id only (Codex, for a tool of a server) takes the values of the call as it was reported."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"chat\" }, verdict = \"ask\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"execute\", \"title\": \"cargo test\", \"rawInput\": {\"command\": \"cargo test\", \"token\": \"kept-back\", \"additionalPermissions\": {\"read\": [\"$ROOT/work/.env\"]}}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "poll", "conn": "c", "label": "a private file in one value keeps every value back", "json": {"id": 901, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 901, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:first", "title": "cargo test", "unshown": ["token: not shown, the request names a private file"], "outside_sandbox": ["additionalPermissions: not shown, the request names a private file"]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$first", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 902, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "ask:id {\"kind\": \"execute\", \"title\": \"a call of a server\", \"rawInput\": {\"server\": \"docs\", \"pages\": 3}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "poll", "conn": "c", "label": "the values of the reported call", "json": {"id": 903, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 903, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:second", "unshown": ["server: docs", "pages: 3"]}]}]}}, "within_ms": 15000}

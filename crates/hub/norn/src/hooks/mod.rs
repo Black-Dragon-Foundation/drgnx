@@ -219,8 +219,8 @@ pub fn acp_kind(raw: Option<&str>, tool_name: Option<&str>) -> &'static str {
 }
 
 /// The kind of an `other` step by its tool name: Claude Code's `NotebookEdit`, Kimi Code's `FetchURL`, and DeepSeek
-/// Harness's snake-case tools. The lookup only sharpens what a hook's filter sees; the matrix classifies the step by
-/// the agent's own kind, unchanged.
+/// Harness's snake-case tools. The lookup sharpens what a hook's filter sees, and what the matrix judges when a call
+/// says `other` and carries no command.
 pub const KIND_BY_NAME: [(&str, &str); 13] = [
     ("NotebookEdit", "edit"),
     ("FetchURL", "fetch"),

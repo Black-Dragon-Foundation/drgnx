@@ -171,6 +171,22 @@ pub fn ignored(
         .collect())
 }
 
+/// Whether the index of the repository ROOT has a `.gitignore` in the folder DIR, a path from the top, or below it.
+/// An error when git gives no answer.
+pub fn gitignore_below(b: &saman::Blocking, root: &Path, dir: &Path) -> Result<bool, GitError> {
+    let program = git_program(b).map_err(|e| villa::Error::refused(e.to_string()))?;
+    let mut cmd = crate::proc::Command::new(&program.path);
+    reader(&mut cmd, &["--literal-pathspecs", "ls-files", "-z", "--"])?;
+    cmd.arg(dir);
+    let (status, out, err) = ended(b, cmd, root, None, Some(LOCAL), None)?;
+    if !status.success() {
+        return Err(complaint(status, &err));
+    }
+    Ok(out.split(|c| *c == 0).any(|name| {
+        Path::new(OsStr::from_bytes(name)).file_name() == Some(OsStr::new(".gitignore"))
+    }))
+}
+
 /// CMD as the trusted read-only git with ARGS.
 fn reader(cmd: &mut crate::proc::Command, args: &[&str]) -> Result<(), GitError> {
     let call = GitCall {

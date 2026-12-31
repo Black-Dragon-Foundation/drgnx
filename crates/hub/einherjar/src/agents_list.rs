@@ -182,6 +182,12 @@ fn path_words(text: &str) -> impl Iterator<Item = String> + '_ {
 /// What a card says instead of the change of a private file.
 const PRIVATE_CHANGE: &str = "A private file: its text is not shown here.";
 
+/// The line `name: value` with its name alone, for a request that names a private file.
+fn private_value(line: &str) -> String {
+    let name = line.split(':').next().unwrap_or_default();
+    format!("{name}: not shown, the request names a private file")
+}
+
 /// Whether TITLE or PATHS name a file that no list may show (a secret file, or one of the deny list). A list that cannot
 /// be asked hides what names a file.
 async fn private(front: &dyn Host, folder: &str, title: &str, paths: &[String]) -> bool {
@@ -439,7 +445,23 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
                 } else {
                     (r.change.iter().map(|l| redact(l)).collect(), r.note.clone())
                 };
+            // the values that the card does not show can name a private file that its title does not
+            let mut unshown = r.unshown.clone();
+            let values = unshown.values.iter();
+            let values = values.chain(unshown.outside_sandbox.iter().flatten());
+            let words: Vec<&str> = values.map(String::as_str).collect();
+            let words = format!("{} {}", r.title, words.join(" "));
+            if unshown != session::NotShown::default()
+                && private(front, &folder, &words, &r.paths).await
+            {
+                let outside = unshown.outside_sandbox.iter_mut().flatten();
+                for v in unshown.values.iter_mut().chain(outside) {
+                    *v = private_value(v);
+                }
+            }
             requests.push(RowRequest {
+                unshown: unshown.values,
+                outside_sandbox: unshown.outside_sandbox,
                 change,
                 note,
                 id: r.id.clone(),
