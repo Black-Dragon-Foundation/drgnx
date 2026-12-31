@@ -22,6 +22,7 @@
 
 use crate::frame::{App, Changed};
 use crate::link::{Link, Msg};
+use crate::side::SideView;
 use crate::views::Head;
 use kvardi::Lp;
 use runstav::methods::explorer::{Head as Branch, ListAnswer, Mark};
@@ -34,6 +35,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use straumr::Delivery;
 use tafl::{AnyObj, Engine, Formula, InstanceKey, List, Obj, Origin, Stage, State};
@@ -538,7 +540,7 @@ pub enum Intent {
 }
 
 /// What a typed command wrote to the outbox: the objects it ran on.
-enum Raised {
+pub(crate) enum Raised {
     Preview(AnyObj),
     Open(AnyObj),
     Reveal(AnyObj),
@@ -549,22 +551,52 @@ enum Raised {
 
 type Shown = Vec<(Obj<File>, File)>;
 
-/// The Explorer of one project.
+/// What the file commands wrote and the app has not taken yet: one for all windows, as a command is registered one time.
+pub(crate) type Outbox = Rc<RefCell<Vec<Raised>>>;
+
+/// The last number of a listing that was asked: one for all projects, so that an answer is of one question only.
+static ASKS: AtomicU64 = AtomicU64::new(0);
+
+/// The last number of a view.
+static VIEWS: AtomicU64 = AtomicU64::new(0);
+
+/// What the hub is told when no view of a project is left: its root, what was listed whole and the ends of its watches.
+type Ended = (PathBuf, BTreeSet<PathBuf>, Vec<(Want, u64)>);
+
+/// What the folders of a project hold, the same in each window that shows the project: the hub is asked one time for a
+/// folder and watches it one time.
+#[derive(Default)]
+struct Files {
+    listed: BTreeMap<PathBuf, Listed>,
+    wants: Vec<Want>,
+    /// The number of the last listing asked for each folder: an older answer is not the folder's state any more.
+    asked: BTreeMap<PathBuf, u64>,
+    /// The connection that the listings and their watches belong to, by its number (`erindi::Hub::connection`).
+    connection: u64,
+    /// The folders the user asked to see whole, past the first window.
+    all: BTreeSet<PathBuf>,
+    /// The views that have a folder open or kept, by the folder. The root is every view's, and is not here.
+    holders: BTreeMap<PathBuf, BTreeSet<u64>>,
+    /// The files whose text is not saved, and the ones that are gone from the disk while a tab has their text, as the app
+    /// says them ([`Explorer::set_marks`]).
+    unsaved: BTreeSet<PathBuf>,
+    gone: BTreeSet<PathBuf>,
+    /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
+    away: String,
+    /// The folder of the project does not open: what the card says in place of the rows, a title and words.
+    folder_gone: Option<(String, String)>,
+}
+
+/// One window's Explorer of a project: what the window has open, chosen and typed, over the project's [`Files`].
 pub struct Explorer {
+    id: u64,
     root: PathBuf,
+    files: Rc<RefCell<Files>>,
     /// The open folders (the root always).
     open: BTreeSet<PathBuf>,
     /// The closed folders still listed and watched, the oldest first.
     kept: VecDeque<PathBuf>,
-    listed: BTreeMap<PathBuf, Listed>,
-    wants: Vec<Want>,
-    /// The number of the last listing asked for each folder, and the last number given: an older answer is not the
-    /// folder's state any more.
-    asked: BTreeMap<PathBuf, u64>,
-    /// The connection that the listings and their watches belong to, by its number (`erindi::Hub::connection`).
-    connection: u64,
-    asks: u64,
-    outbox: Rc<RefCell<Vec<Raised>>>,
+    outbox: Outbox,
     list: List<File>,
     shown: Formula<Shown>,
     slab: tafl::SlabId,
@@ -576,22 +608,12 @@ pub struct Explorer {
     query: State<String>,
     filtering: bool,
     changed_only: bool,
-    /// The folders the user asked to see whole, past the first window.
-    all: BTreeSet<PathBuf>,
     /// The folders the user closed while the rows are narrowed (the narrowing opens the others).
     shut: BTreeSet<PathBuf>,
     /// The file whose row each window marked last, so that a later choice of the user stays.
     marked: HashMap<u64, PathBuf>,
     /// The closed folders that hold an active file, one for each window that has such a file.
     holds: BTreeSet<PathBuf>,
-    /// The files whose text is not saved, and the ones that are gone from the disk while a tab has their text, as the app
-    /// says them ([`Explorer::set_marks`]).
-    unsaved: BTreeSet<PathBuf>,
-    gone: BTreeSet<PathBuf>,
-    /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
-    away: String,
-    /// The folder of the project does not open: what the card says in place of the rows, a title and words.
-    folder_gone: Option<(String, String)>,
     /// By the window: what the Explorer had there when it was left. It waits until each folder that was open is listed, so
     /// the rows come one time, at their place.
     back: BTreeMap<u64, places::Explorer>,
@@ -601,11 +623,49 @@ pub struct Explorer {
     work: std::cell::Cell<u64>,
 }
 
+impl Files {
+    fn want_list(&mut self, dir: PathBuf) {
+        let w = Want::List(dir);
+        if !self.wants.contains(&w) {
+            self.wants.push(w);
+        }
+    }
+
+    /// View ID has DIR neither open nor kept any more: with no other view the listing goes and the watch ends.
+    fn release(&mut self, id: u64, dir: PathBuf) {
+        let Some(views) = self.holders.get_mut(&dir) else {
+            return;
+        };
+        views.remove(&id);
+        if views.is_empty() {
+            self.holders.remove(&dir);
+            self.listed.remove(&dir);
+            self.wants.retain(|w| *w != Want::List(dir.clone()));
+            self.wants.push(Want::Unwatch(dir));
+        }
+    }
+}
+
 impl Explorer {
     /// The Explorer of ROOT: the root is open and asked for.
     pub fn new(e: &mut Engine, root: PathBuf) -> Explorer {
+        let files = Explorer::files_of(root.clone());
+        Explorer::over(e, root, files, Outbox::default())
+    }
+
+    /// The files of the project ROOT, with the root asked for.
+    fn files_of(root: PathBuf) -> Rc<RefCell<Files>> {
+        let mut files = Files::default();
+        files.listed.insert(root.clone(), Listed::Loading);
+        files.wants.push(Want::List(root));
+        Rc::new(RefCell::new(files))
+    }
+
+    /// A view of FILES, those of the project ROOT, with only the root open; its commands write to OUTBOX.
+    fn over(e: &mut Engine, root: PathBuf, files: Rc<RefCell<Files>>, outbox: Outbox) -> Explorer {
+        let id = VIEWS.fetch_add(1, Ordering::Relaxed) + 1;
         let slab = e.slab(InstanceKey {
-            doc: "explorer".into(),
+            doc: format!("explorer-view-{id}").into(),
             path: Arc::from(&[][..]),
         });
         let list = e.list::<File>();
@@ -636,56 +696,54 @@ impl Explorer {
         });
         let head_now = e.formula(slab, Stage::Formula, move |r| head.get(r));
         let query = e.durable(slab, String::new());
-        let mut me = Explorer {
+        Explorer {
+            id,
             head,
             head_now,
             query,
             filtering: false,
             changed_only: false,
             work: std::cell::Cell::new(0),
-            all: BTreeSet::new(),
             shut: BTreeSet::new(),
             marked: HashMap::new(),
             holds: BTreeSet::new(),
-            unsaved: BTreeSet::new(),
-            gone: BTreeSet::new(),
-            away: String::new(),
-            folder_gone: None,
             back: BTreeMap::new(),
             placed: BTreeSet::new(),
-            root: root.clone(),
             open: BTreeSet::from([root.clone()]),
+            root,
+            files,
             kept: VecDeque::new(),
-            listed: BTreeMap::new(),
-            wants: Vec::new(),
-            asked: BTreeMap::new(),
-            connection: 0,
-            asks: 0,
-            outbox: Rc::default(),
+            outbox,
             list,
             shown,
             slab,
-        };
-        me.listed.insert(root.clone(), Listed::Loading);
-        me.wants.push(Want::List(root));
-        me
+        }
     }
 
-    /// The Explorer ends: its objects go.
-    pub fn close(self, e: &mut Engine) {
+    /// The view ends: its objects go, and the folders that no other view holds end their watches. With no other view
+    /// of the project: the root, what was listed whole and every end of a watch, for the hub.
+    fn close(self, e: &mut Engine) -> Option<Ended> {
         e.drop_slab(self.slab);
+        let last = Rc::strong_count(&self.files) == 1;
+        let mut files = self.files.borrow_mut();
+        for dir in self.open.iter().chain(self.kept.iter()) {
+            files.release(self.id, dir.clone());
+        }
+        if !last {
+            return None;
+        }
+        let mut wants: Vec<(Want, u64)> = std::mem::take(&mut files.wants)
+            .into_iter()
+            .filter(|w| matches!(w, Want::Unwatch(_)))
+            .map(|w| (w, 0))
+            .collect();
+        let listed = files.listed.keys();
+        wants.extend(listed.map(|d| (Want::Unwatch(d.clone()), 0)));
+        Some((self.root.clone(), files.all.clone(), wants))
     }
 
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    /// The end of every watch, to ask the hub (the project is another one now).
-    fn unwatch_all(&mut self) -> Vec<(Want, u64)> {
-        self.listed
-            .keys()
-            .map(|d| (Want::Unwatch(d.clone()), 0))
-            .collect()
     }
 
     /// The list a document shows.
@@ -734,19 +792,20 @@ impl Explorer {
 
     /// The folder DIR shows whole, not the first window of it: it is listed again with the whole listing asked for.
     pub fn show_all(&mut self, dir: PathBuf) {
-        if self.listed.contains_key(&dir) && self.all.insert(dir.clone()) {
-            self.want_list(dir);
+        let files = &mut *self.files.borrow_mut();
+        if files.listed.contains_key(&dir) && files.all.insert(dir.clone()) {
+            files.want_list(dir);
         }
     }
 
     /// The folders that show whole.
-    pub fn all(&self) -> &BTreeSet<PathBuf> {
-        &self.all
+    pub fn all(&self) -> BTreeSet<PathBuf> {
+        self.files.borrow().all.clone()
     }
 
     /// Why the hub is away, as [`crate::views::away_text`] says it (empty: it is not).
     pub fn set_away(&mut self, text: &str) {
-        self.away = text.to_owned();
+        self.files.borrow_mut().away = text.to_owned();
     }
 
     /// The files that pass the filter and the chip, and the files there are: of the folders listed, no more (the hub lists
@@ -754,7 +813,7 @@ impl Explorer {
     pub fn counts(&self, e: &Engine) -> (u32, u32) {
         let q = self.query(e);
         let (mut found, mut of) = (0u32, 0u32);
-        for l in self.listed.values() {
+        for l in self.files.borrow().listed.values() {
             if let Listed::Ready { entries, .. } = l {
                 for it in entries.iter().filter(|it| !it.folder) {
                     of += 1;
@@ -767,7 +826,9 @@ impl Explorer {
 
     /// Every file of the folders listed, by path: the filter and the chip leave none out.
     pub fn held_files(&self) -> Vec<PathBuf> {
-        self.listed
+        self.files
+            .borrow()
+            .listed
             .iter()
             .filter_map(|(dir, l)| match l {
                 Listed::Ready { entries, .. } => Some((dir, entries)),
@@ -783,8 +844,8 @@ impl Explorer {
     }
 
     /// The folder's state, for a test or a status line.
-    pub fn state(&self, dir: &Path) -> Option<&Listed> {
-        self.listed.get(dir)
+    pub fn state(&self, dir: &Path) -> Option<Listed> {
+        self.files.borrow().listed.get(dir).cloned()
     }
 
     /// How many closed folders are kept.
@@ -801,21 +862,13 @@ impl Explorer {
             back,
             // each is read or asked again
             kept: _,
-            listed: _,
-            wants: _,
-            asked: _,
-            connection: _,
-            asks: _,
-            unsaved: _,
-            gone: _,
-            away: _,
-            folder_gone: _,
+            files: _,
             // what the user types is not kept, nor what they did to its rows
             query: _,
             filtering: _,
             shut: _,
-            all: _,
             // made from the rest
+            id: _,
             outbox: _,
             list: _,
             shown: _,
@@ -849,15 +902,19 @@ impl Explorer {
     }
 
     /// Whether the folders that were open are still looked for. With no hub nothing tells when they come.
-    fn is_coming(&self) -> bool {
-        let waits = |d| matches!(self.listed.get(d), None | Some(Listed::Loading));
-        !self.back.is_empty() && self.away.is_empty() && self.open.iter().any(waits)
+    fn is_coming(&self, files: &Files) -> bool {
+        let waits = |d| matches!(files.listed.get(d), None | Some(Listed::Loading));
+        !self.back.is_empty() && files.away.is_empty() && self.open.iter().any(waits)
     }
 
     /// What came back, one time, when all its folders were listed.
     fn take_back(&mut self) -> BTreeMap<u64, places::Explorer> {
-        let there = matches!(self.listed.get(&self.root), Some(Listed::Ready { .. }));
-        if there && !self.is_coming() {
+        let there = {
+            let files = self.files.borrow();
+            matches!(files.listed.get(&self.root), Some(Listed::Ready { .. }))
+                && !self.is_coming(&files)
+        };
+        if there {
             std::mem::take(&mut self.back)
         } else {
             BTreeMap::new()
@@ -866,6 +923,11 @@ impl Explorer {
 
     /// The `explorer` document, `File`'s presentation and the file commands, in DOCS.
     pub fn install(&self, docs: &mut mynd::Documents) {
+        self.install_as(docs, "explorer");
+    }
+
+    /// [`Explorer::install`] with the document under NAME, the window's own one.
+    fn install_as(&self, docs: &mut mynd::Documents, name: &str) {
         docs.present::<File>();
         let on = |make: fn(AnyObj) -> Raised| {
             let out = self.outbox.clone();
@@ -889,7 +951,7 @@ impl Explorer {
         // the document holds this Explorer's objects, so a dock or a pane shows it with `ui.embed("explorer")` and no
         // arguments (a later Explorer installs again, and `Documents::rebuild` builds the hosts again)
         let (head, rows, query) = (self.head, self.list, self.query);
-        docs.register("explorer", move |ui, _| {
+        docs.register(name, move |ui, _| {
             ui.column(move |ui| {
                 crate::views::head(ui, head, query);
                 ui.switch(
@@ -937,14 +999,7 @@ impl Explorer {
 
     /// What the hub must be asked now (taken: each once).
     pub fn take_wants(&mut self) -> Vec<Want> {
-        std::mem::take(&mut self.wants)
-    }
-
-    fn want_list(&mut self, dir: PathBuf) {
-        let w = Want::List(dir);
-        if !self.wants.contains(&w) {
-            self.wants.push(w);
-        }
+        std::mem::take(&mut self.files.borrow_mut().wants)
     }
 
     /// The number of the request W makes, the newest of its folder; 0 for one with no answer.
@@ -952,15 +1007,15 @@ impl Explorer {
         let Want::List(dir) = w else {
             return 0;
         };
-        self.asks += 1;
-        self.asked.insert(dir.clone(), self.asks);
-        self.asks
+        let ask = ASKS.fetch_add(1, Ordering::Relaxed) + 1;
+        self.files.borrow_mut().asked.insert(dir.clone(), ask);
+        ask
     }
 
     /// An answer of the hub. One that a newer request has passed is dropped. The answer for the project's own folder says
     /// the project's branch, which this gives back (nothing in it in a folder of no repository).
     pub(crate) fn answered(&mut self, t: &Told) -> Option<Branch> {
-        if self.asked.get(&t.dir) != Some(&t.ask) {
+        if self.files.borrow().asked.get(&t.dir) != Some(&t.ask) {
             return None;
         }
         self.listed(t.dir.clone(), t.result.clone());
@@ -973,10 +1028,11 @@ impl Explorer {
     /// The hub's answer for DIR. An answer for a folder that is no longer listed (it was dropped meanwhile) is
     /// dropped, and a listing that fails leaves the rows of the last one that did not.
     pub fn listed(&mut self, dir: PathBuf, result: Result<(Vec<Item>, u32), String>) {
+        let files = &mut *self.files.borrow_mut();
         // a folder that this listing shows and the last one did not came back: what is listed of it, and below it, is of
         // the folder that was
         if let (Some(Listed::Ready { entries: old, .. }), Ok((new, _))) =
-            (self.listed.get(&dir), &result)
+            (files.listed.get(&dir), &result)
         {
             let were: HashSet<&str> = old
                 .iter()
@@ -987,13 +1043,14 @@ impl Explorer {
                 .iter()
                 .filter(|n| n.folder)
                 .map(|n| (dir.join(path_text::decode(&n.name)), n))
-                .filter(|(d, n)| self.listed.contains_key(d) && !were.contains(n.name.as_str()))
+                .filter(|(d, n)| files.listed.contains_key(d) && !were.contains(n.name.as_str()))
                 .map(|(d, _)| d)
                 .collect();
             let below: Vec<PathBuf> = back
                 .iter()
                 .flat_map(|d| {
-                    self.listed
+                    files
+                        .listed
                         .range(d.clone()..)
                         .map(|(k, _)| k)
                         .take_while(move |k| k.starts_with(d))
@@ -1001,10 +1058,10 @@ impl Explorer {
                 .cloned()
                 .collect();
             for d in below {
-                self.want_list(d);
+                files.want_list(d);
             }
         }
-        if let Some(slot) = self.listed.get_mut(&dir) {
+        if let Some(slot) = files.listed.get_mut(&dir) {
             *slot = match result {
                 Ok((entries, total)) => Listed::Ready { entries, total },
                 Err(why) if matches!(slot, Listed::Ready { .. }) => {
@@ -1019,10 +1076,11 @@ impl Explorer {
     /// The bus said these folders changed: each that is listed is listed again. The listing shown stays until the new one
     /// comes.
     pub fn changed(&mut self, dirs: &[String]) {
+        let files = &mut *self.files.borrow_mut();
         for d in dirs {
             let d = path_of(d);
-            if self.listed.contains_key(&d) {
-                self.want_list(d);
+            if files.listed.contains_key(&d) {
+                files.want_list(d);
             }
         }
     }
@@ -1030,9 +1088,10 @@ impl Explorer {
     /// The bus could not say what changed (the hub restarted, or this editor fell behind): every listed folder is listed
     /// again, which also puts its watch back.
     pub fn resync(&mut self) {
-        let dirs: Vec<PathBuf> = self.listed.keys().cloned().collect();
+        let files = &mut *self.files.borrow_mut();
+        let dirs: Vec<PathBuf> = files.listed.keys().cloned().collect();
         for d in dirs {
-            self.want_list(d);
+            files.want_list(d);
         }
     }
 
@@ -1041,18 +1100,24 @@ impl Explorer {
         if !self.open.insert(dir.clone()) {
             return;
         }
+        let files = &mut *self.files.borrow_mut();
+        files
+            .holders
+            .entry(dir.clone())
+            .or_default()
+            .insert(self.id);
         // a folder that was refused or timed out is listed again (one that was made again comes back in its parent's
         // listing, which lists it: a kept folder is watched and asks nothing)
-        if matches!(self.listed.get(&dir), Some(Listed::Failed(_))) {
-            self.want_list(dir.clone());
+        if matches!(files.listed.get(&dir), Some(Listed::Failed(_))) {
+            files.want_list(dir.clone());
         }
         // a kept folder is listed and watched already: it shows at once
         if let Some(i) = self.kept.iter().position(|d| *d == dir) {
             self.kept.remove(i);
         }
-        if !self.listed.contains_key(&dir) {
-            self.listed.insert(dir.clone(), Listed::Loading);
-            self.want_list(dir);
+        if !files.listed.contains_key(&dir) {
+            files.listed.insert(dir.clone(), Listed::Loading);
+            files.want_list(dir);
         }
     }
 
@@ -1074,9 +1139,7 @@ impl Explorer {
         }
         while self.kept.len() > KEPT {
             if let Some(old) = self.kept.pop_front() {
-                self.listed.remove(&old);
-                self.wants.retain(|w| *w != Want::List(old.clone()));
-                self.wants.push(Want::Unwatch(old));
+                self.files.borrow_mut().release(self.id, old);
             }
         }
     }
@@ -1105,7 +1168,10 @@ impl Explorer {
 
     /// A click on folder DIR does what its row shows: an open one closes, a closed one opens.
     fn toggle(&mut self, q: &str, dir: PathBuf) {
-        let listed = matches!(self.listed.get(&dir), Some(Listed::Ready { .. }));
+        let listed = matches!(
+            self.files.borrow().listed.get(&dir),
+            Some(Listed::Ready { .. })
+        );
         if self.shows_open(q, &dir, listed) {
             if self.narrowed(q) {
                 self.shut.insert(dir);
@@ -1125,54 +1191,71 @@ impl Explorer {
         if raised.is_empty() {
             return Vec::new();
         }
+        let mut out = Vec::new();
+        for r in &raised {
+            self.act(e, r, &mut out);
+        }
+        out
+    }
+
+    /// What the command R asks of this view, with what it asks of the app in OUT; false when its row is not one of this
+    /// view's.
+    fn act(&mut self, e: &mut Engine, r: &Raised, out: &mut Vec<Intent>) -> bool {
         let rows = e.pull(self.shown);
         let q = self.query(e);
         let find = |a: AnyObj| rows.iter().find(|(o, _)| o.erase() == a).map(|(_, f)| f);
-        let mut out = Vec::new();
-        for r in raised {
-            match r {
-                Raised::Preview(a) => match find(a) {
-                    Some(f) if f.kind == "folder" => self.toggle(&q, path_of(&f.path)),
-                    Some(f) if f.kind == "file" => out.push(Intent::Preview(path_of(&f.path))),
-                    _ => {}
-                },
-                Raised::Open(a) => match find(a) {
-                    Some(f) if f.kind == "folder" => self.open_folder(path_of(&f.path)),
-                    Some(f) if f.kind == "file" => out.push(Intent::Open(path_of(&f.path))),
-                    _ => {}
-                },
-                Raised::Reveal(a) => out.extend(find(a).map(|f| Intent::Reveal(path_of(&f.path)))),
-                Raised::Rename(a) => out.extend(find(a).map(|f| Intent::Rename(path_of(&f.path)))),
-                Raised::CopyPath(a) => {
-                    out.extend(find(a).map(|f| Intent::CopyPath(path_of(&f.path))));
-                }
-                Raised::Move(from, into) => {
-                    if let (Some(from), Some(into)) = (find(from), find(into))
-                        && into.kind == "folder"
-                        && from.kind != "note"
-                    {
-                        out.push(Intent::Move {
-                            from: path_of(&from.path),
-                            into: path_of(&into.path),
-                        });
-                    }
+        match *r {
+            Raised::Preview(a) => match find(a) {
+                Some(f) if f.kind == "folder" => self.toggle(&q, path_of(&f.path)),
+                Some(f) if f.kind == "file" => out.push(Intent::Preview(path_of(&f.path))),
+                Some(_) => {}
+                None => return false,
+            },
+            Raised::Open(a) => match find(a) {
+                Some(f) if f.kind == "folder" => self.open_folder(path_of(&f.path)),
+                Some(f) if f.kind == "file" => out.push(Intent::Open(path_of(&f.path))),
+                Some(_) => {}
+                None => return false,
+            },
+            Raised::Reveal(a) => match find(a) {
+                Some(f) => out.push(Intent::Reveal(path_of(&f.path))),
+                None => return false,
+            },
+            Raised::Rename(a) => match find(a) {
+                Some(f) => out.push(Intent::Rename(path_of(&f.path))),
+                None => return false,
+            },
+            Raised::CopyPath(a) => match find(a) {
+                Some(f) => out.push(Intent::CopyPath(path_of(&f.path))),
+                None => return false,
+            },
+            Raised::Move(from, into) => {
+                let (Some(from), Some(into)) = (find(from), find(into)) else {
+                    return false;
+                };
+                if into.kind == "folder" && from.kind != "note" {
+                    out.push(Intent::Move {
+                        from: path_of(&from.path),
+                        into: path_of(&into.path),
+                    });
                 }
             }
         }
-        out
+        true
     }
 
     /// The rows the project shows now, in order.
     pub fn plan(&self, e: &Engine) -> Vec<File> {
         let mut out = Vec::new();
         let q = self.query(e);
-        if self.is_coming() {
+        let files = self.files.borrow();
+        if self.is_coming(&files) {
             self.bars(&self.root, 0, &mut out);
         } else {
-            self.walk(&q, &self.root, 0, &mut out);
+            self.walk(&files, &q, &self.root, 0, &mut out);
         }
         // the hub is away: what each row says of git may be out of date
-        if !self.away.is_empty() {
+        if !files.away.is_empty() {
             out.iter_mut().for_each(|row| row.stale = true);
         }
         out
@@ -1221,13 +1304,13 @@ impl Explorer {
         }
     }
 
-    fn walk(&self, q: &str, dir: &Path, depth: u32, out: &mut Vec<File>) {
+    fn walk(&self, files: &Files, q: &str, dir: &Path, depth: u32, out: &mut Vec<File>) {
         let note = |text: String| {
             let mut n = File::row("note", &dir.join("#note"), text, depth);
             n.path = format!("{}#note", path_text::encode(dir));
             n
         };
-        match self.listed.get(dir) {
+        match files.listed.get(dir) {
             None | Some(Listed::Loading) => self.bars(dir, depth, out),
             Some(Listed::Failed(why)) => {
                 let mut why = why.clone();
@@ -1241,7 +1324,10 @@ impl Explorer {
                 out.push(n);
             }
             Some(Listed::Ready { entries, total }) => {
-                let mut lost = self.lost_in(q, dir, entries, depth).into_iter().peekable();
+                let mut lost = self
+                    .lost_in(files, q, dir, entries, depth)
+                    .into_iter()
+                    .peekable();
                 if entries.is_empty() && lost.peek().is_none() && !self.narrowed(q) {
                     if dir == self.root {
                         // the project's own folder: the card with its two actions
@@ -1259,7 +1345,7 @@ impl Explorer {
                 for it in entries {
                     let path = dir.join(path_text::decode(&it.name));
                     if it.folder {
-                        self.folder_row(q, path, it, depth, out);
+                        self.folder_row(files, q, path, it, depth, out);
                         continue;
                     }
                     let name = path_text::shown(&it.name).into_owned();
@@ -1268,15 +1354,15 @@ impl Explorer {
                     if self.passes(q, it) {
                         let mut f = File::row("file", &path, name, depth);
                         f.git.clone_from(&it.git);
-                        f.unsaved = self.unsaved.contains(&path);
-                        f.gone = self.gone.contains(&path);
+                        f.unsaved = files.unsaved.contains(&path);
+                        f.gone = files.gone.contains(&path);
                         out.push(f);
                     }
                 }
                 out.extend(lost);
                 let shown = u32::try_from(entries.len()).unwrap_or(u32::MAX);
                 if *total > shown && !self.narrowed(q) {
-                    let whole = self.all.contains(dir);
+                    let whole = files.all.contains(dir);
                     let left = total - shown;
                     let text = if whole {
                         format!("{left} more. Filter to find one.")
@@ -1296,7 +1382,14 @@ impl Explorer {
 
     /// The rows of the files that are gone from the folder DIR while a tab has their text: a listing (ENTRIES) has them no
     /// more. They are in the order of their names, and only the ones that pass the filter Q.
-    fn lost_in(&self, q: &str, dir: &Path, entries: &[Item], depth: u32) -> Vec<File> {
+    fn lost_in(
+        &self,
+        files: &Files,
+        q: &str,
+        dir: &Path,
+        entries: &[Item],
+        depth: u32,
+    ) -> Vec<File> {
         if self.changed_only {
             return Vec::new();
         }
@@ -1304,13 +1397,13 @@ impl Explorer {
             let mut all = entries.iter();
             all.any(|it| dir.join(path_text::decode(&it.name)) == path)
         };
-        let gone = self.gone.iter().filter(|p| p.parent() == Some(dir));
+        let gone = files.gone.iter().filter(|p| p.parent() == Some(dir));
         let mut rows: Vec<File> = gone
             .filter(|p| !listed(p))
             .filter_map(|p| {
                 let name = p.file_name()?.to_string_lossy().into_owned();
                 let mut f = File::row("file", p, name, depth);
-                f.unsaved = self.unsaved.contains(p);
+                f.unsaved = files.unsaved.contains(p);
                 f.gone = true;
                 crate::views::matches(q, &f.name).then_some(f)
             })
@@ -1321,25 +1414,36 @@ impl Explorer {
 
     /// A folder's row: an open folder whose only entry is a folder shares its row with it (`src/app`), as far as the
     /// chain goes; the row stands for the last folder.
-    fn folder_row(&self, q: &str, path: PathBuf, it: &Item, depth: u32, out: &mut Vec<File>) {
+    fn folder_row(
+        &self,
+        files: &Files,
+        q: &str,
+        path: PathBuf,
+        it: &Item,
+        depth: u32,
+        out: &mut Vec<File>,
+    ) {
         let shown = |name: &str| path_text::shown(name).into_owned();
         let (mut node, mut label, mut git) = (path, shown(&it.name), it.git.clone());
         while self.open.contains(&node)
-            && let Some(Listed::Ready { entries, .. }) = self.listed.get(&node)
+            && let Some(Listed::Ready { entries, .. }) = files.listed.get(&node)
             && let [only] = entries.as_slice()
             && only.folder
-            && !self.gone.iter().any(|p| p.parent() == Some(node.as_path()))
+            && !files
+                .gone
+                .iter()
+                .any(|p| p.parent() == Some(node.as_path()))
         {
             node = node.join(path_text::decode(&only.name));
             label = format!("{label}/{}", shown(&only.name));
             git.clone_from(&only.git);
         }
         // while the rows are narrowed, a folder whose listing is here opens to show what it holds that passes
-        let listed = matches!(self.listed.get(&node), Some(Listed::Ready { .. }));
+        let listed = matches!(files.listed.get(&node), Some(Listed::Ready { .. }));
         let open = self.shows_open(q, &node, listed);
         let mut kids = Vec::new();
         if open {
-            self.walk(q, &node, depth + 1, &mut kids);
+            self.walk(files, q, &node, depth + 1, &mut kids);
         }
         let own = self.passes(q, it);
         if self.narrowed(q) && !own && kids.is_empty() {
@@ -1350,37 +1454,31 @@ impl Explorer {
         f.holds_open = !open && self.holds.contains(&node);
         f.git = git;
         // the files of an open folder have their own marks
-        f.unsaved = !open && self.unsaved.iter().any(|p| p.starts_with(&node));
+        f.unsaved = !open && files.unsaved.iter().any(|p| p.starts_with(&node));
         out.push(f);
         out.extend(kids);
     }
 
-    /// The files whose text is not saved are UNSAVED, and the ones that are gone from the disk GONE. Whether a row changed.
-    pub(crate) fn set_marks(
-        &mut self,
-        e: &mut Engine,
-        unsaved: &BTreeSet<PathBuf>,
-        gone: &BTreeSet<PathBuf>,
-    ) -> bool {
-        if self.unsaved == *unsaved && self.gone == *gone {
+    /// The files whose text is not saved are UNSAVED, and the ones that are gone from the disk GONE. Whether the
+    /// project's marks changed.
+    fn put_marks(&self, unsaved: &BTreeSet<PathBuf>, gone: &BTreeSet<PathBuf>) -> bool {
+        let files = &mut *self.files.borrow_mut();
+        if files.unsaved == *unsaved && files.gone == *gone {
             return false;
         }
-        self.unsaved.clone_from(unsaved);
-        self.gone.clone_from(gone);
-        self.sync(e)
+        files.unsaved.clone_from(unsaved);
+        files.gone.clone_from(gone);
+        true
     }
 
-    /// The folder of the project does not open, for what WORDS say; none: it is there. Whether the head changed.
-    pub(crate) fn set_folder_gone(
-        &mut self,
-        e: &mut Engine,
-        words: Option<(String, String)>,
-    ) -> bool {
-        if self.folder_gone == words {
+    /// The folder of the project does not open, for what WORDS say; none: it is there. Whether the words changed.
+    fn put_folder_gone(&self, words: Option<(String, String)>) -> bool {
+        let files = &mut *self.files.borrow_mut();
+        if files.folder_gone == words {
             return false;
         }
-        self.folder_gone = words;
-        self.sync(e)
+        files.folder_gone = words;
+        true
     }
 
     /// The names of the rows that are crossed out, in their order.
@@ -1443,13 +1541,14 @@ impl Explorer {
     /// What the head holds now, with ROWS as the list's rows ([`Explorer::plan`]).
     fn head_of(&self, e: &Engine, rows: &[File]) -> Head {
         let (found, of) = self.counts(e);
-        let (gone, gone_words) = self.folder_gone.clone().unwrap_or_default();
+        let files = self.files.borrow();
+        let (gone, gone_words) = files.folder_gone.clone().unwrap_or_default();
         Head {
             title: crate::workbench::LEFT_TITLE.to_owned(),
             listing: gone.is_empty()
-                && (self.is_coming()
-                    || matches!(self.listed.get(&self.root), None | Some(Listed::Loading))),
-            away: self.away.clone(),
+                && (self.is_coming(&files)
+                    || matches!(files.listed.get(&self.root), None | Some(Listed::Loading))),
+            away: files.away.clone(),
             changed_on: self.changed_only,
             filtering: self.filtering || !self.query(e).is_empty(),
             found,
@@ -1585,36 +1684,24 @@ pub fn follow(link: &Link) -> saman::Task<()> {
 }
 
 impl App {
-    /// The open project's Explorer is made again for the project now open (the old one ends with its watch), asked for its
-    /// root, and followed on the bus.
+    /// Each window's Explorer is of the project that the window shows now: made, or ended with its watches, and followed
+    /// on the bus.
     pub(crate) fn open_explorer(&mut self) {
         self._explorer_watch = None;
         // what quick open was told is of the project that was, and so is the branch
         self.quick.forget();
-        self.branch = Default::default();
         let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
-        let again = self.explorer.as_ref().map(Explorer::root) == root.as_deref();
-        let back = self.explorers_back(again);
-        if let Some(mut old) = self.explorer.take() {
-            if let Some(link) = self.link.as_ref() {
-                let wants = old.unwatch_all();
-                fetch(link, old.root(), old.all(), wants);
-            }
-            old.close(&mut self.engine);
+        let had = self
+            .explorers
+            .values()
+            .any(|x| Some(x.root()) == root.as_deref());
+        if !had {
+            self.branch = Default::default();
         }
-        let Some(root) = root else {
+        self.sync_explorers();
+        let Some(folder) = root else {
             return;
         };
-        let folder = root.clone();
-        let mut new = Explorer::new(&mut self.engine, root);
-        for (os, kept) in back {
-            new.come_back(os, kept);
-        }
-        self.explorer = Some(new);
-        if let (Some(x), Some(link)) = (self.explorer.as_mut(), self.link.as_ref()) {
-            x.connection = link.connection_of_a_call();
-        }
-        self.install_explorer();
         self.open_scm(Some(folder.clone()));
         self.open_debugger(Some(folder));
         // the left dock embeds the `explorer` document: it builds it again over the new objects
@@ -1630,10 +1717,122 @@ impl App {
         self.read_packs();
     }
 
-    /// The Explorer's document, presentation and commands are in the documents (after they were made again too).
+    /// Each window that shows a project has one Explorer, over the files that the windows of the project share. A start
+    /// with no window yet has one, which the first window takes. Whether one was made or ended.
+    pub(crate) fn sync_explorers(&mut self) -> bool {
+        let windows: Vec<u64> = match self.wins.is_empty() {
+            true => vec![0],
+            false => self.wins.keys().copied().collect(),
+        };
+        let mut moved = false;
+        if !self.wins.is_empty()
+            && let Some(first) = self.explorers.remove(&0)
+        {
+            match windows.first() {
+                Some(os) if !self.explorers.contains_key(os) => {
+                    self.explorers.insert(*os, first);
+                    moved = true;
+                }
+                _ => self.end_explorer(first),
+            }
+        }
+        let gone: Vec<u64> = self
+            .explorers
+            .keys()
+            .filter(|os| !windows.contains(os))
+            .copied()
+            .collect();
+        for os in gone {
+            if let Some(old) = self.explorers.remove(&os) {
+                self.end_explorer(old);
+                moved = true;
+            }
+        }
+        for os in windows {
+            let root = self.project_at(os).map(|p| p.root().to_path_buf());
+            let Some(root) = root else {
+                if let Some(old) = self.explorers.remove(&os) {
+                    self.end_explorer(old);
+                    moved = true;
+                }
+                continue;
+            };
+            let same = self.explorers.get(&os).is_some_and(|x| x.root == root);
+            if same && !self.explorer_waits(os) {
+                continue;
+            }
+            let back = self.take_explorer(os);
+            let shared = self.explorers.values().find(|x| x.root == root);
+            let shared = shared.map(|x| Rc::clone(&x.files));
+            let fresh = shared.is_none();
+            let files = shared.unwrap_or_else(|| Explorer::files_of(root.clone()));
+            if fresh && let Some(link) = self.link.as_ref() {
+                files.borrow_mut().connection = link.connection_of_a_call();
+            }
+            let outbox = Rc::clone(&self.explorer_raised);
+            let mut new = Explorer::over(&mut self.engine, root, files, outbox);
+            if let Some(kept) = back {
+                new.come_back(os, kept);
+            }
+            if let Some(old) = self.explorers.insert(os, new) {
+                self.end_explorer(old);
+            }
+            moved = true;
+        }
+        if moved {
+            self.install_explorer();
+        }
+        moved
+    }
+
+    /// The Explorers hold what the app says of files and of the folder of the project that the windows show.
+    pub(crate) fn explorer_says(
+        &mut self,
+        no_folder: Option<(String, String)>,
+        unsaved: &BTreeSet<PathBuf>,
+        gone: &BTreeSet<PathBuf>,
+    ) {
+        let shown = self.open_projects.shown().map(|p| p.root().to_path_buf());
+        let mut moved = false;
+        for x in self.explorers.values() {
+            if Some(x.root()) == shown.as_deref() {
+                moved |= x.put_folder_gone(no_folder.clone());
+            }
+            moved |= x.put_marks(unsaved, gone);
+        }
+        if moved {
+            for x in self.explorers.values() {
+                x.sync(&mut self.engine);
+            }
+        }
+    }
+
+    /// The view OLD ends; with it the watches of a project that no window shows any more.
+    fn end_explorer(&mut self, old: Explorer) {
+        if let Some((root, all, wants)) = old.close(&mut self.engine)
+            && let Some(link) = self.link.as_ref()
+        {
+            fetch(link, &root, &all, wants);
+        }
+    }
+
+    /// One window of each project that a window shows.
+    fn explorer_projects(&self) -> Vec<u64> {
+        let mut seen: Vec<&Path> = Vec::new();
+        let new = self.explorers.iter().filter(|(_, x)| {
+            let new = !seen.contains(&x.root());
+            seen.push(x.root());
+            new
+        });
+        new.map(|(os, _)| *os).collect()
+    }
+
+    /// Each window's Explorer document, presentation and commands are in the documents (after they were made again too).
     pub(crate) fn install_explorer(&mut self) {
-        if let Some(x) = &self.explorer {
-            x.install(self.docs.documents());
+        for (os, x) in &self.explorers {
+            let place = self.wins.get(os);
+            let name = place.map_or_else(|| "explorer".to_owned(), |w| SideView::Explorer.doc(*w));
+            x.install_as(self.docs.documents(), &name);
         }
         self.install_scm();
         self.install_debugger();
@@ -1642,7 +1841,8 @@ impl App {
     /// The number of the hub connection that the editor took last, with an Explorer: for a test.
     #[doc(hidden)]
     pub fn connection_taken(&self) -> Option<u64> {
-        self.explorer.as_ref().map(|x| x.connection)
+        let first = self.explorers.values().next();
+        first.map(|x| x.files.borrow().connection)
     }
 
     /// The hub's link changed. The watches end with their connection, and an answer of it is none: on another
@@ -1652,13 +1852,11 @@ impl App {
         let Some(now) = self.link.as_ref().and_then(Link::connection) else {
             return false;
         };
-        let Some(x) = self.explorer.as_mut() else {
-            return false;
-        };
-        if std::mem::replace(&mut x.connection, now) == now {
-            return false;
+        let mut moved = false;
+        for x in self.explorers.values() {
+            moved |= std::mem::replace(&mut x.files.borrow_mut().connection, now) != now;
         }
-        self.explorer_told(&Msg::FoldersResync)
+        moved && self.explorer_told(&Msg::FoldersResync)
     }
 
     /// What the link told the Explorer. True when its rows or the project's branch changed.
@@ -1668,15 +1866,26 @@ impl App {
             Msg::FoldersResync => self.scm_changed(None),
             _ => {}
         }
-        let Some(x) = self.explorer.as_mut() else {
+        if self.explorers.is_empty() {
             return false;
-        };
+        }
+        let shown = self.open_projects.shown().map(|p| p.root().to_path_buf());
         let mut on = None;
-        match m {
-            Msg::Listed(t) => on = x.answered(t),
-            Msg::Folders(dirs) => x.changed(dirs),
-            Msg::FoldersResync => x.resync(),
-            _ => return false,
+        for os in self.explorer_projects() {
+            let Some(x) = self.explorers.get_mut(&os) else {
+                continue;
+            };
+            match m {
+                Msg::Listed(t) => {
+                    let branch = x.answered(t);
+                    if Some(x.root()) == shown.as_deref() {
+                        on = on.or(branch);
+                    }
+                }
+                Msg::Folders(dirs) => x.changed(dirs),
+                Msg::FoldersResync => x.resync(),
+                _ => return false,
+            }
         }
         let moved = on.is_some_and(|on| std::mem::replace(&mut self.branch, on.clone()) != on);
         self.explorer_step() || moved
@@ -1686,13 +1895,13 @@ impl App {
     pub fn selected_explorer_row(&mut self, os: u64) -> Option<String> {
         let docs = self.docs.documents();
         let obj = docs.selected_item(&mut self.engine, os, "explorer")?;
-        let x = self.explorer.as_ref()?;
+        let x = self.explorers.get(&os)?;
         x.row_of(&mut self.engine, obj).map(|f| f.name)
     }
 
     /// The names of the folder rows that have the soft mark of the active file, for a test.
     pub fn marked_folder_rows(&mut self) -> Vec<String> {
-        let Some(x) = self.explorer.as_ref() else {
+        let Some(x) = self.explorers.values().next() else {
             return Vec::new();
         };
         let rows = self.engine.pull(x.shown);
@@ -1718,11 +1927,11 @@ impl App {
                 }
             })
             .collect();
-        let Some(x) = self.explorer.as_mut() else {
-            return;
-        };
-        let mut holds = std::collections::BTreeSet::new();
         for (os, path) in shown {
+            let Some(x) = self.explorers.get_mut(&os) else {
+                continue;
+            };
+            let mut holds = std::collections::BTreeSet::new();
             let docs = self.docs.documents();
             if x.placed.remove(&os) {
                 x.marked.insert(os, path.clone());
@@ -1733,6 +1942,10 @@ impl App {
                     docs.select_in_group(os, "explorer", key);
                     docs.reveal_selection(&mut self.engine, os, "explorer");
                     x.marked.insert(os, path);
+                }
+                if !x.holds.is_empty() {
+                    x.holds.clear();
+                    x.sync(&mut self.engine);
                 }
                 continue;
             }
@@ -1746,49 +1959,54 @@ impl App {
                 docs.clear_group(os, "explorer");
             }
             holds.extend(holder);
-        }
-        if x.holds != holds {
-            x.holds = holds;
-            x.sync(&mut self.engine);
+            if x.holds != holds {
+                x.holds = holds;
+                x.sync(&mut self.engine);
+            }
         }
     }
 
-    /// Ask the hub for what the Explorer wants, and bring its rows to its state. True when the rows changed.
-    fn explorer_step(&mut self) -> bool {
-        let Some(x) = self.explorer.as_mut() else {
+    /// Ask the hub for what the Explorers want, and bring their rows to their state. True when rows changed.
+    pub(crate) fn explorer_step(&mut self) -> bool {
+        if self.explorers.is_empty() {
             return false;
-        };
+        }
         if let Some(link) = self.link.as_ref() {
-            let wants: Vec<(Want, u64)> = x
-                .take_wants()
-                .into_iter()
-                .map(|w| {
+            // the windows of one project share what is wanted: the first one takes it
+            for x in self.explorers.values_mut() {
+                let wants = x.take_wants().into_iter().map(|w| {
                     let ask = x.number(&w);
                     (w, ask)
-                })
-                .collect();
-            if !wants.is_empty() {
-                fetch(link, x.root(), x.all(), wants);
+                });
+                let wants: Vec<(Want, u64)> = wants.collect();
+                if !wants.is_empty() {
+                    fetch(link, x.root(), &x.all(), wants);
+                }
             }
         }
-        let changed = x.sync(&mut self.engine);
-        let came = x.take_back();
-        for (os, kept) in &came {
-            let chosen = kept.chosen.as_ref().map(|p| p.full(Some(&x.root)));
-            let key = chosen.map(|p| x.key_of(&mut self.engine, &p));
-            let docs = self.docs.documents();
-            docs.start_list(*os, "explorer", kept.scroll);
-            // a row that is gone leaves its place to that of the file that shows
-            if let Some(Some(key)) = key {
-                docs.select_in_group(*os, "explorer", key);
-            }
-            if !matches!(key, Some(None)) {
-                x.placed.insert(*os);
+        let mut changed = false;
+        let mut came_back = false;
+        for x in self.explorers.values_mut() {
+            changed |= x.sync(&mut self.engine);
+            let came = x.take_back();
+            came_back |= !came.is_empty();
+            for (os, kept) in &came {
+                let chosen = kept.chosen.as_ref().map(|p| p.full(Some(&x.root)));
+                let key = chosen.map(|p| x.key_of(&mut self.engine, &p));
+                let docs = self.docs.documents();
+                docs.start_list(*os, "explorer", kept.scroll);
+                // a row that is gone leaves its place to that of the file that shows
+                if let Some(Some(key)) = key {
+                    docs.select_in_group(*os, "explorer", key);
+                }
+                if !matches!(key, Some(None)) {
+                    x.placed.insert(*os);
+                }
             }
         }
-        if changed || !came.is_empty() {
+        if changed || came_back {
             self.mark_open_row();
-            if let Some(x) = self.explorer.as_mut() {
+            for x in self.explorers.values_mut() {
                 x.placed.clear();
             }
         }
@@ -1800,7 +2018,7 @@ impl App {
         let docs = self.docs.docs();
         let key = docs.group_selection(os, "explorer");
         let top = docs.list_top(&mut self.engine, os, "explorer");
-        let Some(x) = self.explorer.as_ref() else {
+        let Some(x) = self.explorers.get(&os) else {
             return places::Kept::Nothing;
         };
         let rows = self.engine.pull(x.shown);
@@ -1826,15 +2044,18 @@ impl App {
     /// opens or closes here, and what else they ask of the app waits in [`App::take_file_intents`].
     pub(crate) fn explorer_take_raised(&mut self) -> Changed {
         // a key that ran no file command builds no row
-        let Some(x) = self
-            .explorer
-            .as_mut()
-            .filter(|x| !x.outbox.borrow().is_empty())
-        else {
+        let raised = std::mem::take(&mut *self.explorer_raised.borrow_mut());
+        if raised.is_empty() {
             return Changed::Nothing;
-        };
-        let got = x.pump(&mut self.engine);
-        self.file_intents.extend(got);
+        }
+        for r in &raised {
+            // each row is one view's
+            for x in self.explorers.values_mut() {
+                if x.act(&mut self.engine, r, &mut self.file_intents) {
+                    break;
+                }
+            }
+        }
         if self.explorer_step() {
             self.all_dirty()
         } else {
@@ -1844,7 +2065,7 @@ impl App {
 
     /// `explorer.collapse-all`: every folder but the project's own closes.
     pub fn explorer_collapse_all(&mut self) -> Changed {
-        if let Some(x) = self.explorer.as_mut() {
+        for x in self.explorers.values_mut() {
             x.collapse_all();
         }
         if self.explorer_step() {
@@ -1856,39 +2077,38 @@ impl App {
 
     /// How many rows the Explorer built since it was made (a test counts the work, not the time).
     pub fn explorer_work(&self) -> u64 {
-        self.explorer.as_ref().map_or(0, |x| x.work.get())
+        self.explorers.values().map(|x| x.work.get()).sum()
     }
 
     /// The rows of the Explorer now (a test reads them).
     pub fn explorer_rows(&mut self) -> Vec<File> {
-        self.explorer
-            .as_ref()
-            .map(|x| x.shown(&mut self.engine))
-            .unwrap_or_default()
+        let first = self.explorers.values().next();
+        first.map(|x| x.shown(&mut self.engine)).unwrap_or_default()
     }
 
     /// The row objects now (a test's handle to run a command on).
     pub fn explorer_objects(&mut self) -> Vec<(Obj<File>, File)> {
-        self.explorer
-            .as_ref()
+        let first = self.explorers.values().next();
+        first
             .map(|x| x.objects(&mut self.engine))
             .unwrap_or_default()
     }
 
-    /// The project's Explorer, to read.
+    /// The Explorer of the first window, to read.
     pub fn explorer(&self) -> Option<&Explorer> {
-        self.explorer.as_ref()
+        self.explorers.values().next()
     }
 
     /// The Explorer's head now: what the card's title row, chips, filter field and notes show.
     pub fn explorer_head(&mut self) -> Option<Head> {
-        self.explorer.as_ref().map(|x| self.engine.pull(x.head_now))
+        let first = self.explorers.values().next();
+        first.map(|x| self.engine.pull(x.head_now))
     }
 
-    /// The text of the Explorer's filter field, or nothing with no Explorer.
-    pub(crate) fn explorer_query(&self) -> String {
-        self.explorer
-            .as_ref()
+    /// The text of the filter field of window OS, or nothing with no Explorer.
+    pub(crate) fn explorer_query(&self, os: u64) -> String {
+        self.explorers
+            .get(&os)
             .map(|x| x.query(&self.engine))
             .unwrap_or_default()
     }
@@ -1896,15 +2116,15 @@ impl App {
     /// The filter field holds another text than BEFORE: the rows follow it, and the first file that passes is the
     /// selected one (Enter shows it).
     pub(crate) fn explorer_filtered(&mut self, os: u64, before: &str) -> Changed {
-        if self.explorer_query() == before {
+        if self.explorer_query(os) == before {
             return Changed::Nothing;
         }
         // another filter text shows its own folders
-        if let Some(x) = self.explorer.as_mut() {
+        if let Some(x) = self.explorers.get_mut(&os) {
             x.shut.clear();
         }
         let changed = self.explorer_redraw();
-        let Some(x) = self.explorer.as_ref() else {
+        let Some(x) = self.explorers.get(&os) else {
             return changed;
         };
         let first = x.plan(&self.engine).iter().position(|f| f.kind == "file");
@@ -1916,7 +2136,7 @@ impl App {
 
     /// Esc in window OS ends the filter, when one shows: the text goes and the field with it. Whether one did.
     pub(crate) fn explorer_end_filter(&mut self, os: u64) -> bool {
-        let Some(x) = self.explorer.as_mut() else {
+        let Some(x) = self.explorers.get_mut(&os) else {
             return false;
         };
         if !self.engine.pull(x.head_now).filtering {
@@ -1950,17 +2170,24 @@ impl App {
     /// What the hub's cell says of an away hub is the Explorer's note, written through when the link says its state
     /// changed. True when the head changed.
     pub(crate) fn explorer_away(&mut self) -> bool {
-        let (Some(x), Some(_)) = (self.explorer.as_mut(), self.link.as_ref()) else {
+        if self.link.is_none() || self.explorers.is_empty() {
             return false;
-        };
-        x.set_away(&self.hub_state.words(&self.engine).away);
-        x.sync(&mut self.engine)
+        }
+        let away = self.hub_state.words(&self.engine).away;
+        for x in self.explorers.values_mut() {
+            x.set_away(&away);
+        }
+        let mut changed = false;
+        for x in self.explorers.values() {
+            changed |= x.sync(&mut self.engine);
+        }
+        changed
     }
 
     /// A click on a part of the Explorer: the command ID of a row (a click, a menu) or of its head and cards, with the
     /// object ARG it was on. What is not the Explorer's is nothing.
     pub(crate) fn explorer_press(&mut self, os: u64, id: &str, arg: Option<AnyObj>) -> Changed {
-        let Some(x) = self.explorer.as_mut() else {
+        let Some(x) = self.explorers.get_mut(&os) else {
             return Changed::Nothing;
         };
         let row = arg.and_then(|a| x.row_of(&mut self.engine, a));
@@ -2009,7 +2236,7 @@ impl App {
 
     /// `explorer.focus` ([`App::show_place`]).
     pub(crate) fn explorer_focus(&mut self, os: u64) -> villa::Result<Changed> {
-        if self.explorer.is_none() {
+        if !self.explorers.contains_key(&os) {
             return Err(villa::Error::invalid(
                 "No project is open: there is no Explorer.",
             ));

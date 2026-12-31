@@ -270,12 +270,13 @@ impl Restore {
         }
     }
 
-    /// What the Work view of the left panel of a window of the project ROOT had; it waits no more.
-    pub(crate) fn work_for(&mut self, root: &Path) -> Option<WorkView> {
-        let of = |w: &(Option<PathBuf>, WorkView)| w.0.as_deref() == Some(root);
-        let found = self.works.values().find(|w| of(w)).map(|w| w.1.clone())?;
-        self.works.retain(|_, w| !of(w));
-        Some(found)
+    /// What the Work view of the left panel of window OS had in the project ROOT; it waits no more.
+    pub(crate) fn work_of(&mut self, os: u64, root: &Path) -> Option<WorkView> {
+        let mine = self
+            .works
+            .get(&os)
+            .is_some_and(|w| w.0.as_deref() == Some(root));
+        mine.then(|| self.works.remove(&os)).flatten().map(|w| w.1)
     }
 
     /// The place that waits for tab TAB, which shows PATH.
@@ -542,21 +543,14 @@ impl App {
             .flatten()
     }
 
-    /// What the Explorer of each window had when it was left. AGAIN: the one that is there now is of the same project.
-    pub(crate) fn explorers_back(&mut self, again: bool) -> BTreeMap<u64, Explorer> {
-        let mut out = BTreeMap::new();
-        for os in self.wins.keys().copied().collect::<Vec<_>>() {
-            let back = match self.restore.explorers.remove(&os) {
-                Some(back) => back,
-                None if again => match self.explorer_kept(os) {
-                    Kept::Explorer(now) => Some(now),
-                    _ => None,
-                },
-                None => None,
-            };
-            out.extend(back.map(|b| (os, b)));
-        }
-        out
+    /// Whether what the Explorer of window OS had when it was left still waits for its view.
+    pub(crate) fn explorer_waits(&self, os: u64) -> bool {
+        self.restore.explorers.contains_key(&os)
+    }
+
+    /// What waits for the Explorer of window OS, one time.
+    pub(crate) fn take_explorer(&mut self, os: u64) -> Option<skra::places::Explorer> {
+        self.restore.explorers.remove(&os).flatten()
     }
 
     /// The Agents panel of window OS is as it was left.
@@ -662,7 +656,7 @@ impl App {
             self.look_at_review(t.no.0);
             t.view = self.kept_of(t.no.0, path.as_deref(), root.as_deref());
         });
-        let mine = self.explorer.as_ref().map(|x| x.root()) == root.as_deref();
+        let mine = self.explorers.get(&os).map(|x| x.root()) == root.as_deref();
         inside.explorer = match self.restore.explorers.get(&os) {
             Some(Some(waits)) => Kept::Explorer(waits.clone()),
             _ if mine => self.explorer_kept(os),
@@ -675,7 +669,7 @@ impl App {
         };
         inside.work = match self.restore.works.get(&os) {
             Some((_, waits)) => Kept::Work(waits.clone()),
-            None => self.work_panel_kept(root.as_deref()),
+            None => self.work_panel_kept(os, root.as_deref()),
         };
         let no = WindowNo(w.0);
         let win = self.windows.get(&os)?;

@@ -137,8 +137,8 @@ fn a_ready_frame_that_changes_no_placement_input_causes_no_pass() {
     .unwrap();
 }
 
-// [D] pure: a `room` that is older, or newer with the same content, asks for no pass; one that changes what a job may take
-// asks for one
+// [D] pure: a `room` that is older, or newer with the same content, asks for no pass; one that changes what a waiting job
+// may take asks for one, and with no job that waits more room asks for none
 #[test]
 fn a_room_frame_that_changes_nothing_causes_no_pass() {
     saman::entry(|b| {
@@ -155,7 +155,11 @@ fn a_room_frame_that_changes_nothing_causes_no_pass() {
             frame(&q, "r1", old, 102);
             assert!(q.batch_end(102).is_none(), "an older state is not taken");
             say_state(&q, "r1", 103, false, None, |s| s.free_mib += 500);
-            assert!(q.batch_end(103).is_some(), "more room may place a job");
+            assert!(q.batch_end(103).is_none(), "nothing waits for room");
+            q.submit_on_owner(job("waits", Priority::P3, 90_000), 104);
+            q.tick(104);
+            say_state(&q, "r1", 105, false, None, |s| s.free_mib += 1000);
+            assert!(q.batch_end(105).is_some(), "more room may place a job");
         })
     })
     .unwrap();

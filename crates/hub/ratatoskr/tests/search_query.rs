@@ -1299,13 +1299,10 @@ fn usages_page_by_an_epoch_cursor() {
             }
             call(c, id, "search/usages", p)
         };
-        // the first pass of the base ends before there are rows to page over (a hub on a loaded disk takes seconds)
-        let mut first = 0;
-        let one = skuld::wait_until("the base has its usages", FAILED_AFTER.as_secs(), || {
-            first += 1;
-            let a = page(&mut c, first, None);
-            a["result"]["next"].is_string().then_some(a)
-        });
+        // rows are there before the first pass of the base ends, and the end of the pass moves the index: a cursor of
+        // a page from before is refused
+        base_built(&mut c, &dir, "drgnx-hub-call");
+        let one = page(&mut c, 1, None);
         let cur = one["result"]["next"].as_str().unwrap().to_string();
         let two = page(&mut c, 100, Some(&cur));
         let (p1, p2) = (

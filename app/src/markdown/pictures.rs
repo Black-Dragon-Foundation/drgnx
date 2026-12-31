@@ -77,6 +77,8 @@ pub(crate) struct Pictures {
     held: BTreeMap<(u64, String), Held>,
     tx: Sender<Told>,
     rx: Receiver<Told>,
+    /// A scene's made files by target, in place of the disk and the hub.
+    made: Option<BTreeMap<String, Vec<u8>>>,
 }
 
 impl Default for Pictures {
@@ -87,6 +89,7 @@ impl Default for Pictures {
             held: BTreeMap::new(),
             tx,
             rx,
+            made: None,
         }
     }
 }
@@ -114,7 +117,17 @@ fn read(
         return Err("The file is larger than 32 MB.");
     }
     let bytes = eitri::fs::read_capped(b, real, MOST_BYTES).map_err(|_| UNREAD)?;
-    let pic = picture(&bytes, MOST_PIXELS, ground).map_err(Unshown::sentence)?;
+    decoded(&bytes, boxed, scale, ground)
+}
+
+/// The pixels of the file BYTES as they are drawn in a box of BOXED device pixels, and the file's size.
+fn decoded(
+    bytes: &[u8],
+    boxed: u32,
+    scale: &Scale,
+    ground: u32,
+) -> Result<(mynd::Pixels, (u32, u32)), &'static str> {
+    let pic = picture(bytes, MOST_PIXELS, ground).map_err(Unshown::sentence)?;
     let natural = (pic.width, pic.height);
     let wide = target(boxed, natural, scale);
     let high = u64::from(pic.height) * u64::from(wide) / u64::from(pic.width.max(1));
@@ -134,7 +147,7 @@ fn read(
         (width, height) = (small.w, small.h);
         argb = match small.data {
             glitnir::atlas::MaskData::Bgra(pixels) => pixels,
-            _ => return Err(UNREAD),
+            _ => return Err(Unshown::Broken.sentence()),
         };
     }
     static SERIAL: AtomicU32 = AtomicU32::new(1);
@@ -290,6 +303,19 @@ impl App {
             if fits {
                 continue;
             }
+            if let Some(made) = &self.pictures.made {
+                let got = match made.get(&k.1) {
+                    Some(bytes) => decoded(bytes, boxed, &scale, ground),
+                    None => Err("There is no such file."),
+                };
+                moved |= self.picture_told(Told::Read {
+                    key,
+                    got,
+                    ground,
+                    watches: Vec::new(),
+                });
+                continue;
+            }
             let ask = Ask {
                 key,
                 path: PathBuf::new(),
@@ -441,6 +467,11 @@ impl App {
             }
         });
         true
+    }
+
+    /// A scene's pictures: the files FILES by target; any other target is not there.
+    pub(crate) fn made_pictures(&mut self, files: BTreeMap<String, Vec<u8>>) {
+        self.pictures.made = Some(files);
     }
 
     /// What each picture of the page of window OS shows, for a test: its target, and why not or its size.

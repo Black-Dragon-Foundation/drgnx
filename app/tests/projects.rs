@@ -8,6 +8,7 @@ use mynd::Role;
 use std::path::PathBuf;
 
 use crate::common;
+use crate::pane::read_done;
 use crate::start::{app_with, checked, folder};
 
 const W: u64 = 1;
@@ -78,8 +79,10 @@ fn a_text_has_the_tab_width_of_its_project_and_an_outside_file_the_users() {
         let outside = dir.path().join("b.rs");
         for file in [&inside, &outside] {
             eitri::fs::write(b, file, "\tx\n").unwrap();
-            app.open_now(b, file).unwrap();
-            app.open_named_file(W).unwrap();
+            // a tab of the window: the project stays the one that is open
+            app.pin_file_tab(W, file).unwrap();
+            common::draw(&mut app, b, W);
+            read_done(b, &rt, &mut app, file);
         }
         common::settle(&mut app, b);
         assert_eq!(app.tab_width(&inside), Some(4));
@@ -104,8 +107,8 @@ fn a_markdown_file_shows_as_a_page_in_its_tab_and_follows_the_text() {
         eitri::fs::write(b, &file, "# One\n\ntwo\n").unwrap();
         app.open_now(b, &file).unwrap();
         app.open_named_file(W).unwrap();
-        common::settle(&mut app, b);
         common::draw(&mut app, b, W);
+        read_done(b, &rt, &mut app, &file);
         assert_eq!(app.page_lines(W), None);
         app.press(W, "view.as-page", None);
         common::turn(&mut app, b, W);
@@ -136,8 +139,8 @@ fn a_link_in_a_heading_and_in_a_table_is_followed_and_the_copy_button_takes_the_
         app.open_now(b, &file).unwrap();
         app.open_named_file(W).unwrap();
         app.keep_outside();
-        common::settle(&mut app, b);
         common::draw(&mut app, b, W);
+        read_done(b, &rt, &mut app, &file);
         app.press(W, "view.as-page", None);
         common::turn(&mut app, b, W);
         common::draw(&mut app, b, W);

@@ -10,7 +10,7 @@ use crate::frame::App;
 #[cfg(test)]
 mod tests;
 
-/// Draw the scene NAME: `work-{tree|board|task|empty}[-narrow]`, `markdown-{side|page|long}` or `cards-{tab|none}`.
+/// Draw the scene NAME: `work-{tree|board|task|empty}[-narrow]`, `markdown-{side|page|long|pictures}` or `cards-{tab|none}`.
 pub(super) fn draw(
     b: &saman::Blocking,
     app: &mut App,
@@ -148,10 +148,21 @@ fn markdown(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> v
         "# Notes\n\n{}\n",
         "A line with many words and no break in it. ".repeat(30)
     );
-    let text = if scene == "long" { &long } else { PAGE };
+    let text = match scene {
+        "long" => &long,
+        "pictures" => PICTURES,
+        _ => PAGE,
+    };
+    if scene == "pictures" {
+        let files = [
+            ("docs/flow.png".to_owned(), made_png(2_400, 480)?),
+            ("docs/mark.png".to_owned(), made_png(96, 64)?),
+        ];
+        app.made_pictures(files.into());
+    }
     made::open(app, "docs/guide.md", text, smidja::How::Pin)?;
     app.scene_frame(b, WINDOW, theme)?;
-    if scene == "page" {
+    if scene == "page" || scene == "pictures" {
         app.as_page(WINDOW)?;
     } else {
         app.page_beside(WINDOW)?;
@@ -159,7 +170,37 @@ fn markdown(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> v
     app.scene_frame(b, WINDOW, theme)?;
     app.sync_readings();
     app.scene_frame(b, WINDOW, theme)?;
+    // a picture is read after the frame that drew its row, and drawn by the next one
+    app.sync_readings();
+    app.scene_frame(b, WINDOW, theme)?;
     Ok(())
+}
+
+/// A page with a picture that is wider than the page, a small one, one that is not there and one of the web.
+const PICTURES: &str = "# Aurora\n\nThe flow of one request, in a picture that is wider than the page.\n\n![The flow of a request](docs/flow.png)\n\n\
+The mark of the project is small:\n\n![The mark](docs/mark.png)\n\nThis one was moved away:\n\n![The old flow](docs/old-flow.png)\n\n\
+This one is on the web:\n\n![A badge](https://example.org/badge.png)\n\nThe text goes on below the pictures.\n";
+
+/// A made PNG file of WIDE by HIGH pixels: a checked field with a colour that goes from left to right, so that a picture
+/// that is cut or stretched shows it.
+fn made_png(wide: u32, high: u32) -> villa::Result<Vec<u8>> {
+    let mut data = Vec::with_capacity((wide * high * 3) as usize);
+    for y in 0..high {
+        for x in 0..wide {
+            let across = (x * 200 / wide) as u8;
+            let square = if (x / 32 + y / 32) % 2 == 0 { 40 } else { 0 };
+            data.extend([40 + across, 90 + square, 220 - across]);
+        }
+    }
+    let failed = |_| villa::Error::internal("The scene's picture was not made.");
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, wide, high);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(failed)?;
+    writer.write_image_data(&data).map_err(failed)?;
+    drop(writer);
+    Ok(out)
 }
 
 fn cards(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> villa::Result<()> {

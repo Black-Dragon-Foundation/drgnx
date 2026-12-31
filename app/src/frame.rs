@@ -236,7 +236,9 @@ pub struct App {
     /// The task that follows the bus store `packs` ([`crate::packs`]).
     _packs_watch: Option<saman::Task<()>>,
     /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
-    pub(crate) explorer: Option<crate::explorer::Explorer>,
+    pub(crate) explorers: std::collections::BTreeMap<u64, crate::explorer::Explorer>,
+    /// What the Explorers' commands wrote and the app has not taken.
+    pub(crate) explorer_raised: crate::explorer::Outbox,
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
     /// The Source Control of each held project, by its root ([`crate::scm`]).
     pub(crate) scm: std::collections::BTreeMap<std::path::PathBuf, Box<crate::scm::Scm>>,
@@ -612,7 +614,8 @@ impl App {
             _hub_watch,
             _talk_watch,
             _packs_watch,
-            explorer: None,
+            explorers: Default::default(),
+            explorer_raised: Default::default(),
             scm: Default::default(),
             debugger: None,
             debug_code: Default::default(),
@@ -1460,8 +1463,9 @@ impl App {
             w.dirty = true;
         }
         self.show_unsaved();
-        // its first picture has its panel
+        // its first picture has its panel and its tasks
         self.sync_agents();
+        self.sync_work();
     }
 
     pub fn window(&self, id: u64) -> Option<&Win> {

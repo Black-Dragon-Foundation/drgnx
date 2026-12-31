@@ -600,7 +600,7 @@ impl App {
     /// What TEXT finds, of files and commands. The files of an older text stay until the answer for this one comes.
     fn card_found(&mut self, os: u64, now: &Now, text: &str) -> Vec<(Row, Does)> {
         let query = self.palette_query();
-        let root = self.open_projects.shown().map(|p| p.root());
+        let root = self.project_at(os).map(|p| p.root());
         let fresh = self.quick.fresh(root, &query);
         let held = self.quick.is_held();
         let recent = self.recent_files(os);

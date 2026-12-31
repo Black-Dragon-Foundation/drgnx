@@ -732,6 +732,9 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 # The tests that need a real sandbox or a real mount, which no other stage has: the mounted view of a project without its
 # private files (gleipnir's `view_mounted`; its speed rows in a release build) and a session's sandbox (`launch_sandboxed`).
 # Only a `mine` runner with `sandbox` and `fuse` turned on for this project takes it. In no pipeline and not in `[gate]`.
+# One row is left out: `a_chat_searches_the_whole_project_and_gets_no_private_text` needs the view's mount and bwrap at
+# once. The job image has no `fusermount3`, and in a user namespace bwrap's owner is not root, so drgnx refuses it: the
+# row is run by hand on a machine with `fusermount3`.
 [[stage]]
 name = "agent-sandbox"
 toolchain = "ci-rust"
@@ -739,7 +742,7 @@ git = "ro"
 preset = "cargo"
 deps = true
 features = ["sandbox", "fuse"]
-run = ["bash", "-c", 'rc=0; ns="unshare --user --map-root-user --mount"; view="-p gleipnir --test view_mounted --run-ignored all"; $ns cargo nextest run --locked --build-jobs {jobs} $view -E "not test(speed)" || rc=1; $ns cargo nextest run --locked --build-jobs {jobs} --release $view -E "test(speed)" || rc=1; cargo test --locked -j {jobs} -p ratatoskr --features ratatoskr/test-hooks --test it launch_sandboxed:: -- --ignored --test-threads 1 || rc=1; exit $rc']
+run = ["bash", "-c", 'rc=0; ns="unshare --user --map-root-user --mount"; view="-p gleipnir --test view_mounted --run-ignored all"; $ns cargo nextest run --locked --build-jobs {jobs} $view -E "not test(speed)" || rc=1; $ns cargo nextest run --locked --build-jobs {jobs} --release $view -E "test(speed)" || rc=1; cargo test --locked -j {jobs} -p ratatoskr --features ratatoskr/test-hooks --test it launch_sandboxed:: -- --ignored --test-threads 1 --skip a_chat_searches_the_whole_project_and_gets_no_private_text || rc=1; exit $rc']
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
