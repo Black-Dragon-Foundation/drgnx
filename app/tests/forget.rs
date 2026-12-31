@@ -198,6 +198,72 @@ fn a_commit_message_is_deleted_and_does_not_come_back() {
     .unwrap();
 }
 
+// Proves: "Delete a text" finds words of a field of the Work view that has the text, closes the field and clears its
+// journal, and they do not come back after a restart.
+#[test]
+fn words_of_a_work_field_are_deleted_and_do_not_come_back() {
+    saman::entry(|b| {
+        let rt = pool();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut at = bench(b, &rt, dir, &format!("{GOES}\nend"));
+        at.app.keep_unsaved(b).unwrap();
+        command(&mut at.app, b, "work.open");
+        common::draw(&mut at.app, b, 1);
+        command(&mut at.app, b, "work.new");
+        common::draw(&mut at.app, b, 1);
+        common::type_keys(&mut at.app, b, 1, GOES);
+        until_app(b, &rt, &mut at.app, |app| {
+            common::turn(app, b, 1);
+            app.work_draft_text(1).is_some_and(|d| d.contains(GOES))
+        });
+        at.app.open_named_file(1).unwrap();
+        common::draw(&mut at.app, b, 1);
+
+        let of_words =
+            |all: &[String]| all.iter().any(|r| r.contains("A message that is not sent"));
+        let all = look_for_first_line(b, &rt, &mut at.app);
+        assert!(of_words(&all), "{all:#?}");
+        keys(&mut at.app, b, &["ctrl+enter"]);
+        let left = rows(b, &rt, &mut at.app);
+        assert!(!of_words(&left), "{left:#?}");
+        at.app.flush_io();
+        common::turn(&mut at.app, b, 1);
+        let held = at.app.work_draft_text(1).unwrap_or_default();
+        assert!(!held.contains(GOES), "{held}");
+
+        at.app.keep_unsaved(b).unwrap();
+        let Bench { stub, app, file } = at;
+        drop(app);
+        let files = Files {
+            pieces: Some(dir.join("pieces")),
+            backups: Some(dir.join("backup")),
+            ..Files::in_dir(dir)
+        };
+        let pool = rt.handle();
+        let hub = erindi::Hub::open_at(stub.socket(), erindi::Opts::default(), &pool);
+        let mut app = App::open(b, &files, hub, pool).unwrap();
+        app.add_window(1, (1024, 768), 120);
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, &file).unwrap();
+        app.open_named_file(1).unwrap();
+        common::draw(&mut app, b, 1);
+        read_done(b, &rt, &mut app, &file);
+        app.keep_unsaved(b).unwrap();
+        command(&mut app, b, "work.open");
+        until_app(b, &rt, &mut app, |app| {
+            common::turn(app, b, 1);
+            app.work_draft_text(1).is_some()
+        });
+        common::draw(&mut app, b, 1);
+        assert_eq!(app.work_draft_text(1).as_deref(), Some(""));
+        let text = app.window_text(1);
+        assert!(!text.contains(GOES), "{text}");
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 // Proves: each place of the table is cleaned, or the page names it and says why the text stays there. After the delete no
 // file of drgnx has the text, but the ones that are named.
 #[test]
