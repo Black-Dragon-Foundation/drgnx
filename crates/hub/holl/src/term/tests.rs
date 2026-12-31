@@ -1069,6 +1069,71 @@ fn a_worker_that_is_a_zombie_is_not_alive() {
     .unwrap();
 }
 
+/// Catches: two writes of one terminal's record overlap, and the older one lands last: a terminal that the user
+/// detached comes back as attached after the hub's next start.
+#[test]
+fn a_second_write_of_a_record_waits_for_the_first() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let rec = record(b, tmp.path(), "aa", "s1");
+            let _rx = fake_worker(&rec.socket, PROTO);
+            let (t, _ev) = open(tmp.path()).await;
+            let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            // the second writer: the table changes and its record is written
+            let second = {
+                let (t, ran) = (t.clone(), ran.clone());
+                move |b: &saman::Blocking| {
+                    ran.store(true, std::sync::atomic::Ordering::Release);
+                    t.keep(b, "aa");
+                }
+            };
+            let (inside, table) = (second.clone(), t.clone());
+            // it comes inside the first write when nothing holds it off; else it waits, as on a thread of its own
+            *saman::lock(&t.inner.between) = Some(Box::new(move |b| {
+                if let Some(term) = lock(&table.inner.state).terms.get_mut("aa") {
+                    term.rec.detached_at = Some(5);
+                }
+                let keeping = table.inner.keeping.get_or_init(saman::Serial::new);
+                if keeping.try_enter().is_some() {
+                    inside(b);
+                }
+            }));
+            t.keep(b, "aa");
+            if !ran.load(std::sync::atomic::Ordering::Acquire) {
+                second(b);
+            }
+            let text = eitri::fs::read_to_string(b, tmp.path().join("aa.json")).unwrap();
+            let kept: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(kept["detached_at"], 5, "{kept}");
+        })
+    })
+    .unwrap();
+}
+
+/// Catches: each silent worker gets the whole bound of its own: ten that hang hold the list ten times as long.
+#[test]
+fn silent_workers_share_the_one_bound_of_a_list() {
+    saman::entry(|b| {
+        saman::block_on_paused(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let first = record(b, tmp.path(), "aa", "s1");
+            let second = record(b, tmp.path(), "bb", "s1");
+            let _rx = (
+                fake_worker(&first.socket, PROTO),
+                fake_worker(&second.socket, PROTO),
+            );
+            let (t, _ev) = open(tmp.path()).await;
+            let t0 = crate::clock::now();
+            let bound = Duration::from_secs(10);
+            assert_eq!(t.list(bound, None).await.len(), 2);
+            let took = crate::clock::now().duration_since(t0);
+            assert!(took < bound * 2, "{took:?}");
+        })
+    })
+    .unwrap();
+}
+
 /// A [`fake_worker`] that comes to serve on SOCKET while the hub waits for it.
 async fn serves(socket: &Path) -> mpsc::UnboundedReceiver<In> {
     use std::os::unix::fs::PermissionsExt;

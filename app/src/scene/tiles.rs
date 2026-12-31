@@ -2,6 +2,7 @@
 
 use crate::frame::App;
 use mot::Theme;
+use smidja::{Region, Vis};
 
 use super::WINDOW;
 
@@ -13,10 +14,17 @@ pub(super) fn draw(
     name: &str,
 ) -> villa::Result<()> {
     let state = name.split('-').nth(1).unwrap_or_default();
+    // many tiles need the whole width: a tile is at least 320 × 160
+    if state == "many" {
+        for region in [Region::Left, Region::Right] {
+            app.intent(WINDOW, |d, w| {
+                d.side(w, region, Vis::Hide, smidja::Origin::User)
+            })
+            .map_err(|why| villa::Error::refused(why.to_string()))?;
+        }
+    }
     let commands: &[&str] = match state {
         "many" => &[
-            "tile.split-right",
-            "tile.split-down",
             "tile.split-right",
             "tile.split-down",
             "tile.split-right",

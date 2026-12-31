@@ -9,7 +9,7 @@ use drgnx::settings::Files;
 use lykill::{KeyCode, KeyEvent, Named};
 use skel::event::{DndEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ShellEvent};
 
-use crate::common::{acts, draw, key, middle, press, turn};
+use crate::common::{acts, draw, key, middle, turn};
 
 const A: u64 = 1;
 const B: u64 = 2;
@@ -29,8 +29,15 @@ fn two_windows(b: &saman::Blocking, ex: &saman::Executor, d: &Path) -> App {
 fn open(app: &mut App, b: &saman::Blocking, d: &Path, id: u64, name: &str) {
     let path = d.join(name);
     eitri::fs::write(b, &path, "text\n").unwrap();
-    app.open_path(id, &path);
+    app.open_now(b, &path).unwrap();
+    app.open_named_file(id).unwrap();
     turn(app, b, id);
+}
+
+/// The command ID in window AT, as the palette and a chord run it, then the turn.
+fn command(app: &mut App, b: &saman::Blocking, at: u64, id: &str) {
+    app.run_id(b, at, id, serde_json::Value::Null);
+    turn(app, b, at);
 }
 
 /// The left button is at AT in window ID in STATE, or the pointer moves there with no state.
@@ -121,7 +128,8 @@ fn a_split_is_of_its_own_window() {
         let d = tempfile::tempdir().unwrap();
         let ex = saman::Executor::new(1).unwrap();
         let mut app = two_windows(b, &ex, d.path());
-        press(&mut app, b, B, "tile.split-right", None);
+        open(&mut app, b, d.path(), B, "one.txt");
+        command(&mut app, b, B, "tile.split-right");
         assert_eq!(app.group_ids(B).len(), 2);
         assert_eq!(app.group_ids(A).len(), 1);
     })
@@ -135,7 +143,7 @@ fn a_new_window_for_the_project_is_made() {
         let d = tempfile::tempdir().unwrap();
         let ex = saman::Executor::new(1).unwrap();
         let mut app = two_windows(b, &ex, d.path());
-        press(&mut app, b, A, "window.new-for-project", None);
+        command(&mut app, b, A, "window.new-for-project");
         assert_eq!(app.window_ids().len(), 3);
         assert_eq!(app.group_ids(100).len(), 1);
     })
@@ -149,8 +157,9 @@ fn an_arrow_in_resize_mode_moves_the_border() {
         let d = tempfile::tempdir().unwrap();
         let ex = saman::Executor::new(1).unwrap();
         let mut app = two_windows(b, &ex, d.path());
-        press(&mut app, b, A, "tile.split-right", None);
-        press(&mut app, b, A, "tile.resize", None);
+        open(&mut app, b, d.path(), A, "one.txt");
+        command(&mut app, b, A, "tile.split-right");
+        command(&mut app, b, A, "tile.resize");
         let widths = |app: &App| -> Vec<f32> { app.cards(A).iter().map(|r| r.w.0).collect() };
         let arrow = KeyEvent::plain(KeyCode::Named(Named::Left));
         let before = widths(&app);
@@ -176,7 +185,8 @@ fn two_escapes_show_the_letters() {
         let d = tempfile::tempdir().unwrap();
         let ex = saman::Executor::new(1).unwrap();
         let mut app = two_windows(b, &ex, d.path());
-        press(&mut app, b, A, "tile.split-right", None);
+        open(&mut app, b, d.path(), A, "one.txt");
+        command(&mut app, b, A, "tile.split-right");
         let tiles = app.group_ids(A);
         let escape = KeyEvent::plain(KeyCode::Named(Named::Escape));
         key(&mut app, b, A, escape);

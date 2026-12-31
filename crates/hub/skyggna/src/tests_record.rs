@@ -814,6 +814,50 @@ fn a_pin_and_the_end_of_a_run_keep_both_in_either_order() {
     .unwrap();
 }
 
+/// Catches: the end of a run comes between a pin's read and its write, and the pin writes the older record over it:
+/// the run stays "recording" for ever.
+#[test]
+fn an_end_that_comes_inside_a_pin_waits_for_it() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let opts = record::Opts::new(dir.path().to_path_buf(), None);
+        let sink = Arc::new(Events::default());
+        let rec = rt.drive(async { record::Records::new(opts, sink) });
+        let mut m = meta("r1", "/p", None, 0.0);
+        m.session = "s".into();
+        m.started = crate::clock::wall_secs();
+        rec.live_for_test(b, m, super::runkey::random_key());
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let end = {
+            let (rec, ended) = (rec.clone(), ended.clone());
+            move |b: &saman::Blocking| {
+                ended.store(true, std::sync::atomic::Ordering::Release);
+                let end = super::session::End {
+                    reason: "exited".into(),
+                    exit_code: Some(0),
+                    restart: None,
+                };
+                rec.end(b, "s", &end);
+            }
+        };
+        let inside = end.clone();
+        // the end comes inside the pin when nothing holds it off; else it waits, as on a thread of its own
+        *saman::lock(&rec.between) = Some(Box::new(move |r, b| {
+            if r.metas.try_enter().is_some() {
+                inside(b);
+            }
+        }));
+        rec.pin(b, "r1", true).unwrap();
+        if !ended.load(std::sync::atomic::Ordering::Acquire) {
+            end(b);
+        }
+        let m = rec.run_meta(b, "r1").expect("the record");
+        assert!(m.pinned && m.ended.is_some(), "{} {:?}", m.pinned, m.ended);
+    })
+    .unwrap();
+}
+
 /// Catches: a run of a hub that stopped stays "recording" for ever, and the disk engine never removes it.
 #[test]
 fn a_run_that_a_stopped_hub_left_gets_an_end() {

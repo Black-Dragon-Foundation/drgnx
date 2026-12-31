@@ -156,7 +156,9 @@ fn renders_at_s1_and_s2(n: usize) {
                     assert!(cards.is_empty(), "{facts}");
                     continue;
                 }
-                if narrow || low || own.is_some() {
+                // more than one tile: the cards are not one row (the tests of the tiles hold their places)
+                let tiled = name.starts_with("tiles") || name.starts_with("terminal");
+                if narrow || low || tiled || own.is_some() {
                     continue;
                 }
                 // with no project there is no Explorer card and no Agent card (the views spec)
@@ -186,6 +188,9 @@ fn renders_at_s1_and_s2(n: usize) {
                     "clipboard-smallfield",
                     // the file and the panel
                     "agents",
+                    // Source Control and Run and Debug: the left view and the file, with the right dock hidden
+                    "scm",
+                    "rundebug",
                 ]
                 .iter()
                 .any(|p| name.starts_with(p))

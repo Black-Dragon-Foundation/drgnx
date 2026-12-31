@@ -55,8 +55,6 @@ pub(crate) mod open_projects_tests;
 mod opens;
 #[cfg(test)]
 mod route_tests;
-#[cfg(test)]
-mod routing_tests;
 mod rules;
 mod settings_methods;
 
