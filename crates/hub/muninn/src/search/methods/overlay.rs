@@ -117,18 +117,21 @@ pub(super) async fn line_texts(
     p: &Project,
     of: &ViewOf,
     asides: Asides,
-    usages: &mut [&mut w::Usage],
+    usages: &mut [(&str, &mut w::Usage)],
 ) -> Result<(), Error> {
-    let wanted: Vec<(String, Vec<u32>)> = usages
+    let wanted: Vec<(String, Vec<u32>, String)> = usages
         .iter()
-        .map(|u| (u.path.clone(), u.lines.clone()))
+        .map(|(name, u)| (u.path.clone(), u.lines.clone(), (*name).to_owned()))
         .collect();
     let (root, allow) = (of.root.clone(), p.allow_under(&of.root));
     let texts = crate::clock::blocking(move |b| {
         let dir = eitri::open_path(b, &root, eitri::Kind::Dir).ok();
+        // a line is kept as a window around the name, and all of them as bytes of one answer: a file of one line of
+        // some MB costs no more than any other
+        let mut held = 0;
         wanted
             .into_iter()
-            .map(|(path, lines)| {
+            .map(|(path, lines, name)| {
                 let bytes = match asides.get(&path).map(|a| &a.body) {
                     Some(Body::Text(t)) => Some(t.to_vec()),
                     Some(_) => None,
@@ -152,7 +155,15 @@ pub(super) async fn line_texts(
                     lines
                         .iter()
                         .filter_map(|&n| all.get((n as usize).checked_sub(1)?))
-                        .map(|l| l.chars().take(LINE_TEXT).collect())
+                        .map(|l| {
+                            if held > hrafn::exact::TEXTS_MOST {
+                                return String::new();
+                            }
+                            let at = l.find(name.as_str()).unwrap_or(0);
+                            let (text, ..) = hrafn::exact::window(l.as_bytes(), at);
+                            held += text.len();
+                            text
+                        })
                         .collect()
                 })
             })
@@ -160,14 +171,11 @@ pub(super) async fn line_texts(
     })
     .await
     .map_err(internal)?;
-    for (u, text) in usages.iter_mut().zip(texts) {
+    for ((_, u), text) in usages.iter_mut().zip(texts) {
         u.text = text;
     }
     Ok(())
 }
-
-/// The most characters of a line of a use that goes over the wire.
-const LINE_TEXT: usize = 2000;
 
 impl Hub {
     /// What the ranked part of a query of SESSION takes from ASIDES. Their texts rank only by the model of this

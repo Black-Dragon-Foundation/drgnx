@@ -2169,9 +2169,12 @@ impl Hub {
                     .collect(),
             });
         }
-        let mut all: Vec<&mut w::Usage> = groups
+        let mut all: Vec<(&str, &mut w::Usage)> = groups
             .iter_mut()
-            .flat_map(|g| g.usages.iter_mut())
+            .flat_map(|g| {
+                let w::UsagesOfName { name, usages, .. } = g;
+                usages.iter_mut().map(|u| (name.as_str(), u))
+            })
             .collect();
         overlay::line_texts(&p, &of, asides, &mut all).await?;
         let fresh = self.fresh(&p, &of, &live, None).await?;
