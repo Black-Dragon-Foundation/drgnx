@@ -16,10 +16,9 @@ use std::time::Duration;
 const HELPER: &str = env!("CARGO_BIN_EXE_drgnx");
 const CANARY: &str = "glp-parent-canary-5b7e";
 
-/// A test that cannot run on this machine says why and passes, but in the `agent-sandbox` stage (which sets the
-/// variable) that is a failure: there, green means that the test ran.
+/// A test that cannot run on this machine says why and passes, but not in the `agent-sandbox` stage.
 fn skip(why: &str) {
-    assert!(stig::var_os("DRGNX_TEST_SANDBOX_LANE").is_none(), "{why}");
+    stig::layer_missing(why);
     annall::err_line(why);
 }
 

@@ -392,7 +392,7 @@ fn a_library_in_the_default_data_folder_is_checked_and_parsed() {
 /// variable) that is a failure.
 fn no_reduced_tier() {
     let why = "SKIP: no reduced tier here";
-    assert!(stig::var_os("DRGNX_TEST_SANDBOX_LANE").is_none(), "{why}");
+    stig::layer_missing(why);
     annall::err_line(why);
 }
 

@@ -760,17 +760,25 @@ $ns cargo nextest run --locked --build-jobs "$1" $view -E "not test(speed)" || r
 $ns cargo nextest run --locked --build-jobs "$1" --release $view -E "test(speed)" || rc=1
 # the probe of the browser layer lies beside drgnx
 cargo build --locked -j "$1" -p gleipnir-escape --bin gleipnir-probe || rc=1
-sandbox() { cargo test --locked -j "$1" "${@:2}"; }
+# nextest: each test is a process of its own, which the fd and /proc counts of the sandbox files need
+sandbox() { cargo nextest run --locked --build-jobs "$1" --test-threads 1 "${@:2}"; }
 hub="-p ratatoskr --features ratatoskr/test-hooks --test it"
-alone="--ignored --test-threads 1"
-sandbox "$1" $hub launch_sandboxed:: -- $alone --skip a_chat_searches_the_whole_project_and_gets_no_private_text || rc=1
-sandbox "$1" $hub hrafn_parse_sandbox:: -- $alone --skip the_times_of_the_way_through_the_parse_worker || rc=1
-sandbox "$1" $hub browser_sandboxed:: -- $alone || rc=1
-# all of its tests, also those that nextest runs: there one without its Landlock version passes without a proof
-sandbox "$1" $hub sandbox_inner:: -- --include-ignored --test-threads 1 || rc=1
-sandbox "$1" -p laekr --lib undo::tree::sandboxed:: -- $alone || rc=1
-sandbox "$1" -p dromi --lib tests:: -- $alone || rc=1
-sandbox "$1" -p leidangr --lib exec::tests:: -- $alone || rc=1
+alone="--run-ignored only"
+sandbox "$1" $hub launch_sandboxed:: $alone -- --skip a_chat_searches_the_whole_project_and_gets_no_private_text || rc=1
+sandbox "$1" $hub hrafn_parse_sandbox:: $alone -- --skip the_times_of_the_way_through_the_parse_worker || rc=1
+sandbox "$1" $hub browser_sandboxed:: $alone || rc=1
+sandbox "$1" -p laekr --lib undo::tree::sandboxed:: $alone || rc=1
+sandbox "$1" -p dromi --lib tests:: $alone || rc=1
+sandbox "$1" -p leidangr --lib exec::tests:: $alone || rc=1
+# the modules with a test that returns early without a layer: all their tests, also those that nextest runs, because
+# there such a test passes without a proof
+all="--run-ignored all"
+sandbox "$1" $hub sandbox_inner:: $all || rc=1
+sandbox "$1" $hub sandbox_check:: $all -- --skip doctor_json_answers_within_the_editors_wait || rc=1
+sandbox "$1" $hub sandbox_run:: $all || rc=1
+sandbox "$1" -p gleipnir --lib landlock::tests:: $all || rc=1
+sandbox "$1" -p gleipnir --test trace trace:: $all || rc=1
+sandbox "$1" -p dromi --lib launch::tests::the_cdp_secret_is_never_in_argv_or_logs $all || rc=1
 exit $rc
 ''', "{art:hub-grammars}", "{jobs}"]
 parser = "exit"

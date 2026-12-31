@@ -2,27 +2,12 @@
 //! that it is told of, and the questions that are taken back. The clock is paused.
 
 use super::*;
-use crate::client::{MAX_FRAME, read_frame};
-use crate::server::actor::{Control, ProcessEvent};
+use crate::stand_in::{Script, process};
 use hattr::reads::Reads;
-use tokio::io::{AsyncWriteExt, BufReader, DuplexStream, duplex};
-use tokio::sync::mpsc;
 
 const ROOT: &str = "/w";
 const FILE: &str = "/w/a.rs";
 const OTHER: &str = "/w/b.rs";
-
-/// What the server process does and heard.
-#[derive(Default)]
-struct Script {
-    pulls: bool,
-    /// What it answers to a question about problems.
-    pulled: Mutex<Vec<Value>>,
-    /// It gives no answer to `references`.
-    holds: bool,
-    heard: Mutex<Vec<Value>>,
-    out: Mutex<Option<mpsc::UnboundedSender<Value>>>,
-}
 
 impl Script {
     fn methods(&self, method: &str) -> Vec<Value> {
@@ -43,84 +28,6 @@ impl Script {
         let note = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params});
         let out = saman::lock(&self.out).clone().expect("a server runs");
         out.send(note).expect("the server writes");
-    }
-}
-
-struct Kill(mpsc::UnboundedSender<ProcessEvent>);
-
-impl Control for Kill {
-    fn kill(&self) {
-        // the watch of a process that is gone takes nothing
-        drop(self.0.send(ProcessEvent::Exited {
-            log: "killed".into(),
-            killed_for_memory: None,
-        }));
-    }
-}
-
-async fn hear(
-    script: Arc<Script>,
-    input: DuplexStream,
-    out: mpsc::UnboundedSender<Value>,
-    events: mpsc::UnboundedSender<ProcessEvent>,
-) {
-    let mut input = BufReader::new(input);
-    while let Ok(Some(message)) = read_frame(&mut input, MAX_FRAME).await {
-        saman::lock(&script.heard).push(message.clone());
-        let method = message["method"].as_str().unwrap_or_default();
-        if method == "exit" {
-            break;
-        }
-        let Some(id) = message.get("id") else {
-            continue;
-        };
-        let result = match method {
-            "initialize" => json!({"capabilities": {"diagnosticProvider": script.pulls}}),
-            "textDocument/diagnostic" => {
-                json!({"kind": "full", "items": *saman::lock(&script.pulled)})
-            }
-            "textDocument/references" if script.holds => continue,
-            _ => Value::Null,
-        };
-        drop(out.send(json!({"jsonrpc": "2.0", "id": id, "result": result})));
-    }
-    drop(events.send(ProcessEvent::Exited {
-        log: String::new(),
-        killed_for_memory: None,
-    }));
-}
-
-fn process(script: &Arc<Script>) -> Running {
-    let (writer, input) = duplex(64 * 1024);
-    let (mut output, reader) = duplex(64 * 1024);
-    let (events, watch) = mpsc::unbounded_channel();
-    let (out, mut said) = mpsc::unbounded_channel::<Value>();
-    *saman::lock(&script.out) = Some(out.clone());
-    crate::clock::spawn("test:server-says", async move {
-        while let Some(message) = said.recv().await {
-            let body = serde_json::to_vec(&message).expect("a message");
-            let mut frame = vor::frame::head(body.len(), &[]);
-            frame.extend(body);
-            if output.write_all(&frame).await.is_err() {
-                break;
-            }
-        }
-    });
-    crate::clock::spawn(
-        "test:server-hears",
-        hear(script.clone(), input, out, events.clone()),
-    );
-    Running {
-        reader: Box::new(reader),
-        writer: Box::new(writer),
-        owner: Owner {
-            rule: Rule::Initialized,
-            settings: Box::new(|_, _| Value::Null),
-            limits: Limits::default(),
-        },
-        initialize: json!({}),
-        control: Box::new(Kill(events)),
-        events: watch,
     }
 }
 
