@@ -36,6 +36,7 @@
 use std::ffi::OsString;
 use std::time::Duration;
 
+use runstav::methods::coord::PRIVATE_COMMAND;
 use runstav::paths::Env;
 use serde_json::{Value, json};
 
@@ -603,10 +604,29 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             let (m, p) = sql(&text, json!([]));
             let a = all_pages(hub, m, p, &["rows"])?;
             let mut out = String::new();
+            // the hub tells the user, and no agent, the commands that the rows keep none of
+            let private = a["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| r[3].as_str().is_some_and(|t| t.ends_with(PRIVATE_COMMAND)));
+            let held = match private {
+                true => hub("cards/hidden", json!({})).unwrap_or(Value::Null),
+                false => Value::Null,
+            };
             for r in a["rows"].as_array().into_iter().flatten() {
+                let command = held["cards"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|c| c["card"].as_i64() == r[0].as_i64())
+                    .and_then(|c| c["command"].as_str());
                 let cell = |i: usize| match &r[i] {
                     Value::Null => String::new(),
-                    Value::String(s) => s.clone(),
+                    Value::String(s) => match command {
+                        Some(c) if i == 3 => s.replace(PRIVATE_COMMAND, c),
+                        _ => s.clone(),
+                    },
                     other => other.to_string(),
                 };
                 out.push_str(&format!(

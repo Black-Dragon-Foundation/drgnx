@@ -622,6 +622,13 @@ name = "packs.do-not-ask"
 kind = "list"
 default = []
 doc = "Language packs, by name, that the strip over a text does not ask to install. In a project's own file it counts for that project: Not for this project writes it there."
+
+[[setting]]
+name = "packs.off"
+kind = "list"
+default = []
+doc = "Extensions that are turned off, by id. In a project's own file it counts for that project: Turn off in this project writes it there."
+
 [[setting]]
 name = "agents.panel.group-after"
 kind = "int"

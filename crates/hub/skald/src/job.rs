@@ -380,7 +380,12 @@ fn hex(bytes: &[u8]) -> String {
 /// The sha256 of a file, in hex.
 pub fn file_sha256(b: &saman::Blocking, path: &Path) -> Result<String, JobError> {
     let bytes = eitri::fs::read(b, path).map_err(|e| io(&path.display().to_string(), e))?;
-    Ok(hex(&Sha256::digest(&bytes)))
+    Ok(sha256(&bytes))
+}
+
+/// The sha256 of BYTES, in hex.
+pub fn sha256(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 /// The tree hash (design §3.3): sha256 over the sorted lines `MODE PATH sha256(blob)` of the files under DIR, one

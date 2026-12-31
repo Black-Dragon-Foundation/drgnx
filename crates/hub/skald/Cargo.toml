@@ -33,6 +33,7 @@ toml.workspace = true  # pack.toml, the lock and an installed pack's record
 cc.workspace = true
 libloading.workspace = true
 regex.workspace = true
+ring = { version = "0.17", default-features = false, features = ["alloc"] }  # the signature of the extension list
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true

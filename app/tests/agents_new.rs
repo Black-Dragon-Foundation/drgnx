@@ -270,11 +270,11 @@ fn an_agent_that_cannot_sign_in_says_why_before_start(b) {
     let mut t = Bench::start(b, WIDE, &[]);
     let here = root(&t);
     let mut answer = profiles(&here, true);
-    answer["profiles"][0]["no_sign_in"] = json!(true);
+    answer["profiles"][0]["no_sign_in"] = json!("Your keyring is locked. Unlock it, then start Antigravity again.");
     t.stub.answer("agents/profiles", answer);
     t.says("No agent is running");
     form(&mut t, 1);
-    t.says("Claude cannot sign in: drgnx does not open your keyring to agents, so your Google sign-in does not work here for now. Choose another agent, or read what Claude needs.");
+    t.says("Claude cannot sign in: Your keyring is locked. Unlock it, then start Antigravity again. Choose another agent, or read what Claude needs.");
     let shown = words(&t.app, 1);
     assert!(shown.iter().any(|w| w == "default \u{b7} cannot sign in"), "{shown:?}");
     typed(&mut t, 1, "repair it");

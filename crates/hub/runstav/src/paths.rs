@@ -318,8 +318,12 @@ pub const SESSION_WEB_SOCKET: &str = "web.sock";
 /// A browser session's CDP endpoint in a session dir.
 pub const SESSION_CDP_SOCKET: &str = "cdp.sock";
 
+/// The bus of an Antigravity CLI session: the guard of its one keyring entry listens there (`agy-guard`), and gives
+/// only the started `agy` the entry, before the session's first message.
+pub const SESSION_SECRETS_SOCKET: &str = "secrets.sock";
+
 /// The longest socket name a session dir holds (`hub.sock`, `mcp.sock`, `search.sock`, `gateway.sock`, `proxy.sock`,
-/// `trace.sock`, `web.sock`, `cdp.sock`): it sizes the fallback.
+/// `trace.sock`, `web.sock`, `cdp.sock`, `secrets.sock`): it sizes the fallback.
 const SESSION_LONGEST_SOCKET: &str = SESSION_GATEWAY_SOCKET;
 
 /// Where session dirs are made, for the hub SOCKET names: `<socket dir>/s` and `<tmp>/drgnx-hub-UID/s` (the
@@ -720,6 +724,7 @@ mod tests {
                 SESSION_TRACE_SOCKET,
                 SESSION_WEB_SOCKET,
                 SESSION_CDP_SOCKET,
+                SESSION_SECRETS_SOCKET,
             ] {
                 assert!(
                     fits.join(name).as_os_str().len() <= MAX_SOCKET_PATH,

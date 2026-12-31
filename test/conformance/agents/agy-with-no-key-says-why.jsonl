@@ -1,11 +1,11 @@
-{"scenario": "agents/agy-with-no-key-says-why", "requires": ["v1", "test-hooks"], "doc": "[C] No agent reaches the user's keyring, where Antigravity CLI keeps its Google sign-in: a profile of it with no key in its `env` does not start, and the refusal says why at once. `agents/profiles` says the same before a start (`no_sign_in`)."}
+{"scenario": "agents/agy-with-no-key-says-why", "requires": ["v1", "test-hooks"], "doc": "[C] A profile of Antigravity CLI whose `env` gives a key of a name that it does not sign in with does not start, gets no way to the keyring, and the refusal says why at once. `agents/profiles` says the same before a start (`no_sign_in`)."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agy = { command = [\"$MOCK\", \"acp\", \"--as\", \"agy\", \"--log\", \"$ROOT/acp.log\"], provider = \"agy\" } }\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agy = { command = [\"$MOCK\", \"acp\", \"--as\", \"agy\", \"--log\", \"$ROOT/acp.log\"], provider = \"agy\", env = [\"GOOGLE_API_KEY=made-up\"] } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/profiles"}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"profiles": {"$contains": [{"name": "mock-agy", "no_sign_in": true}]}}}, "within_ms": 30000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"profiles": {"$contains": [{"name": "mock-agy", "no_sign_in": {"$text": "Set GEMINI_API_KEY"}}]}}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-agy", "cwd": "$ROOT/work"}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"message": {"$text": "mock-agy cannot sign in: drgnx does not open your keyring to agents"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"message": {"$text": "mock-agy cannot sign in: its key has a name that Antigravity CLI does not sign in with"}}}, "within_ms": 30000}

@@ -38,6 +38,13 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
     };
     let turn = |kind: &str, names: &[&str]| Some(Lane::Turn(format!("{kind}:{}", of(names))));
     match method {
+        // the list comes from the network; an install, an update and a remove write the one record, in their order.
+        // `extensions/stop` stays on the line: it must pass what runs
+        "extensions/refresh" | "extensions/install" | "extensions/update" | "extensions/remove"
+        | "extensions/add" | "extensions/back" => turn("extensions", &[]),
+        "extensions/shelf" | "extensions/missing" | "extensions/page" | "extensions/inspect" => {
+            Some(Lane::Free)
+        }
         // a folder on a dead disk stops only its own listings
         "explorer/list" => turn("dir", &["dir"]),
         // the worker says hello within 20 s

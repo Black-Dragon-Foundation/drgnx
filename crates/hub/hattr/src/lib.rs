@@ -676,6 +676,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "Days a sent message stays in the store; older ones are appended to a monthly archive file first.",
     ),
     setting(
+        "retention.answer-days",
+        S,
+        "Days an answered permission question keeps its command, for the counts of a project's rules (30 or more).",
+    ),
+    setting(
         "servers.here",
         S,
         "Whether language servers may run on this machine.",

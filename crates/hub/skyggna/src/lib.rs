@@ -1,7 +1,7 @@
 //! Debugging (docs/develop/debugging.md): the hub owns each debug session, speaking the Debug Adapter Protocol to the
 //! adapter through `vor`.
 //!
-//! - [`adapters`]: the adapter table (`etc/debug-adapters.toml`, data only), finding an adapter, its command line.
+//! - [`adapters`]: the adapter table (the extensions' `adapters`, data only), finding an adapter, its command line.
 //! - [`launch`]: launch.json (JSONC), the picker's order, platform sections, `${…}` variables, inputs.
 //! - [`session`]: one session's life: the launch sequence, stops and their epochs, controls, the stop sequence.
 //! - [`Debug`] (here): the hub's sessions: starting them through a [`Launcher`], children from `startDebugging`,
@@ -29,6 +29,8 @@ mod timeline {
 
 pub mod adapters;
 pub mod agent;
+#[cfg(target_os = "linux")]
+pub mod agyguard;
 pub mod bisect;
 pub mod bisect_card;
 pub mod bisect_wire;
@@ -55,6 +57,8 @@ pub mod marks;
 mod onrunner;
 pub mod origin;
 pub mod origin_wire;
+#[cfg(target_os = "linux")]
+pub mod private_view;
 pub use stofn::ports;
 pub mod probes;
 pub mod record;
@@ -70,6 +74,8 @@ mod tests;
 mod tests_adapters;
 #[cfg(test)]
 mod tests_agent;
+#[cfg(all(test, target_os = "linux"))]
+mod tests_agyguard;
 #[cfg(test)]
 mod tests_bisect;
 #[cfg(test)]

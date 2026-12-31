@@ -1,0 +1,17 @@
+{"scenario": "agents/agy-with-no-entry-or-no-keyring-does-not-start", "requires": ["v1", "test-hooks"], "doc": "[C] A keyring with no entry of Antigravity CLI, and then no keyring at all, each refuse a start with their own sentence, and no secret is read."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "spawn", "capture": "bus", "argv": ["$MOCK", "keyring", "--socket", "$ROOT/bus", "--no-entry", "--log", "$ROOT/keyring.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-KEYRING-READY (\\d+)", "name": "ready"}}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agy = { command = [\"$MOCK\", \"acp\", \"--as\", \"agy\", \"--keyring\", \"--log\", \"$ROOT/acp.log\"], provider = \"agy\" } }\n"}
+{"do": "start", "hub": "h", "env": {"DBUS_SESSION_BUS_ADDRESS": "unix:path=$ROOT/bus"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agy", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"message": {"$text": "Run `agy` one time in a terminal and sign in."}}}, "within_ms": 30000}
+{"do": "file_grep", "paths": ["$ROOT/keyring.log"], "absent": "GetSecret"}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "start", "hub": "h2", "same_root_as": "h", "env": {"DBUS_SESSION_BUS_ADDRESS": "unix:path=$ROOT/no-bus"}}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-agy", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 2, "error": {"message": {"$text": "drgnx found no keyring on your session."}}}, "within_ms": 30000}

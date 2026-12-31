@@ -62,6 +62,8 @@ impl Fx {
             trace: None,
             ro_files: Vec::new(),
             gateway_url_env: Vec::new(),
+            secrets_bus: false,
+            starts_apart: false,
         }
     }
 
@@ -75,6 +77,7 @@ impl Fx {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         }
     }
 
@@ -439,6 +442,7 @@ fn a_plain_chat_works_in_a_scratch_dir_with_no_home() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let spec = fx.spec(b, &fx.plan(".claude"), &shape);
         assert_eq!(spec.chdir, scratch);
@@ -706,6 +710,7 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let plan = fx.plan(".claude");
         let scratch = scratch_dir(b, &env, &shape.sid).unwrap();
@@ -1182,6 +1187,7 @@ fn the_cdp_secret_is_never_in_argv_or_logs() {
                 max_message: 1 << 20,
                 secret,
             }),
+            view: None,
             ..fx.shape(NetCell::ProviderOnly)
         };
         // what a log could show of the launch's inputs: never the secret
@@ -1261,6 +1267,7 @@ fn a_replayed_launch_sees_the_recording_and_its_scratch_dir() {
         sockets: vec![],
         browser: None,
         resume: None,
+        view: None,
     };
     let dirs = spegill::ReplayDirs {
         read: vec!["/rec/run".into(), "/bin/dir".into()],

@@ -302,6 +302,13 @@ pub struct LaunchPlan {
     /// Variables that get the gateway's base URL beside `ANTHROPIC_BASE_URL` on a gateway plan (Kimi Code's
     /// `KIMI_MODEL_BASE_URL`, DeepSeek Harness's `DEEPSEEK_BASE_URL`).
     pub gateway_url_env: Vec<String>,
+    /// The CLI reads its sign-in from the keyring: the session gets the bus of the guard of that one entry
+    /// (`paths::SESSION_SECRETS_SOCKET`), never the user's session bus.  Antigravity CLI with no key only.
+    pub secrets_bus: bool,
+    /// The program starts in an empty folder of the session, not in the project: Claude's adapter runs `claude auth
+    /// status` in its own folder before a session, where a project's settings would change what it says.  The session's
+    /// folder goes to it by `session/new`.
+    pub starts_apart: bool,
 }
 
 /// Where a session's lock puts what it writes, and what it reads of the host.
@@ -557,6 +564,8 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
         trace: None,
         ro_files,
         gateway_url_env: Vec::new(),
+        secrets_bus: keyring_sign_in(p),
+        starts_apart: p.provider() == Some(Provider::Claude),
     }
 }
 
@@ -1149,26 +1158,37 @@ pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
     }
 }
 
-/// The variables of a profile that sign Antigravity CLI in without the keyring.
-const AGY_KEY_VARS: [&str; 3] = [
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-];
+/// The variable that signs Antigravity CLI in with a key (by the ACP call `authenticate`).
+pub const AGY_KEY: &str = "GEMINI_API_KEY";
+/// Keys that Antigravity CLI's pages name for no sign-in method: a profile with one of them alone is refused.
+const AGY_OTHER_KEYS: [&str; 2] = ["GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"];
 
-/// Whether P is an Antigravity CLI profile that cannot sign in: its `env` gives no key.  Its Google sign-in is in the
-/// user's keyring, and no session reaches the keyring.
+/// Whether the `env` of P gives VAR a value.
+fn has_var(p: &AgentProfile, var: &str) -> bool {
+    !env_object(&p.env)
+        .get(var)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .is_empty()
+}
+
+/// Whether P is an Antigravity CLI profile whose `env` gives [`AGY_KEY`].
+pub fn agy_key(p: &AgentProfile) -> bool {
+    p.provider() == Some(Provider::Agy) && has_var(p, AGY_KEY)
+}
+
+/// Whether P is an Antigravity CLI profile that cannot sign in: it has a key of another name and no [`AGY_KEY`], or
+/// no key on macOS, where no guard of the keyring exists.
 pub fn no_sign_in(p: &AgentProfile) -> bool {
-    if p.provider() != Some(Provider::Agy) {
-        return false;
-    }
-    let env = env_object(&p.env);
-    AGY_KEY_VARS.iter().all(|k| {
-        env.get(k)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .is_empty()
-    })
+    p.provider() == Some(Provider::Agy)
+        && !agy_key(p)
+        && (cfg!(target_os = "macos") || AGY_OTHER_KEYS.iter().any(|k| has_var(p, k)))
+}
+
+/// Whether P is an Antigravity CLI profile that signs in with the user's own sign-in in the keyring, through the
+/// guard of that one entry.
+pub fn keyring_sign_in(p: &AgentProfile) -> bool {
+    p.provider() == Some(Provider::Agy) && !agy_key(p) && !no_sign_in(p)
 }
 
 /// The longest folder name Claude Code uses as it is under `projects`; a longer one it cuts and gives a hash.

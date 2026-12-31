@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use fylgja::rules::{Behind, Place, Reach, Rule, Stored};
 use runstav::methods::agents::{RuleCard, RuleOffer, RulePlace};
 
+use super::past::{self, Past};
 use super::{Bound, Kept, Listed, Reading, judge_command, list};
 
 /// The second sentence of the project row: the rule is for each agent of the project.
@@ -19,6 +20,8 @@ const MOST: usize = 16;
 pub struct Rules {
     pub here: Vec<Kept>,
     pub elsewhere: Vec<Kept>,
+    /// What the user answered here before.
+    pub past: Past,
 }
 
 impl Rules {
@@ -27,7 +30,11 @@ impl Rules {
         let (here, elsewhere) = rules
             .into_iter()
             .partition(|kept| kept.stored.checkout == bound.checkout);
-        Rules { here, elsewhere }
+        Rules {
+            here,
+            elsewhere,
+            past: Past::default(),
+        }
     }
 }
 
@@ -115,13 +122,41 @@ pub fn of_command(
         card.off = Some(format!("For a part of it {}.", super::why(why)));
         return card;
     }
+    // a proposal never covers a command that the user denied: it is then the exact words, and no rule at all when
+    // those were denied
+    let mut narrowed: Vec<Option<Rule>> = Vec::new();
+    for part in &reading.parts {
+        let denied = |rule: &Rule| {
+            rules
+                .past
+                .denied()
+                .any(|command| past::touches(b, bound, rule, command, as_session.0, listed))
+        };
+        let rule = match &part.proposal {
+            Some(rule) if denied(rule) => {
+                let exact = Rule::Exact {
+                    words: part.words.clone(),
+                };
+                if denied(&exact) {
+                    card.off = Some(format!(
+                        "You said no to this in the last {} days.",
+                        rules.past.days()
+                    ));
+                    return card;
+                }
+                Some(exact)
+            }
+            rule => rule.clone(),
+        };
+        narrowed.push(rule);
+    }
     let mut proposed: Vec<&Rule> = Vec::new();
     let mut files: Vec<&[Behind]> = Vec::new();
     let mut exact: Vec<String> = Vec::new();
     let mut behind: Vec<&str> = Vec::new();
     let mut wider = false;
-    for part in &reading.parts {
-        let Some(rule) = &part.proposal else {
+    for (part, rule) in reading.parts.iter().zip(&narrowed) {
+        let Some(rule) = rule else {
             continue;
         };
         if !proposed.contains(&rule) {
@@ -150,6 +185,13 @@ pub fn of_command(
         .zip(&files)
         .map(|(rule, files)| offer(b, bound, (rule, files), as_session, listed))
         .collect();
+    let asked = rules.past.asked();
+    let (covered, commands) = rules
+        .past
+        .covered(b, bound, &proposed, as_session.0, listed);
+    card.asked = u32::try_from(asked).unwrap_or(u32::MAX);
+    card.covered = u32::try_from(covered).unwrap_or(u32::MAX);
+    card.commands = commands;
     if wider {
         exact.push(wheres(bound));
         card.only_this = exact;

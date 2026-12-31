@@ -1460,6 +1460,7 @@ mod tests {
             layers: Layers::for_target(Target::LinuxBwrap),
             extra_tcp_ports: vec![5173],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: Some(SpecBrowser {
                 program: "/usr/lib64/chromium-browser/headless_shell".into(),

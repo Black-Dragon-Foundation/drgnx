@@ -251,7 +251,7 @@ pub struct Find {
     pub tools: Option<String>,
 }
 
-/// How to get a program (the vocabulary of `etc/debug-adapters.toml`, F19). Run only on a click.
+/// How to get a program (F19). Run only on a click.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Install {
@@ -420,7 +420,7 @@ pub struct Origin {
     pub decls: Vec<String>,
 }
 
-/// A debug adapter (the schema of `etc/debug-adapters.toml`, merged after it).
+/// A debug adapter.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Adapter {
@@ -441,6 +441,22 @@ pub struct Adapter {
     pub install: Option<Install>,
     #[serde(default)]
     pub not_built_in: bool,
+    /// The adapter can record a run. Only a word for the view before a start: then the adapter's answer decides.
+    #[serde(default)]
+    pub records: bool,
+    /// The adapter can read the program's memory; as `records`.
+    #[serde(default)]
+    pub memory: bool,
+    /// The expression of the language for the current thread. It runs in the user's program: only an extension of
+    /// the signed list gives one.
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// The text of a value: an expression with one `{expr}`; as `thread`.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// The files of the folder that the debugger runs.
+    #[serde(default)]
+    pub helpers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

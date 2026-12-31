@@ -36,6 +36,10 @@ pub(super) fn forks(front: &dyn Host) -> villa::Result<&Forks> {
         .debug()?
         .records()
         .ok_or_else(|| villa::Error::internal("the debugger records no sessions"))?;
+    // a fork's tree is written without the private files, so there is none before the list can be asked
+    let deny = front
+        .deny()
+        .ok_or_else(|| villa::Error::unavailable("the deny list is not ready yet"))?;
     Ok(front.debug().forks.get_or_init(|| {
         let env = front.shell_env().paths_env();
         let path = front
@@ -48,7 +52,7 @@ pub(super) fn forks(front: &dyn Host) -> villa::Result<&Forks> {
         Forks::new(
             front.sink(),
             runs,
-            Arc::new(DirTrees::new(forks_root(&env), front.checkpoints())),
+            Arc::new(DirTrees::new(forks_root(&env), front.checkpoints(), deny)),
             Arc::new(Sealed {
                 env,
                 path,

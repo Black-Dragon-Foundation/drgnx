@@ -1,4 +1,4 @@
-//! The hub's side of a sealed fork's stdio shim (`etc/debug-fork-shim.js`, `etc/debug-fork-shim.py`): several DAP
+//! The hub's side of a sealed fork's stdio shim (`packs/*/helpers/debug-fork-shim.*`): several DAP
 //! connections on one pipe. Each message carries `Drgnx-Conn: N` beside its `Content-Length`; the shim opens
 //! connection N on its first message and says `Drgnx-Close: N` (an empty body) when the adapter closes it. Each
 //! [`Mux::open`] is one more connection, as a byte stream `vor::Client` reads and writes.

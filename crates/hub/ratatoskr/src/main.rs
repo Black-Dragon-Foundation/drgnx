@@ -236,6 +236,20 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
             &mut annall::raw_out(),
         )),
         Command::EmbedWorker(args) => code(muninn::search::worker::run(b, args)),
+        Command::AgyGuard(command) => match kvedja::agy_guard_cli::run(b, command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                annall::err_line(&format!("drgnx agy-guard: {}", e.message()));
+                ExitCode::from(Exit::Usage as u8)
+            }
+        },
+        Command::PrivateView(command) => match kvedja::private_view_cli::run(b, &command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                annall::err_line(&format!("drgnx private-view: {}", e.message()));
+                ExitCode::from(Exit::Usage as u8)
+            }
+        },
         Command::Service {
             name,
             dir,

@@ -176,6 +176,7 @@ pub use stofn::peer;
 pub mod records;
 pub mod retention;
 pub mod runner;
+mod shelf;
 pub use kvedja::route;
 pub use kvedja::runner_cli;
 pub mod live_jobs;

@@ -114,6 +114,18 @@ net-errors = [
 ]
 steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname = \"stub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n" > "$0/stub/Cargo.toml"; : > "$0/stub/src/lib.rs"; CARGO_HOME="$0/cargo" cargo deny --manifest-path "$0/stub/Cargo.toml" --config deny.toml fetch db; mv "$0/cargo/advisory-dbs" "$0/advisory-dbs"; rm -r "$0/cargo" "$0/stub"', "{out}"]]
 
+# The parser sources that the extension folders name, each at its commit and checked by its tree hash
+# (test/packs/extensions-fetch.sh). etc/extensions.pin is empty while the folders are packs/ of the tree.
+[[artifact]]
+name = "extensions"
+kind = "fetch"
+toolchain = "ci-rust"
+key-toolchain = false
+pins = ["etc/extensions.pin", "packs/*/pack.toml", "test/packs/extensions-fetch.sh"]
+hosts = ["github.com:443"]
+preset = "git"
+steps = [["bash", "test/packs/extensions-fetch.sh", "{out}", "etc/extensions.pin"]]
+
 # The pack-built grammars and the pinned models the tests read: made once per set of pins, then used read-only. The grammars
 # are built from the fetched sources with the crates `deps-cargo` holds: the step has no network.
 [[artifact]]
@@ -1160,12 +1172,43 @@ parser = "exit"
 class = "light"
 uses = [{ artifact = "workflows-tools", use = "ro" }]
 
+# Each folder of packs/ as an extension: manifest, queries, and each parser built from the fetched sources and tried on
+# broken and hostile text in the parse worker's sandbox. In the gate; the result cache skips it when nothing of its inputs
+# changed.
+[[stage]]
+name = "packs-check"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+features = ["sandbox"]
+run = ["bash", "-c", '''
+cargo build --locked -j "$1" -p ratatoskr || exit 1
+red=0
+n=0
+for folder in packs/*/; do
+  n=$((n + 1))
+  cargo run --locked -q -j "$1" -p ratatoskr -- packs check "$folder" --builtin --sources "$0/grammars" ||
+    { echo "RED $folder"; red=$((red + 1)); }
+done
+echo "packs check: $n folders, $red red"
+[ "$red" = 0 ]
+''', "{art:extensions}", "{jobs}"]
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [
+  { artifact = "extensions", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's
 # nextest left out and this file's `nextest` runs. `xtask` is the standards scan (`cargo xtask standards`): a tree with an
 # enforced finding is not green, as in the shell's gate. `workspaces` is not in the shell's list: no other stage compiles
 # the workspaces of their own, so a change of a crate that they use broke the fuzz targets and nobody saw it.
 [gate]
-stages = ["fmt", "clippy", "clippy-macos", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "workspaces", "xtask"]
+stages = ["fmt", "clippy", "clippy-macos", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "workspaces", "xtask", "packs-check"]
 max-age = { deny = "24h" }
 
 # `conformance` is the three shards together (a word for `jobs check`; `conformance=GLOB` gives the glob to every shard, the

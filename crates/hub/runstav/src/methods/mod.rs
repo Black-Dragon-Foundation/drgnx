@@ -54,6 +54,7 @@ pub mod scm;
 pub mod search;
 pub mod services;
 pub mod settings;
+pub mod shelf;
 pub mod streams;
 pub mod tasks;
 pub mod term;
@@ -204,6 +205,7 @@ params! {
     StallsList(Empty),
     CoordNotify(Empty),
     CardsSettle(coord::SettleParams),
+    CardsHidden(Empty),
     MessagesSend(coord::SendParams),
     MessagesMark(coord::MarkParams),
     EventsAdd(coord::AddEventParams),
@@ -325,6 +327,7 @@ params! {
     AgentsRulesCard(agents::RuleAsk),
     AgentsRulesAdd(agents::RuleAdd),
     AgentsRulesList(agents::RuleFolder),
+    AgentsRulesForget(agents::RuleFolder),
     AgentsRulesRemove(agents::ById),
         AgentsRulesRestore(agents::ById),
     AgentsRulesTry(agents::RuleCommand),
@@ -585,6 +588,17 @@ params! {
     PacksInstall(packs::InstallParams),
     PacksRemove(packs::RemoveParams),
     PacksMissing(packs::MissingParams),
+    ExtensionsShelf(Empty),
+    ExtensionsRefresh(Empty),
+    ExtensionsMissing(shelf::ProjectParams),
+    ExtensionsInstall(shelf::ShelfInstall),
+    ExtensionsUpdate(shelf::ShelfUpdate),
+    ExtensionsInspect(shelf::ShelfInspect),
+    ExtensionsAdd(shelf::ShelfAdd),
+    ExtensionsPage(shelf::ShelfId),
+    ExtensionsBack(shelf::ShelfId),
+    ExtensionsRemove(shelf::ShelfId),
+    ExtensionsStop(Empty),
     LspDefinition(lsp::PlaceParams),
     LspReferences(lsp::ReferencesParams),
     LspHover(lsp::PlaceParams),
@@ -734,6 +748,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(jobs_q::methods());
     v.extend(extensions::methods());
     v.extend(packs::methods());
+    v.extend(shelf::methods());
     v.extend(lsp::methods());
     v.extend(complete::methods());
     v.extend(plugins::methods());

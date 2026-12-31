@@ -69,6 +69,10 @@ pub(crate) struct Choosing {
     /// A command that the rules run too, and one that still asks; each empty when there is none.
     pub also: String,
     pub still: String,
+    /// How many of the user's answers of the last 7 days the rules would have given; empty when there is none.
+    pub history: String,
+    /// Those commands, once the user asked to see them.
+    pub shown: Vec<String>,
     /// The words of the places of a change, and the one that is chosen.
     pub places: Vec<String>,
     pub place: usize,
@@ -340,6 +344,22 @@ fn choosing(ui: &mut Ui, open: &Choosing) {
         for (what, command) in [("Also runs", &open.also), ("Still asks", &open.still)] {
             if !command.is_empty() {
                 muted(ui, &format!("{what}: {command}"));
+            }
+        }
+        if !open.history.is_empty() {
+            muted(ui, &format!("7 days: {}", open.history));
+            let words = match open.shown.is_empty() {
+                true => "Show",
+                false => "Hide",
+            };
+            ui.row(|ui| {
+                ui.command_button("agent.rule-history").words(words);
+            });
+            for command in &open.shown {
+                ui.label(command)
+                    .style(Style::SmallCode)
+                    .width(Size::Fill(1.0))
+                    .wrap();
             }
         }
         if let Some(exact) = open.exact {

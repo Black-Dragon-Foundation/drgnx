@@ -142,6 +142,7 @@ fn context_closes_data_state_config_and_sockets() {
             layers: Layers::for_target(Target::LinuxBwrap),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         };
@@ -186,6 +187,7 @@ fn an_agent_cannot_write_the_trusted_folders_file() {
             layers: Layers::for_target(Target::LinuxBwrap),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         };
@@ -232,6 +234,7 @@ fn no_spec_reaches_the_history_of_files() {
             layers: Layers::for_target(Target::LinuxBwrap),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         };
@@ -284,6 +287,7 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
             layers: Layers::for_target(Target::LinuxBwrap),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         };
@@ -354,6 +358,7 @@ fn helper_dir_is_closed() {
             layers: Layers::for_target(Target::LinuxBwrap),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         };
@@ -449,6 +454,8 @@ fn browser_plan(env: Vec<(String, String)>) -> las::LaunchPlan {
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
+        starts_apart: false,
     }
 }
 
@@ -472,6 +479,7 @@ fn lock_files_are_written_bound_or_refused() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let mut plan = browser_plan(vec![]);
         let etc = PathBuf::from("/etc/codex/requirements.toml");
@@ -532,10 +540,132 @@ fn lock_files_are_written_bound_or_refused() {
     .unwrap();
 }
 
-// [D] pure: the spec of an Antigravity CLI session, in both tiers, names no session bus: no variable with its address
-// and no socket for one.
+// [D] pure: Claude's adapter starts in an empty folder of the session that it reads and does not write, never in the
+// project, whose settings would change what `claude auth status` says there.
 #[test]
-fn an_antigravity_session_gets_no_session_bus() {
+fn a_claude_session_starts_apart_from_its_project() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        eitri::fs::create_dir_all(b, fx.p("wt")).unwrap();
+        let env = fx.env();
+        let ctx = context_for(b, &env, None);
+        let shape = SessionShape {
+            sid: "S4".into(),
+            cwd: fx.p("wt"),
+            write: vec![fx.p("wt")],
+            read: vec![],
+            net: crate::NetCell::ProviderOnly,
+            sockets: vec![],
+            browser: None,
+            resume: None,
+            view: None,
+        };
+        let scratch = crate::scratch_dir(b, &env, "S4").unwrap();
+        let claude = hattr::profiles::AgentProfile {
+            name: "claude".into(),
+            command: vec!["/bin/sh".into()],
+            env: vec![],
+            mode: None,
+            ai: None,
+            model: None,
+            tracker_tools: None,
+            doc: None,
+            provider: Some(hattr::profiles::Provider::Claude),
+            job_safe: false,
+            acp_v2: None,
+            login: None,
+        };
+        let mut plan = las::plan(
+            &claude,
+            runstav::methods::matrix::Role::Chat,
+            &norn::matrix::Effective::default(),
+        );
+        plan.login_dir = None;
+        let (tier, target) = (Tier::Full, Target::LinuxBwrap);
+        let spec = session_spec(
+            b,
+            crate::On { b, tier, target },
+            &env,
+            &ctx,
+            &plan,
+            &shape,
+            &scratch,
+        )
+        .unwrap_or_else(|r| panic!("refused: {r}"))
+        .spec;
+        let start = scratch.join("start");
+        assert_eq!(spec.chdir, start);
+        assert!(spec.read.contains(&start) && !spec.write.contains(&start));
+        assert!(eitri::fs::read_dir(b, &start).unwrap().next().is_none());
+    })
+    .unwrap();
+}
+
+/// With a view, a chat's sandbox gets the view at the path of the project, and the project's `.git` folder, and reads
+/// the project by no other way.
+#[test]
+fn the_spec_of_a_project_chat_does_not_read_the_project_itself() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        for dir in ["wt/.git", "view"] {
+            eitri::fs::create_dir_all(b, fx.p(dir)).unwrap();
+        }
+        let env = fx.env();
+        let ctx = context_for(b, &env, None);
+        let shape = SessionShape {
+            sid: "S4".into(),
+            cwd: fx.p("wt"),
+            write: vec![],
+            read: vec![fx.p("wt")],
+            net: crate::NetCell::ProviderOnly,
+            sockets: vec![],
+            browser: None,
+            resume: None,
+            view: Some(fx.p("view")),
+        };
+        let scratch = crate::scratch_dir(b, &env, "S4").unwrap();
+        let plan = las::LaunchPlan {
+            argv: vec!["/bin/sh".into()],
+            env: vec![],
+            session_meta: None,
+            protected_ro: vec![],
+            login_dir: None,
+            enforced: las::Enforced::Yes,
+            gateway: false,
+            trace: None,
+            ro_files: Vec::new(),
+            gateway_url_env: Vec::new(),
+            secrets_bus: false,
+            starts_apart: false,
+        };
+        let (tier, target) = (Tier::Full, Target::LinuxBwrap);
+        let on = crate::On { b, tier, target };
+        let spec = session_spec(b, on, &env, &ctx, &plan, &shape, &scratch)
+            .unwrap_or_else(|r| panic!("refused: {r}"))
+            .spec;
+        assert!(!spec.read.contains(&fx.p("wt")), "{:?}", spec.read);
+        assert!(!spec.write.contains(&fx.p("wt")), "{:?}", spec.write);
+        let on_project: Vec<_> = spec
+            .binds
+            .iter()
+            .filter(|bind| bind.dest.starts_with(fx.p("wt")))
+            .map(|bind| (bind.source.clone(), bind.dest.clone()))
+            .collect();
+        assert_eq!(
+            on_project,
+            [
+                (fx.p("view"), fx.p("wt")),
+                (fx.p("wt/.git"), fx.p("wt/.git"))
+            ]
+        );
+    })
+    .unwrap();
+}
+
+// [D] pure: the spec of an Antigravity CLI session, in both tiers, never names the user's session bus: with a key it
+// names no bus, and without one the only bus is the guard of its keyring entry, in the session's folder.
+#[test]
+fn an_antigravity_session_never_gets_the_users_session_bus() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         eitri::fs::create_dir_all(b, fx.p("wt")).unwrap();
@@ -551,6 +681,7 @@ fn an_antigravity_session_gets_no_session_bus() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let scratch = crate::scratch_dir(b, &env, "S3").unwrap();
         let agy = hattr::profiles::AgentProfile {
@@ -573,10 +704,46 @@ fn an_antigravity_session_gets_no_session_bus() {
             &norn::matrix::Effective::default(),
         );
         plan.login_dir = None;
+        let keyless = las::plan(
+            &hattr::profiles::AgentProfile {
+                env: vec![],
+                ..agy.clone()
+            },
+            runstav::methods::matrix::Role::Chat,
+            &norn::matrix::Effective::default(),
+        );
         for (tier, target) in [
             (Tier::Full, Target::LinuxBwrap),
             (Tier::Reduced, Target::LinuxReduced),
         ] {
+            let guarded = session_spec(
+                b,
+                crate::On { b, tier, target },
+                &env,
+                &ctx,
+                &las::LaunchPlan {
+                    login_dir: None,
+                    ..keyless.clone()
+                },
+                &shape,
+                &scratch,
+            )
+            .unwrap_or_else(|r| panic!("refused: {r}"))
+            .spec;
+            let bus = run.join("secrets.sock");
+            let named: Vec<&str> = guarded
+                .env
+                .iter()
+                .filter(|(k, _)| k == "DBUS_SESSION_BUS_ADDRESS")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(
+                named,
+                [format!("unix:path={}", bus.display())],
+                "{target:?}"
+            );
+            assert!(guarded.sockets.contains(&bus), "{:?}", guarded.sockets);
+            assert!(!guarded.sockets.contains(&fx.p("run/bus")));
             let spec = session_spec(
                 b,
                 crate::On { b, tier, target },
@@ -631,6 +798,7 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
             sockets: vec![key.clone()],
             browser: None,
             resume: None,
+            view: None,
         };
         let plan = browser_plan(vec![]);
         let scratch = crate::scratch_dir(b, &env, "S4").unwrap();
@@ -739,6 +907,7 @@ fn the_hub_owned_cli_homes_are_open_inside_the_closed_state_dir_and_nothing_besi
             layers: Layers::for_target(Target::LinuxBwrap),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         };
@@ -779,6 +948,7 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let scratch = crate::scratch_dir(b2, &env, "S5").unwrap();
         let built = session_spec(
@@ -855,6 +1025,7 @@ fn browser_spec_shape() {
             sockets: vec![],
             browser: Some(b),
             resume: None,
+            view: None,
         };
         // an editor's endpoint and a display are dropped
         let plan = browser_plan(vec![
@@ -1178,6 +1349,7 @@ fn past_fixture(
         sockets: vec![],
         browser: None,
         resume: None,
+        view: None,
     };
     let scratch = fx.p(&format!("t/{sid}"));
     eitri::fs::create_dir_all(b, &scratch).unwrap();
@@ -1470,6 +1642,7 @@ fn hub_home_fixture(
         sockets: vec![],
         browser: None,
         resume: None,
+        view: None,
     };
     let scratch = fx.p(&format!("t/{sid}"));
     eitri::fs::create_dir_all(b, &scratch).unwrap();

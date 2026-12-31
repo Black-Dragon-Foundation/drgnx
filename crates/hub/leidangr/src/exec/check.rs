@@ -595,6 +595,8 @@ impl<H: Host> Submits<'_, H> {
             .as_deref()
             .map_or_else(|| self.top.to_path_buf(), |d| self.top.join(d));
         let ask = Ask {
+            question: super::ask::question_of(&(&dir, &pl.stage, &pl.argv, &pl.image, job.timing)),
+            start: super::ask::new_start(),
             argv: pl.argv.clone(),
             cwd: Some(dir.clone()),
             heavy: job.heavy,
@@ -644,7 +646,7 @@ impl<H: Host> Submits<'_, H> {
             } else {
                 norn::matrix::Action::CodeEdit
             };
-            gate_session_job(self.f, self.call, &dir, &pl.argv, action).await?;
+            gate_session_job(self.f, self.call, &dir, action, &ask).await?;
         }
         job_keys(self.f, self.call, self.c, &ask, &dir).await?;
         // the stage's `machine` pins it; the project file named it, not the user

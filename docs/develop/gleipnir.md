@@ -202,6 +202,26 @@ this returns.
   `--result`. A refusal exits 3, otherwise the child's code; rows judge by the result file alone, since a child may
   exit 3 itself.
 
+## The private view
+
+A chat in a project reads its project on Linux through a read-only FUSE file system (`gleipnir::view`, mounted by
+`gleipnir::view::serve` with the `fuser` crate) that the sandbox binds at the project's path. The hub starts one process
+for it for each session (`drgnx private-view serve --root R --at A`, `skyggna::private_view`) and ends it with the
+session (`einherjar::view_server`). The project's `.git` folder is bound as it is, so git stays fast.
+
+- **At each open** the process opens the file with no link followed, takes the path of what it opened and asks the rule:
+  the names of secret files (`stig::secret`) and the user's deny list, which the hub gives it (`SharedDeny::of_hub`, one
+  look through the hub for each question). No word from the hub, or a list that cannot be read, refuses the open.
+- **The kernel keeps no permission.** A file's name and attributes live for no time; only a folder's name is kept for
+  1 s. On a change of the list the process drops the text of the open files.
+- **One owner.** The session owns the view. When the process ends by itself, the hub ends the agent's program. The start
+  of the hub removes every view that an earlier hub left below the runtime folder.
+- **No view, no chat.** Without the full sandbox, `/dev/fuse` or `fusermount3`, or with a deny list that cannot be read,
+  a chat in a project does not start.
+
+On macOS there is no view. The spec has `private`: patterns below one folder that the profile refuses, with every clone
+of a file below that folder (the pure code; a chat does not use it yet).
+
 ## The spec
 
 `gleipnir::Spec` (`src/spec.rs`) says what a sandboxed program may see, as plain data. Its JSON form refuses unknown

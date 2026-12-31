@@ -1,4 +1,4 @@
-//! The adapter table (spec §9.4): `etc/debug-adapters.toml`, read as TOML data only (nothing is evaluated), maps a
+//! The adapter table (spec §9.4): the `adapters` of the extensions' folders, data only (nothing is evaluated), maps a
 //! launch.json `type` to an adapter, says how to find it (a program on `PATH`, a file in drgnx's tools folder, a Python
 //! module in the tools venv) and how to start it (stdio, or TCP on a free port on 127.0.0.1 the hub picks).
 
@@ -6,9 +6,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-
-/// The table drgnx ships.
-pub const BUILTIN: &str = include_str!("../../../../etc/debug-adapters.toml");
 
 /// The table format this hub reads.
 const SCHEMA: u32 = 1;
@@ -66,6 +63,17 @@ pub struct Adapter {
     pub install: Option<Value>,
     #[serde(default)]
     pub not_built_in: bool,
+    /// See [`skald::manifest::Adapter`].
+    #[serde(default)]
+    pub records: bool,
+    #[serde(default)]
+    pub memory: bool,
+    #[serde(default)]
+    pub thread: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub helpers: Vec<String>,
 }
 
 impl From<&skald::manifest::Adapter> for Adapter {
@@ -89,6 +97,11 @@ impl From<&skald::manifest::Adapter> for Adapter {
             defaults: a.defaults.clone(),
             install: a.install.as_ref().map(skald::manifest::Install::to_json),
             not_built_in: a.not_built_in,
+            records: a.records,
+            memory: a.memory,
+            thread: a.thread.clone(),
+            value: a.value.clone(),
+            helpers: a.helpers.clone(),
         }
     }
 }
@@ -124,19 +137,24 @@ impl Table {
         Ok(Table(file.adapter))
     }
 
-    /// drgnx's own table: the adapters of `etc/debug-adapters.toml` (the ones no pack owns), then those of the
-    /// built-in packs.
+    /// drgnx's own table: the adapters of the built-in extensions.
     pub fn builtin() -> Table {
-        let mut t = Table::read(BUILTIN.as_bytes()).expect("etc/debug-adapters.toml reads");
+        let mut t = Table(Vec::new());
         for m in skald::builtin::manifests() {
-            t = t.with_pack(m);
+            t = t.with(m, true);
         }
         t
     }
 
     /// This table and the adapters PACK's manifest names (an installed pack's, or a fixture's): a launch type another
     /// entry serves stays with the first.
-    pub fn with_pack(mut self, pack: &skald::Manifest) -> Table {
+    ///
+    /// It is not of drgnx's own: what of it would run in the user's program or as drgnx's helper is left out.
+    pub fn with_pack(self, pack: &skald::Manifest) -> Table {
+        self.with(pack, false)
+    }
+
+    fn with(mut self, pack: &skald::Manifest, ours: bool) -> Table {
         for a in &pack.adapters {
             if !a
                 .types
@@ -144,7 +162,13 @@ impl Table {
                 .any(|t| self.0.iter().any(|x| x.types.contains(t)))
                 && self.by_id(&a.id).is_none()
             {
-                self.0.push(Adapter::from(a));
+                let mut adapter = Adapter::from(a);
+                if !ours {
+                    adapter.thread = None;
+                    adapter.value = None;
+                    adapter.helpers.clear();
+                }
+                self.0.push(adapter);
             }
         }
         self
@@ -170,7 +194,7 @@ impl Table {
                     .flat_map(|a| a.types.iter().map(String::as_str))
                     .collect();
                 Err(villa::Error::invalid(format!(
-                    "no debug adapter for the type \"{ty}\"; drgnx knows {} (debugpy among them); add one in the setting debug.adapters",
+                    "no extension here knows the debugger \"{ty}\" (known: {}); add its adapter in the setting debug.adapters",
                     known.join(", ")
                 )))
             }
@@ -359,9 +383,7 @@ mod pack_tests {
         "codelldb",
         "java",
         "flutter",
-        "godot",
         "xdebug",
-        "ocamlearlybird",
     ];
 
     #[test]
@@ -372,7 +394,7 @@ mod pack_tests {
         let mut old = OLD_IDS.to_vec();
         old.sort_unstable();
         assert_eq!(ids, old);
-        // the language ones come from their packs, the rest from the file
+        // each comes from a folder; godot and ocamlearlybird, which drgnx could not start, are gone
         for (id, pack) in [
             ("debugpy", "python"),
             ("js-debug", "javascript"),
@@ -380,15 +402,14 @@ mod pack_tests {
             ("xdebug", "php"),
             ("java", "java"),
             ("netcoredbg", "csharp"),
+            ("lldb-dap", "c"),
+            ("gdb", "c"),
+            ("codelldb", "c"),
         ] {
             let m = skald::builtin::get(pack).unwrap();
             assert!(
                 m.adapters.iter().any(|a| a.id == id),
                 "{id} is in the {pack} pack"
-            );
-            assert!(
-                !BUILTIN.contains(&format!("id = \"{id}\"")),
-                "{id} left etc/debug-adapters.toml"
             );
         }
         // what the picker and the installer read is unchanged

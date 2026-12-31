@@ -461,6 +461,23 @@ async fn private_words<J: Judge + ?Sized>(
     Some(private)
 }
 
+/// Whether TEXTS, written in CWD, name a private file. True also when the files cannot be looked at or judged: a
+/// caller that may not store private text stores nothing then.
+pub(crate) async fn names_private<J: Judge + ?Sized>(
+    host: Option<&J>,
+    cwd: PathBuf,
+    texts: Vec<String>,
+) -> bool {
+    private_words(host, cwd, texts)
+        .await
+        .is_none_or(|private| !private.is_empty())
+}
+
+/// [`names_private`] of a job of the runners, whose folder is ROOT: what its card may keep.
+pub async fn names_private_file(host: &dyn Host, root: PathBuf, texts: Vec<String>) -> bool {
+    names_private(Some(host), root, texts).await
+}
+
 /// TEXT for another agent: without the secrets that it holds, and with no name of a private file.
 fn told_string(text: &str, private: &[String]) -> String {
     let mut out = fylgja::transcript::redact(text);

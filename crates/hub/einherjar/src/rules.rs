@@ -19,6 +19,7 @@ use crate::dispatch::Caller;
 pub mod behind;
 pub mod card;
 pub mod list;
+pub mod past;
 #[cfg(test)]
 mod tests;
 

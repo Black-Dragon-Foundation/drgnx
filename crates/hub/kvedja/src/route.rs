@@ -72,6 +72,8 @@ pub const COMMANDS: &[&str] = &[
     "debug-lsp-mock",
     "embed-worker",
     "hrafn-parse",
+    "agy-guard",
+    "private-view",
     "service",
     "recording",
     "store",

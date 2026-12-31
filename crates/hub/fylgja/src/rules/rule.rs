@@ -270,11 +270,14 @@ impl Rule {
             warns.push("It reads, and runs programs that this repository's git settings name.");
         }
         if starts.iter().any(|w| {
-            w.first() == Some(&"rg")
-                || (w.first() == Some(&"git")
-                    && w.get(1)
-                        .is_some_and(|c| matches!(*c, "diff" | "log" | "show")))
+            w.first() == Some(&"git")
+                && w.get(1)
+                    .is_some_and(|c| matches!(*c, "diff" | "log" | "show"))
         }) {
+            warns.push("It can also show text of private files that are in git's history.");
+        }
+        // on Linux a chat reads the folder through a view that keeps private files back; elsewhere nothing does yet
+        if !cfg!(target_os = "linux") && starts.iter().any(|w| w.first() == Some(&"rg")) {
             warns.push("It can also show text of private files that git does not ignore.");
         }
         warns

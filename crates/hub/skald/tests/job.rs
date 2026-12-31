@@ -134,6 +134,74 @@ fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
     .unwrap();
 }
 
+/// etc/extensions-repos.sh: the histories of our repositories go on, and what it refuses (extensions-repos.sh says
+/// each case).
+#[test]
+fn the_repositories_of_our_extensions_keep_their_history() {
+    saman::entry(|b| {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let out = draugr::run(
+            b,
+            draugr::Spec {
+                program: "bash".into(),
+                args: vec![
+                    here.join("tests/extensions-repos.sh").into(),
+                    here.join("../../..").into(),
+                ],
+                env: draugr::env::build(&["PATH", "TMPDIR"], &[], &[]),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: Vec::new(),
+                new_session: false,
+            },
+            std::time::Duration::from_secs(120),
+        )
+        .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}\n{}", out.stderr_text());
+    })
+    .unwrap();
+}
+
+/// The jobs' fetch of parser sources (test/packs/extensions-fetch.sh) makes the same hash, also for an executable file
+/// and a name with a space.
+#[test]
+fn the_fetch_script_makes_the_same_tree_hash() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        eitri::fs::create_dir_all(b, d.path().join("a")).unwrap();
+        eitri::replace_file(b, &d.path().join("a/b file.txt"), b"hi\n").unwrap();
+        eitri::replace_file(b, &d.path().join("c.sh"), b"x\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        eitri::fs::set_permissions(
+            b,
+            d.path().join("c.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/packs/extensions-fetch.sh");
+        let out = draugr::run(
+            b,
+            draugr::Spec {
+                program: "bash".into(),
+                args: vec![script.into(), "--tree".into(), d.path().into()],
+                env: draugr::env::build(&["PATH"], &[], &[]),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: Vec::new(),
+                new_session: false,
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+        assert!(out.status.success(), "{}", out.stderr_text());
+        let said = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(said.trim(), tree_hash(b, d.path()).unwrap());
+    })
+    .unwrap();
+}
+
 /// The hash's lines must say one tree only, and the same one where names fold case: a name with a newline or a `\`, and
 /// two names that differ only in case, are refused.
 #[test]

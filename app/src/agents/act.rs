@@ -259,6 +259,7 @@ impl App {
             | "agent.again-project"
             | "agent.rule-wide"
             | "agent.rule-exact"
+            | "agent.rule-history"
             | "agent.rule-place-0"
             | "agent.rule-place-1"
             | "agent.rule-place-2" => self.allow_again(os, id, &row),
@@ -1384,6 +1385,12 @@ agent_command!(
     "agent.rule-exact",
     "Only this command",
     "The rule of the project covers only this command.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-history",
+    "Show the commands",
+    "Show which of your answers of the last 7 days the rule of the project would have given.",
     KeyOnly
 );
 agent_command!(
