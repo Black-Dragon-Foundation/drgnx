@@ -32,8 +32,10 @@ fn run(test: impl AsyncFnOnce(&Front, PathBuf)) {
         saman::block_on_current(async {
             let f = front(d.path()).await;
             test(&f, d.path().to_path_buf()).await;
-        });
-    });
+        })
+        .unwrap();
+    })
+    .unwrap();
 }
 
 // Proves: an agent gets the reason why no type is known, and what turns a server on.
