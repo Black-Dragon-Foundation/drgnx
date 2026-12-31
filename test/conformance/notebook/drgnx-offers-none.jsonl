@@ -1,0 +1,9 @@
+{"scenario": "notebook/drgnx-offers-none", "requires": ["v1"], "doc": "drgnx ships no notebook: notebook/open and notebook/save are refused with one sentence, and no file is written."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/n.ipynb", "text": "{}"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "notebook/open", "params": {"path": "$ROOT/n.ipynb"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "no-method", "message": "drgnx has no notebook: it comes as an extension. A .ipynb file opens as text."}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "notebook/save", "params": {"id": "n"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "no-method"}}, "within_ms": 10000}

@@ -468,6 +468,16 @@ say.
 - Tests: `test/conformance/` rows for the wire; `debug::tests_*` in the hub; the `debug-mock` adapter (a test-hooks
   build) serves the console's groups and these answers.
 
+### Marks in the gutter (the new editor)
+
+The app makes the marks of all open files from what Run and Debug holds, each turn (`app/src/debug/marks.rs`), and
+gives them to the views at once (`mynd`, `Documents::set_marks`). The views keep no other copy, so a mark cannot stay
+after its breakpoint or stop is gone. A file with marks has the column (18 px, left of the change bar); a file of the
+project has it while the project has a breakpoint or a session. A press in the column sends `add` or `remove`
+(`debug/breakpoints`). Not in the new editor yet: the faint dot under the mouse, the right-click menu of the column, a
+breakpoint that moves to the adapter's line, inline values and the exception card. The rest of this part of the page
+says what the classic editor did.
+
 ### The stopped line (spec §5)
 
 The hub sends each `debug-frame` to every client:

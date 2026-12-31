@@ -1,5 +1,8 @@
 # Jupyter notebooks
 
+**drgnx offers no notebook now.** The hub refuses each `notebook/*` method with one sentence, and a `.ipynb` file opens
+as text. The notebook comes as an extension; `bok` and its tests stay. What follows says how the parts work.
+
 `hrafn::notebook` reads and writes `.ipynb` files (nbformat 4.x) **without changing a byte nobody edited**, gives the editor
 the one text a notebook buffer holds, and chunks each cell by its language's pack. The kernel and the view come later (the
 design is in the org folder: `docs/specs/drgnx/2026-11-14-jupyter-tier1-design.md`).

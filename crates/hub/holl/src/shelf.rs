@@ -74,6 +74,8 @@ pub struct Shelf {
     /// The list that came with the release.
     release: Option<PathBuf>,
     dirs: OnceLock<Dirs>,
+    /// The languages for which the download had a newer text at the hub's start.
+    newer: OnceLock<BTreeSet<String>>,
     held: Mutex<Held>,
     ops: AtomicU64,
     turns: tokio::sync::Semaphore,
@@ -88,6 +90,7 @@ impl Shelf {
             keys: keys.to_vec(),
             release,
             dirs: OnceLock::new(),
+            newer: OnceLock::new(),
             held: Mutex::default(),
             ops: AtomicU64::new(1),
             turns: tokio::sync::Semaphore::new(AT_ONCE),
@@ -112,6 +115,14 @@ impl Shelf {
                 Err(e) => tracing::warn!("extensions: the older install: {}", e.message()),
             }
             skald::builtin::open(b, &dirs.data, &dirs.config, Some(release));
+            if let Ok(record) = store::read(b, &dirs.config)
+                && self
+                    .newer
+                    .set(skald::adopt::newer_held(b, release, &record))
+                    .is_err()
+            {
+                tracing::warn!("the extensions are open already");
+            }
         }
         skald::operate::discard(
             b,
@@ -235,6 +246,8 @@ impl Shelf {
                         .filter(|(r, (hash, _))| r.hash == *hash)
                         .map(|(_, (_, more))| *more),
                     got: working.and(held.got.get(id).copied()),
+                    newer: installed.is_some_and(|e| e.address.is_empty())
+                        && self.newer.get().is_some_and(|n| n.contains(id)),
                 }
             })
             .collect();

@@ -1504,6 +1504,16 @@ impl App {
         }
     }
 
+    /// Each file that shows its text in a tab, with its document.
+    pub(crate) fn file_texts(&self) -> impl Iterator<Item = (&Path, DocId)> {
+        self.panes.files.iter().filter_map(|(path, file)| {
+            let Shows::Text(doc) = &file.shows else {
+                return None;
+            };
+            Some((path.as_path(), *doc))
+        })
+    }
+
     /// The view of tab TAB, once its file is ready.
     pub(crate) fn view_of_tab(&self, tab: TabId) -> Option<Obj<ViewModel>> {
         self.panes.tabs.get(&tab.0)?.view.get()

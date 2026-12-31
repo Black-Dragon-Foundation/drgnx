@@ -238,6 +238,41 @@ impl Queue {
         .await
     }
 
+    /// `jobs why`'s paragraph on the disk of running job ID ([`super::stall`]), for connection CONN: one look at its
+    /// runner's jobs. Empty when the job waits for no disk, or the runner does not answer.
+    pub async fn stall_lines(&self, conn: u64, id: &str, now: u64) -> Vec<String> {
+        let job = id.to_string();
+        let facts = self
+            .ask_owner(move |_, _, st| {
+                let runner = st.runner_of(&job)?;
+                let names: std::collections::BTreeMap<String, String> = st
+                    .store
+                    .live()
+                    .iter()
+                    .map(|j| (j.id.clone(), j.spec.name.clone()))
+                    .collect();
+                let disk = st.disk.view(Some(&runner), now);
+                let limit = disk.first().and_then(super::super::stall::limit_of);
+                Some((runner, names, limit))
+            })
+            .await;
+        let Ok(Some((runner, names, limit))) = facts else {
+            return Vec::new();
+        };
+        let (sink, rx) = super::super::stall::one_look();
+        let what = (hofr::telemetry::Level::Job, Vec::new(), 1000);
+        let Ok(watch) = self.telemetry_watch(conn, &runner, what, sink).await else {
+            return Vec::new();
+        };
+        match stund::timeout(std::time::Duration::from_secs(3), rx).await {
+            Ok(Ok(samples)) => super::super::stall::paragraph(id, &samples, &names, limit),
+            _ => {
+                self.telemetry_unwatch(watch);
+                Vec::new()
+            }
+        }
+    }
+
     /// The job store's place on the change bus now: what `jobs/status` gives with its rows, read before them.
     pub async fn jobs_cursor(&self) -> villa::Result<straumr::Cursor> {
         self.ask_owner(|_, q, st| q.jobs_cursor_in(st)).await

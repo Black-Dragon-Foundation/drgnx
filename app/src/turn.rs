@@ -139,6 +139,7 @@ impl App {
             | self.sync_reviews()
             | self.sync_cards()
             | self.sync_find()
+            | self.sync_marks()
         {
             let drawn = self.all_dirty();
             if out == Changed::Nothing {
