@@ -288,6 +288,12 @@ impl Session {
                 s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
                 return;
             }
+            // Claude Code's own memory of this project: it writes it with no question, so the hub answers yes
+            if s.writes_own_memory(req.get("toolCall")).await && pick_allow(&options).is_some() {
+                s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options), None)
+                    .await;
+                return;
+            }
             let project = s.project_chat();
             let (mut action, facts) = classify(call.as_ref(), s.cwd_trusted().await);
             // a chat's edit of the hub's own tools goes through the pair door: `chat.project-edit` decides, not
@@ -418,8 +424,11 @@ impl Session {
                     return;
                 }
             }
+            let (hidden, place) = s.kept_of(&question, call.as_ref()).await;
             let ctx = ActionCtx {
                 facts,
+                hidden,
+                place,
                 ..ActionCtx::of_session(&s.scopes, &s.id)
             };
             let gate = s
@@ -496,6 +505,26 @@ impl Session {
     }
 
     /// TOOL as a grant reads it: what the hooks see of the call, with its raw input.
+    /// Whether TOOL writes Claude Code's own memory of this session's project ([`super::own_memory`]).
+    async fn writes_own_memory(&self, tool: Option<&Value>) -> bool {
+        if self.locked_as != Some(crate::settings::profiles::Provider::Claude) {
+            return false;
+        }
+        let Some(home) = stig::var_os(stig::HOME_VAR).filter(|h| !h.is_empty()) else {
+            return false;
+        };
+        let (login, cwd) = (
+            std::path::PathBuf::from(home).join(".claude"),
+            self.cwd.clone(),
+        );
+        let tool = tool.cloned();
+        crate::clock::blocking(move |b| {
+            super::own_memory::is_own_memory(b, &login, &cwd, tool.as_ref())
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     pub(super) fn grant_step(&self, tool: Option<&Value>) -> crate::grants::Step {
         let call = self.tool_call_info(tool);
         // a command of no kind is a command to the grants and to the list of commands that always ask
@@ -778,7 +807,11 @@ impl Session {
         let settled = self
             .writer
             .write(&crate::runner::user(), "cards/settle", move |tx| {
-                norn::write::cards::card_settle(tx, card, choice, at)
+                let settled = norn::write::cards::card_settle(tx, card, choice, at)?;
+                if settled && by_rule {
+                    norn::write::cards::card_by_rule(tx, card)?;
+                }
+                Ok(settled)
             })
             .await;
         if let Err(e) = settled {

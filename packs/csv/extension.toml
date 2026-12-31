@@ -1,0 +1,10 @@
+# What every part of the CSV extension shares.
+schema = 1
+id = "csv"
+name = "CSV"
+version = "1"
+license = "GPL-3.0-or-later"
+maintainers = ["drgnx"]
+
+[parts]
+language = "pack.toml"

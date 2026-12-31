@@ -68,6 +68,12 @@ impl HandlerSetting {
 pub struct Facts {
     pub command: Option<String>,
     pub paths: Vec<PathBuf>,
+    /// The hash of the whole request: the user's yes on its card holds for this question only. Empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
+    /// The start that asks: it uses the yes, and gives it back when a later card of the same start refuses it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start: String,
 }
 
 /// The hub's judgement of an action of a call.

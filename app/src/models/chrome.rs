@@ -39,12 +39,16 @@ tafl::model! {
         pub commit: String,
         pub ahead: u64,
         pub behind: u64,
+        /// How many files of the repository have a change (Source Control's count).
+        pub changes: u64,
         pub errors: u64,
         pub warnings: u64,
         pub tests: String,
         pub jobs: u64,
         /// The cards that wait for the user's answer.
         pub cards: u64,
+        /// `Languages 4 of 9` while they are installed, `7 languages wait` after a failure; empty: none goes on.
+        pub languages: String,
         pub hub: String,
         /// `ok`, `warn`, `error` or `muted`: the hub segment's tone.
         pub hub_tone: String,

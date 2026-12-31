@@ -1,7 +1,7 @@
 use super::*;
 
 /// Run the shell SCRIPT in DIR (a fresh repository's git config names its author), panicking on failure.
-fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
+pub(super) fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
     let out = crate::proc::Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
@@ -19,7 +19,7 @@ fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
 }
 
 /// A repository in a new folder of TMP called NAME with one commit of a.txt and b.txt.
-fn repo(b: &saman::Blocking, tmp: &Path, name: &str) -> PathBuf {
+pub(super) fn repo(b: &saman::Blocking, tmp: &Path, name: &str) -> PathBuf {
     let d = tmp.join(name);
     eitri::fs::create_dir_all(b, &d).unwrap();
     sh(
@@ -172,7 +172,7 @@ fn commit_answers_the_sha_of_the_commit_it_made() {
 }
 
 /// A shell environment with no login shell to read: git runs with the test's own environment.
-fn no_login() -> stofn::shell_env::ShellEnv {
+pub(super) fn no_login() -> stofn::shell_env::ShellEnv {
     let shell = stofn::shell_env::ShellEnv::default();
     shell.replace(vec![("SHELL".to_owned(), "/nonexistent/sh".to_owned())]);
     shell

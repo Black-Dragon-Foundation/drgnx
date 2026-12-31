@@ -15,7 +15,11 @@ use crate::frame::{App, Changed};
 const QUOTED: usize = 40;
 
 /// The name of each motion in the commands `cursor.NAME` and `select.NAME`.
-const MOTIONS: [(&str, Motion); 12] = [
+const MOTIONS: [(&str, Motion); 16] = [
+    ("line-text", Motion::LineText),
+    ("line-home", Motion::LineHome),
+    ("paragraph-up", Motion::ParagraphUp),
+    ("paragraph-down", Motion::ParagraphDown),
     ("up", Motion::Up),
     ("down", Motion::Down),
     ("left", Motion::Left),
@@ -51,6 +55,8 @@ impl App {
             "cursor.next-match" => Some(Look::Next),
             "cursor.skip-match" => Some(Look::Skip),
             "cursor.all-matches" => Some(Look::All),
+            "cursor.bracket" => Some(Look::Bracket(false)),
+            "select.bracket" => Some(Look::Bracket(true)),
             _ => None,
         };
         if let Some(look) = look {
@@ -74,6 +80,10 @@ impl App {
         let done = match id.split_once('.') {
             Some(("select", "all")) => Ok(docs.select_all(e, view)),
             Some(("select", "set-mark")) => Ok(docs.set_mark(e, view)),
+            Some(("select", "line")) => Ok(docs.select_lines(e, view)),
+            Some(("select", "paragraph")) => Ok(docs.select_paragraphs(e, view)),
+            Some(("cursor", "swap-mark")) => Ok(docs.swap_ends(e, view)),
+            Some(("cursor", "view-spot")) => Ok(docs.view_spot(e, view)),
             Some(("cursor", "add-above")) => docs.add_beside(e, view, true),
             Some(("cursor", "add-below")) => docs.add_beside(e, view, false),
             Some(("cursor", "each-line")) => docs.each_line(e, view),
@@ -88,8 +98,15 @@ impl App {
             }
             None => return Err(unknown()),
         };
-        if let Err(asked) = done {
-            return Ok(self.too_many(&asked));
+        match done {
+            Err(asked) => return Ok(self.too_many(&asked)),
+            // Escape with one cursor and nothing selected closes the find card
+            Ok(false) if id == "cursor.single" => {
+                if self.find_drop(os) {
+                    return Ok(self.all_dirty());
+                }
+            }
+            Ok(_) => {}
         }
         self.sync_chrome();
         Ok(self.dirty(os))
@@ -140,6 +157,76 @@ macro_rules! cursor_command {
     };
 }
 
+cursor_command!(
+    "cursor.line-text",
+    "Cursor to the first letter of the line",
+    "Move the cursor to the first letter of its line."
+);
+cursor_command!(
+    "select.line-text",
+    "Select to the first letter of the line",
+    "Select up to the first letter of the line."
+);
+cursor_command!(
+    "cursor.line-home",
+    "Cursor home",
+    "Move the cursor to the first letter of its line, and from there to the start."
+);
+cursor_command!(
+    "select.line-home",
+    "Select home",
+    "Select up to the first letter of the line, and from there to the start."
+);
+cursor_command!(
+    "cursor.paragraph-up",
+    "Cursor to the paragraph before",
+    "Move the cursor to the empty line above the paragraph."
+);
+cursor_command!(
+    "select.paragraph-up",
+    "Select to the paragraph before",
+    "Select up to the empty line above the paragraph."
+);
+cursor_command!(
+    "cursor.paragraph-down",
+    "Cursor to the next paragraph",
+    "Move the cursor to the empty line below the paragraph."
+);
+cursor_command!(
+    "select.paragraph-down",
+    "Select to the next paragraph",
+    "Select up to the empty line below the paragraph."
+);
+cursor_command!(
+    "cursor.bracket",
+    "Go to the other bracket",
+    "Move the cursor to the partner of its bracket, or to the end of the pair around it."
+);
+cursor_command!(
+    "select.bracket",
+    "Select to the other bracket",
+    "Select up to the partner of the bracket at the cursor."
+);
+cursor_command!(
+    "cursor.swap-mark",
+    "Go to the other end of the selection",
+    "Exchange the cursor and the other end of its selection."
+);
+cursor_command!(
+    "cursor.view-spot",
+    "Cursor to the middle of the view",
+    "Move the cursor to the middle row that shows, then to the top one, then to the bottom one."
+);
+cursor_command!(
+    "select.line",
+    "Select the line",
+    "Select the whole line; again, the next one too."
+);
+cursor_command!(
+    "select.paragraph",
+    "Select the paragraph",
+    "Select the paragraph; again, the next one too."
+);
 cursor_command!(
     "cursor.up",
     "Cursor up",

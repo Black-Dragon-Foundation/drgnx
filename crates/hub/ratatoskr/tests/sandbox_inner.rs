@@ -742,6 +742,7 @@ fn a_reduced_run_end_to_end() {
             layers: Layers::for_target(Target::LinuxReduced),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         };

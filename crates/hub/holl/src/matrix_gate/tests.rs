@@ -44,6 +44,179 @@ fn ask_commit(preset: &str, verdict: &str) -> Value {
         {"action": "commit", "column": {"role": "worker"}, "verdict": verdict}]})
 }
 
+/// Every text that `card` and `event` hold.
+fn stored_text(tx: &WTx<'_>) -> Result<String, CoordError> {
+    let all: String = tx.sql().query_row(
+        "select coalesce((select group_concat(coalesce(title, '') || coalesce(data, '')) from card), '') \
+         || coalesce((select group_concat(coalesce(summary, '') || coalesce(data, '')) from event), '')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(all)
+}
+
+#[test]
+fn two_hidden_questions_never_share_a_card() {
+    saman::block_on_current(async move {
+        let (_d, db) = db().await;
+        let g = MatrixGate::default();
+        g.apply_setting(&ask_commit("cautious", "ask")).unwrap();
+        db.write(meta(Class::System), move |tx| {
+            // one has a key in its words, one names a file of secrets, one is said to be private by its caller
+            // a made-up key, in two parts as the other fixtures are
+            let key = ctx(concat!(
+                "git commit -m token=ghp_",
+                "0123456789abcdefghij0123456789abcdef"
+            ));
+            let file = ctx("git commit --file=.env");
+            let said = ActionCtx {
+                hidden: true,
+                place: Some(json!({"project": 1, "checkout": "/p", "folder": "/p/payroll"})),
+                ..ctx("git commit -m plans")
+            };
+            let mut cards = Vec::new();
+            for c in [&key, &key, &file, &said] {
+                cards.push(g.check(tx, &who(Role::Worker), Action::Commit, c, 1.0)?);
+            }
+            let ids: std::collections::BTreeSet<i64> = cards
+                .iter()
+                .filter_map(|g| match g {
+                    Gate::Ask(id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids.len(), 4, "{cards:?}");
+            for id in &ids {
+                card_settle(tx, *id, "allow", 2.0)?;
+            }
+            let kept = stored_text(tx)?;
+            for text in ["ghp_0123", ".env", "plans", "payroll", "git commit"] {
+                assert!(!kept.contains(text), "{text}: {kept}");
+            }
+            assert!(kept.contains("a command with private text"), "{kept}");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    })
+}
+
+#[test]
+fn a_hidden_command_is_in_memory_only_and_a_lost_one_cannot_be_allowed() {
+    saman::block_on_current(async move {
+        let (_d, db) = db().await;
+        let writer = crate::coord::Writer {
+            db,
+            signals: Default::default(),
+        };
+        let g = MatrixGate::default();
+        g.apply_setting(&ask_commit("cautious", "ask")).unwrap();
+        let asking = g.clone();
+        let asked = writer
+            .db
+            .write(meta(Class::System), move |tx| {
+                let c = ctx("git commit --file=.env");
+                asking.check(tx, &who(Role::Worker), Action::Commit, &c, 1.0)
+            })
+            .await
+            .unwrap();
+        let Gate::Ask(id) = asked else {
+            panic!("{asked:?}");
+        };
+        let held = g.held_commands(&writer).await;
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].command, "git commit --file=.env");
+        assert!(!g.command_lost(&writer, id).await);
+        // after a restart the hub knows nothing of it
+        assert!(MatrixGate::default().command_lost(&writer, id).await);
+        let kept = writer
+            .db
+            .write(meta(Class::System), move |tx| {
+                card_settle(tx, id, "allow", 2.0)?;
+                stored_text(tx)
+            })
+            .await
+            .unwrap();
+        assert!(!kept.contains(".env"), "{kept}");
+        assert!(g.held_commands(&writer).await.is_empty(), "answered");
+    })
+}
+
+#[test]
+fn a_yes_on_a_jobs_card_lets_one_start_through() {
+    saman::block_on_current(async move {
+        let (_d, db) = db().await;
+        let g = MatrixGate::default();
+        g.apply_setting(&ask_commit("cautious", "ask")).unwrap();
+        db.write(meta(Class::System), move |tx| {
+            let job = |question: &str, start: &str| ActionCtx {
+                question: Some((question.to_owned(), start.to_owned())),
+                ..ctx("git commit -m x")
+            };
+            let w = who(Role::Worker);
+            let Gate::Ask(card) = g.check(tx, &w, Action::Commit, &job("q1", "s1"), 1.0)? else {
+                panic!("not asked");
+            };
+            card_settle(tx, card, "allow", 2.0)?;
+            // another question has no yes
+            let other = g.check(tx, &w, Action::Commit, &job("q2", "s2"), 3.0)?;
+            assert!(matches!(other, Gate::Ask(_)), "{other:?}");
+            let again = g.check(tx, &w, Action::Commit, &job("q1", "s3"), 3.0)?;
+            assert!(matches!(again, Gate::Allow), "{again:?}");
+            let twice = g.check(tx, &w, Action::Commit, &job("q1", "s4"), 4.0)?;
+            let Gate::Ask(next) = twice else {
+                panic!("{twice:?}");
+            };
+            assert_ne!(next, card, "one yes, one start");
+            card_settle(tx, next, "deny", 5.0)?;
+            let denied = g.check(tx, &w, Action::Commit, &job("q1", "s5"), 6.0)?;
+            assert!(matches!(denied, Gate::Never(_)), "{denied:?}");
+            // after the limit the yes is over
+            let Gate::Ask(late) = g.check(tx, &w, Action::Commit, &job("q3", "s6"), 7.0)? else {
+                panic!("not asked");
+            };
+            card_settle(tx, late, "allow", 8.0)?;
+            let after = g.check(tx, &w, Action::Commit, &job("q3", "s7"), 1.0e6)?;
+            assert!(matches!(after, Gate::Ask(_)), "{after:?}");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    })
+}
+
+#[test]
+fn the_event_line_has_no_command() {
+    saman::block_on_current(async move {
+        let (_d, db) = db().await;
+        let g = MatrixGate::default();
+        g.apply_setting(&ask_commit("cautious", "ask")).unwrap();
+        db.write(meta(Class::System), move |tx| {
+            let asked = g.check(
+                tx,
+                &who(Role::Worker),
+                Action::Commit,
+                &ctx("git commit -m x"),
+                1.0,
+            )?;
+            let Gate::Ask(id) = asked else {
+                panic!("{asked:?}");
+            };
+            card_settle(tx, id, "allow", 2.0)?;
+            let lines: String =
+                tx.sql()
+                    .query_row("select group_concat(summary, '\n') from event", [], |r| {
+                        r.get(0)
+                    })?;
+            assert!(!lines.contains("git commit"), "{lines}");
+            assert!(lines.contains(&format!("matrix: card {id}")), "{lines}");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    })
+}
+
 #[test]
 fn ask_makes_one_card_with_facts_only() {
     saman::block_on_current(async move {

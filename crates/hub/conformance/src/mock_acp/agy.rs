@@ -72,6 +72,17 @@ pub fn tune_init(answer: &mut Value) {
     answer["agentCapabilities"]["mcpCapabilities"]["http"] = json!(true);
 }
 
+/// Whether its environment gives it a Gemini API key, which it takes only by `authenticate`.
+pub fn has_key() -> bool {
+    stig::var_os("GEMINI_API_KEY").is_some_and(|v| !v.is_empty())
+}
+
+/// `--keyring`: it signs in with the entry of the keyring that its bus serves, as the real one does with no key. Only a
+/// case that gives this flag reads a bus.
+pub fn reads_keyring(argv: &[String]) -> bool {
+    argv.iter().any(|a| a == "--keyring") && !has_key()
+}
+
 /// Whether ID is a mode it knows.
 pub fn known_mode(id: &str) -> bool {
     MODES.iter().any(|(m, _)| *m == id)

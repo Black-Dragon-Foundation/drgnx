@@ -237,6 +237,13 @@ impl Hub {
             villa::Error::invalid("the call's params cannot be encoded").with_detail(e.to_string())
         })?;
         let bytes = method.len() + params.to_string().len() + 64;
+        // the hub closes a connection that sends a longer line: the one call is refused here
+        if bytes > runstav::line::MAX_CLIENT_LINE {
+            return Err(villa::Error::refused(format!(
+                "{method} is too large to send: {bytes} bytes, and the hub takes {}",
+                runstav::line::MAX_CLIENT_LINE
+            )));
+        }
         if !self.shared.bytes.reserve(bytes) {
             return Err(villa::Error::refused(
                 "too many calls wait for the hub: the queue is full",

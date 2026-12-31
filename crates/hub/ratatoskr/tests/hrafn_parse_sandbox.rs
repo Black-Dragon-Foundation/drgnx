@@ -313,6 +313,7 @@ fn the_load_check_of_a_fetched_library_runs_in_the_sandbox() {
             name: "probe".into(),
             min_abi: 14,
             queries: Vec::new(),
+            stress: None,
         };
         let launch = holl::parse_worker::check_launch_on(l);
         let start = launch(b2, &job).unwrap_or_else(|e| panic!("{e}"));
@@ -354,6 +355,7 @@ fn a_library_in_the_default_data_folder_is_checked_and_parsed() {
             name: "c-sharp".into(),
             min_abi: 14,
             queries: vec![("queries/tags.scm".into(), query)],
+            stress: None,
         };
         let start = check(b, &job).unwrap_or_else(|e| panic!("{e}"));
         let out = draugr::run(b, start.spec, Duration::from_secs(20)).unwrap();
@@ -404,6 +406,7 @@ fn the_load_check_on_the_reduced_tier_starts_nothing_and_says_why() {
             name: "c-sharp".into(),
             min_abi: 14,
             queries: Vec::new(),
+            stress: None,
         };
         let launch = holl::parse_worker::check_launch_on(l);
         match launch(b, &job) {

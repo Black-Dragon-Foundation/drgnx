@@ -333,9 +333,56 @@ pub fn exe_of(b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
     }
 }
 
+/// A running process of this user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    pub name: String,
+    /// Its command line, the arguments joined by spaces; the name where it cannot be read.
+    pub command: String,
+}
+
+/// The processes of this user, this one not among them: what a debugger can attach to. Empty where the system does
+/// not say.
+pub fn own_processes(b: &saman::Blocking) -> Vec<Process> {
+    let me = std::process::id();
+    let mut all = os::processes(b);
+    all.retain(|p| p.pid != me);
+    all
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod os {
     use std::io;
+
+    pub(super) fn processes(b: &saman::Blocking) -> Vec<super::Process> {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid takes nothing and cannot fail.
+        let me = unsafe { libc::getuid() };
+        let Ok(entries) = eitri::fs::read_dir(b, "/proc") else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|e| {
+                let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+                let dir = format!("/proc/{pid}");
+                if eitri::fs::metadata(b, &dir).ok()?.uid() != me {
+                    return None;
+                }
+                let name = proc_text(&format!("{dir}/comm")).ok()?.trim().to_owned();
+                let line = eitri::fs::read(b, format!("{dir}/cmdline")).unwrap_or_default();
+                let command = line
+                    .split(|c| *c == 0)
+                    .filter(|a| !a.is_empty())
+                    .map(String::from_utf8_lossy)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                // a kernel thread or a process that ended has no command line
+                (!command.is_empty()).then_some(super::Process { pid, name, command })
+            })
+            .collect()
+    }
 
     /// The fields of `/proc/PID/stat` from field 3 (the state) on: comm, field 2, may hold spaces and parens, so they
     /// are counted from after the last `)`.
@@ -404,6 +451,38 @@ mod os {
 #[cfg(target_os = "macos")]
 mod os {
     use std::io;
+
+    pub(super) fn processes(_b: &saman::Blocking) -> Vec<super::Process> {
+        // SAFETY: a null buffer asks for the count
+        let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        let mut pids = vec![0 as libc::c_int; n.max(0) as usize + 256];
+        let bytes = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+        // SAFETY: a buffer of BYTES bytes
+        let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        pids.truncate(got.max(0) as usize);
+        // SAFETY: getuid takes nothing and cannot fail.
+        let me = unsafe { libc::getuid() };
+        pids.into_iter()
+            .filter_map(|pid| {
+                let i = info(pid).ok()?;
+                if i.pbi_uid != me {
+                    return None;
+                }
+                let name: Vec<u8> = i
+                    .pbi_name
+                    .iter()
+                    .map(|c| *c as u8)
+                    .take_while(|c| *c != 0)
+                    .collect();
+                let name = String::from_utf8_lossy(&name).into_owned();
+                Some(super::Process {
+                    pid: u32::try_from(pid).ok()?,
+                    command: name.clone(),
+                    name,
+                })
+            })
+            .collect()
+    }
 
     fn info(pid: i32) -> io::Result<libc::proc_bsdinfo> {
         let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
@@ -489,6 +568,10 @@ mod os {
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 mod os {
     use std::io;
+
+    pub(super) fn processes(_b: &saman::Blocking) -> Vec<super::Process> {
+        Vec::new()
+    }
 
     pub(super) fn ppid(_pid: i32) -> io::Result<i32> {
         Err(io::ErrorKind::Unsupported.into())

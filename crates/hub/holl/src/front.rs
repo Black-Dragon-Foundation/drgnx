@@ -44,6 +44,7 @@ mod cut_tests;
 mod gateway_host_tests;
 #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
 mod give_back_tests;
+mod graph_call;
 mod hosts;
 pub(crate) use hosts::DumpedQueue;
 pub(crate) mod index;
@@ -52,6 +53,10 @@ mod index_host_tests;
 #[cfg(test)]
 pub(crate) mod open_projects_tests;
 mod opens;
+#[cfg(test)]
+mod route_tests;
+#[cfg(test)]
+mod routing_tests;
 mod rules;
 mod settings_methods;
 
@@ -1142,6 +1147,9 @@ impl Front {
             Params::AgentsRulesCard(p) => arm!(self.rules_card(&caller, p).await.map(|r| json!(r))),
             Params::AgentsRulesAdd(p) => arm!(self.rules_add(&caller, p).await.map(|r| json!(r))),
             Params::AgentsRulesList(p) => arm!(self.rules_list(p).await.map(|r| json!(r))),
+            Params::AgentsRulesForget(p) => {
+                arm!(self.rules_forget(&caller, p).await.map(|r| json!(r)))
+            }
             Params::AgentsRulesRemove(p) => {
                 arm!(self.rules_remove(&caller, p).await.map(|r| json!(r)))
             }
@@ -1339,6 +1347,12 @@ impl Front {
             }
             Params::GitRemoteStop(p) => laekr::git_actions::remote_stop(self, p).map(|b| json!(b)),
             Params::GitBranches(p) => arm!(laekr::git_actions::branches(p).await.map(|r| json!(r))),
+            // what Source Control shows (crate::explorer::scm)
+            p @ (Params::GitChanges(_) | Params::GitLog(_) | Params::GitBlob(_)) => arm!(
+                crate::explorer::scm::serve(self.explorer.clone(), p)
+                    .await
+                    .unwrap_or_else(|_| unserved(method))
+            ),
             // git does not say which files these wrote: each change in the repository is unsure
             Params::GitCheckout(p) => {
                 let _writing = self.writing(p.root.as_str());
@@ -1618,11 +1632,13 @@ impl Front {
             | Params::LspDiagnostics(_)
             | Params::LspFormat(_)
             | Params::LspActions(_)
+            | Params::LspRename(_)
             | Params::LspHold(_)
             | Params::ServersList(_)
             | Params::ServersStart(_)
-            | Params::ServersStop(_)) => {
-                // the arm's future takes what it names: the number, not the session
+            | Params::ServersStop(_)
+            | Params::CompleteText(_)
+            | Params::CompleteCancel(_)) => {
                 let (conn, replaced) = (s.conn, s.replaced.clone());
                 arm!(
                     crate::language_servers::serve(self, conn, replaced, p)
@@ -1635,7 +1651,18 @@ impl Front {
             | Params::PacksAdd(_)
             | Params::PacksInstall(_)
             | Params::PacksRemove(_)
-            | Params::PacksMissing(_)) => arm!(
+            | Params::PacksMissing(_)
+            | Params::ExtensionsShelf(_)
+            | Params::ExtensionsRefresh(_)
+            | Params::ExtensionsMissing(_)
+            | Params::ExtensionsInstall(_)
+            | Params::ExtensionsUpdate(_)
+            | Params::ExtensionsInspect(_)
+            | Params::ExtensionsAdd(_)
+            | Params::ExtensionsPage(_)
+            | Params::ExtensionsBack(_)
+            | Params::ExtensionsRemove(_)
+            | Params::ExtensionsStop(_)) => arm!(
                 crate::packs::serve(self, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
@@ -1648,6 +1675,7 @@ impl Front {
             | Params::SearchEmbedRetry(_)
             | Params::SearchModelDownload(_)
             | Params::SearchModelImport(_)
+            | Params::SearchTextEngine(_)
             | Params::SearchSymbolAt(_)
             | Params::SearchSymbols(_)
             | Params::SearchOutline(_)
@@ -1699,6 +1727,19 @@ impl Front {
             | Params::DebugBreakpoints(_)
             | Params::DebugRunToCursor(_)) => arm!(
                 crate::debug::wire::serve(self, &caller, p)
+                    .await
+                    .unwrap_or_else(|_| unserved(method))
+            ),
+            // what the debugger's view asks (crate::debug::view_wire)
+            p @ (Params::DebugState(_)
+            | Params::DebugProcesses(_)
+            | Params::DebugStack(_)
+            | Params::DebugChildren(_)
+            | Params::DebugEvaluate(_)
+            | Params::DebugConsole(_)
+            | Params::DebugSetValue(_)
+            | Params::DebugWatch(_)) => arm!(
+                crate::debug::view_wire::serve(self, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),
@@ -1830,39 +1871,10 @@ impl Front {
             | Params::TasksFind(_)
             | Params::TasksOutline(_)
             | Params::TasksWrite(_)
-            | Params::TasksApprove(_)) => {
-                // a card's answer that moves a mirror tells it (`mirror-state`), broadcast once the method answered
-                let told: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-                let emit: stjorn::records::worker::Emit = {
-                    let told = told.clone();
-                    Arc::new(move |name: &str, body| {
-                        saman::lock(&told).push((name.to_owned(), body))
-                    })
-                };
-                let of_deny_list = matches!(p, Params::GraphPrivacy(_));
-                let answer = crate::graph::serve(
-                    &self.writer,
-                    &self.tools,
-                    stjorn::graph::Moves {
-                        emit: Some(&emit),
-                        lane: Some(self.core.records.lane()),
-                    },
-                    self.dirs.get(),
-                    &self.settings,
-                    &caller,
-                    p,
-                )
-                .await
-                .unwrap_or_else(|_| unserved(method));
-                // the user's answer comes when what they keep out is out of the open projects
-                if of_deny_list && answer.is_ok() {
-                    self.search.deny_followed().await;
-                }
-                for (name, body) in std::mem::take(&mut *saman::lock(&told)) {
-                    self.broadcast(&name, body);
-                }
-                arm!(answer)
-            }
+            | Params::TasksApprove(_)) => arm!(self.graph_call(&caller, p, method).await),
+            Params::CardsHidden(_) => Ok(json!(runstav::methods::coord::HiddenCards {
+                cards: self.core.matrix.held_commands(&self.writer).await,
+            })),
             // the coordination writes
             p @ (Params::MessagesSend(_)
             | Params::MessagesMark(_)
@@ -1874,6 +1886,7 @@ impl Front {
             ),
         };
         if let (Some(card), Ok(_)) = (settled, &result) {
+            self.core.matrix.forget_command(card);
             Box::pin(async {
                 self.core.agents.card_settled(card).await;
                 if let Some(me) = self.tool_hub.front() {
@@ -2760,81 +2773,6 @@ pub(super) mod tests {
             assert_eq!(f.mcp.status().outside, 0);
             f.end_now().await;
         })
-    }
-
-    /// The `Params` variants `Front::line` (in FRONT, its source) hands to the handler it calls as CALL: the
-    /// `p @ (Params::A(_) | …)` group whose arm calls it.
-    fn routed<'a>(front: &'a str, call: &str) -> Vec<&'a str> {
-        let at = front
-            .find(call)
-            .unwrap_or_else(|| panic!("front.rs calls no {call}"));
-        let group = front[..at]
-            .rfind("p @ (")
-            .unwrap_or_else(|| panic!("no group before {call}"));
-        variants(&front[group..at])
-    }
-
-    /// Each `Params::NAME` TEXT names, in order.
-    fn variants(text: &str) -> Vec<&str> {
-        text.match_indices("Params::")
-            .map(|(i, m)| {
-                let rest = &text[i + m.len()..];
-                let end = rest
-                    .find(|c: char| !c.is_ascii_alphanumeric())
-                    .unwrap_or(rest.len());
-                &rest[..end]
-            })
-            .collect()
-    }
-
-    /// The variants of ROUTED that the `serve` in HANDLER (a module's source) has no arm for: they would reach no
-    /// handler at run time.
-    fn unarmed<'a>(routed: &[&'a str], handler: &str) -> Vec<&'a str> {
-        let start = handler
-            .find("pub async fn serve(")
-            .expect("the module has its serve");
-        let body = &handler[start..];
-        let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
-        routed
-            .iter()
-            .copied()
-            .filter(|v| !body.contains(&format!("Params::{v}(")))
-            .collect()
-    }
-
-    #[test]
-    fn every_method_the_front_hands_on_has_an_arm_where_it_goes() {
-        let front = include_str!("front.rs");
-        let (front, _) = front
-            .split_once("#[cfg(test)]\npub(super) mod tests")
-            .expect("front.rs has its tests");
-        let handlers = [
-            ("crate::agent_core::serve(", include_str!("agent_core.rs")),
-            (
-                "crate::graph::serve(",
-                include_str!("../../stjorn/src/graph.rs"),
-            ),
-            ("coord::serve(&self.writer", include_str!("coord.rs")),
-        ];
-        let mut all = Vec::new();
-        for (call, src) in handlers {
-            let routed = routed(front, call);
-            assert!(routed.len() > 3, "{call}: {routed:?}");
-            assert_eq!(unarmed(&routed, src), Vec::<&str>::new(), "{call}");
-            all.extend(routed);
-        }
-        // every method of the registry decodes to a variant `line` names (its match is exhaustive: the compiler
-        // checks the rest)
-        for v in Params::VARIANTS {
-            assert!(
-                all.contains(v) || front.contains(&format!("Params::{v}(")),
-                "{v}"
-            );
-        }
-        // the check bites: a variant routed to a handler with no arm for it
-        let doctored =
-            "pub async fn serve(\n    Ok(match p {\n        Params::A(p) => 1,\n    })\n}\n";
-        assert_eq!(unarmed(&["A", "B"], doctored), ["B"]);
     }
 
     /// [14a] an answer over the limit is the typed error `too-large` on its id: its size, the limit and the params of

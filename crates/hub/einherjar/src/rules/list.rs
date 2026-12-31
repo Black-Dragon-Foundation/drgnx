@@ -307,6 +307,9 @@ pub fn listed(
         })
         .collect();
     RuleList {
+        again: Vec::new(),
+        answers: 0,
+        days: 0,
         rules,
         added: Vec::new(),
     }

@@ -1,0 +1,17 @@
+# The language part of the CSV extension.
+schema = 1
+summary = "CSV support"
+
+[files]
+extensions = ["csv"]
+
+[[grammars]]
+name = "csv"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-csv"
+commit = "8a3fa76c436c7774b65318ab3471678637169398"
+tree_sha256 = "366a907c87090aeb0916152c3417332729ec69fb5f3f67f5ab8b5599a2298b3b"
+src = "csv/src"
+required = true
+
+[mode]
+generic = true

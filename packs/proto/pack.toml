@@ -1,0 +1,22 @@
+# The language part of the Protocol Buffers extension.
+schema = 1
+summary = "Protocol Buffers support"
+
+[files]
+extensions = ["proto"]
+
+[[grammars]]
+name = "proto"
+repo = "https://github.com/coder3101/tree-sitter-proto"
+commit = "68a898a1715f1b0fce0d21ae6d1f4e24c60fcb2c"
+tree_sha256 = "4952fca74b93655954cff3abd6762c1ef7c02a6877b36e89574724b546cdb433"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "//"
+block = ["/*", "*/"]

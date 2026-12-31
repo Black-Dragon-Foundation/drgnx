@@ -42,6 +42,29 @@ pub struct Ask {
     pub nice: Option<i8>,
     pub rows: Option<queue::Suite>,
     pub features: Vec<String>,
+    /// [`question_of`] the request; empty when nothing asks the user about it.
+    pub question: String,
+    /// [`new_start`] of the start that this request is.
+    pub start: String,
+}
+
+/// The hash of the whole request ASKED: two starts with the same one are the same question to the user.
+pub fn question_of(asked: &impl serde::Serialize) -> String {
+    use sha2::Digest as _;
+    let Ok(bytes) = serde_json::to_vec(asked) else {
+        return String::new();
+    };
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A name for one start that no other start of this run or of another process has.
+pub fn new_start() -> String {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{n}", std::process::id())
 }
 
 impl Ask {
@@ -126,6 +149,8 @@ impl From<&StartParams> for Ask {
                 .flat_map(|f| f.iter())
                 .map(|f| f.to_string())
                 .collect(),
+            question: question_of(p),
+            start: new_start(),
         }
     }
 }

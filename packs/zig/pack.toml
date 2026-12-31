@@ -33,3 +33,7 @@ memory = 512
 formatter = "zig"
 command = ["zig", "fmt", "--stdin"]
 standard = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "//"

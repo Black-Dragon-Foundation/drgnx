@@ -12,6 +12,14 @@
 {"do": "expect", "conn": "a", "json": {"id": 3, "error": {"code": "not-allowed"}}}
 {"do": "send", "conn": "a", "json": {"id": 4, "method": "agents/rules/add", "params": {"folder": "$ROOT/work/alpha", "command": "cargo run"}}}
 {"do": "expect", "conn": "a", "json": {"id": 4, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 11, "method": "agents/rules/forget", "params": {"folder": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "a", "json": {"id": 11, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 12, "method": "agents/rules/forget", "params": {"folder": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 12, "result": {"rules": [{"title": "cargo test"}], "again": [], "answers": 0}}}
+{"do": "send", "conn": "c", "json": {"id": 13, "method": "cards/hidden", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 13, "result": {"cards": []}}}
+{"do": "send", "conn": "a", "json": {"id": 14, "method": "cards/hidden", "params": {}}}
+{"do": "expect", "conn": "a", "json": {"id": 14, "error": {"code": "not-allowed"}}}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
 {"do": "start", "hub": "h2", "same_root_as": "h", "args": ["--agent-socket", "s1:j1"]}

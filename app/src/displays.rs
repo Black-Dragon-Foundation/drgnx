@@ -238,6 +238,15 @@ impl Displays {
         self.refresh(window).into_iter().collect()
     }
 
+    /// Window ID's zoom is Z (clamped to what a window may have): what it had in the last run.
+    pub(crate) fn set_window_zoom(&mut self, id: u64, z: f32) {
+        if let Some(slot) = self.slots.get(&id) {
+            self.screens
+                .set_window_zoom(&slot.win, clamp_level(Level::Window, z));
+            self.refresh(id);
+        }
+    }
+
     /// The app's zoom is Z (clamped to 100 % to 200 %): every window takes it.
     pub fn set_app_zoom(&mut self, z: f32) -> Vec<ScaleChange> {
         self.screens.set_app_zoom(clamp_level(Level::App, z));

@@ -7,8 +7,8 @@
 //! - [`Sealed`]: the adapter and the program inside Gleipnir's full tier with an isolated network and its own loopback
 //!   (`net.isolated.loopback`, no relay: nothing gets out), writing only the tree and the temp. The hub speaks to a
 //!   small shim on stdio ([`super::fork_mux`]) that starts the adapter inside, in the adapter's own runtime (the hub's
-//!   program and its folder stay closed to sandboxes): `etc/debug-fork-shim.py` for debugpy (one adapter per
-//!   connection: sub-processes too), `etc/debug-fork-shim.js` for js-debug (one connection to its server per session).
+//!   program and its folder stay closed to sandboxes): `debug-fork-shim.py` for debugpy (one adapter per
+//!   connection: sub-processes too), `debug-fork-shim.js` for js-debug (one connection to its server per session).
 //!   The project's `.env` files and the configuration's `envFile` are bound into the tree read-only, at their places:
 //!   the program reads them, and they are never copied.
 
@@ -26,9 +26,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// debugpy's shim.
-pub const SHIM_PY: &str = include_str!("../../../../etc/debug-fork-shim.py");
+fn shim_py() -> &'static str {
+    skald::builtin::helper("python", "debug-fork-shim.py")
+}
 /// js-debug's shim.
-pub const SHIM_JS: &str = include_str!("../../../../etc/debug-fork-shim.js");
+fn shim_js() -> &'static str {
+    skald::builtin::helper("javascript", "debug-fork-shim.js")
+}
 /// How long the sandbox has to say it started.
 pub const STATUS_WITHIN: Duration = Duration::from_secs(10);
 
@@ -41,6 +45,8 @@ pub struct DirTrees {
     pub root: PathBuf,
     /// The hub's checkpoints, for the rule of the trees that a fork's restore writes.
     checkpoints: Option<eykt::snapshot::Checkpoints>,
+    /// The user's deny list: what it keeps private now is not written into a tree.
+    deny: norn::deny::SharedDeny,
     made: Mutex<HashMap<PathBuf, BTreeMap<String, u64>>>,
 }
 
@@ -74,10 +80,15 @@ pub fn sweep(b: &saman::Blocking, root: &Path) {
 }
 
 impl DirTrees {
-    pub fn new(root: PathBuf, checkpoints: Option<eykt::snapshot::Checkpoints>) -> DirTrees {
+    pub fn new(
+        root: PathBuf,
+        checkpoints: Option<eykt::snapshot::Checkpoints>,
+        deny: norn::deny::SharedDeny,
+    ) -> DirTrees {
         DirTrees {
             root,
             checkpoints,
+            deny,
             made: Mutex::default(),
         }
     }
@@ -151,12 +162,17 @@ impl Trees for DirTrees {
                 .as_ref()
                 .ok_or_else(|| villa::Error::invalid("the store is not open yet".to_string()))?
                 .at(snap.checkpoints.clone());
+            let list = super::agent::private_list(Some(self.deny.clone())).await?;
             let r = crate::clock::blocking(move |b| {
                 let what = crate::timeline::snapshot::Restore {
                     to: &snap.tree,
                     only: None,
                     extra: &[],
-                    restorable: &|p| las::restorable(p, &[]),
+                    restorable: &|p| {
+                        let at = snap.source.join(p);
+                        let listed = list.refusal(b, &at);
+                        las::restorable(p, &[]) && norn::deny::why_private(b, &at, listed).is_none()
+                    },
                 };
                 crate::timeline::snapshot::restore_into(b, &trees, &snap.source, &target, &what)
             })
@@ -325,6 +341,7 @@ pub fn spec(b: &saman::Blocking, s: &Shape<'_>, target: Target) -> Spec {
         layers: Layers::for_target(target),
         extra_tcp_ports: vec![],
         rlimits: None,
+        private: None,
         trace: Trace::Off,
         browser: None,
     }
@@ -470,7 +487,7 @@ impl Sealer for Sealed {
         let argv: Vec<String> = match (adapter, &found) {
             ("debugpy", Found::Python(py)) => {
                 let shim = tmp.join("drgnx-debug-fork-shim.py");
-                eitri::fs::write(b, &shim, SHIM_PY)
+                eitri::fs::write(b, &shim, shim_py())
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
                 read.extend(prefix_of(b, py));
                 // the venv itself (its site-packages), besides the Python it links to
@@ -487,7 +504,7 @@ impl Sealer for Sealed {
                     .find(|p| eitri::fs::is_file(b, p))
                     .ok_or_else(|| villa::Error::invalid("node is not on PATH"))?;
                 let shim = tmp.join("drgnx-debug-fork-shim.js");
-                eitri::fs::write(b, &shim, SHIM_JS)
+                eitri::fs::write(b, &shim, shim_js())
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
                 read.extend(prefix_of(b, &node));
                 // js-debug's whole release (src/ and its dependencies)
@@ -580,7 +597,7 @@ impl Sealed {
         let block = super::ports::machine().claim(b)?;
         let ports = block.ports();
         let preload = shape.tmp.join(super::blocked::PRELOAD_NAME);
-        eitri::fs::write(b, &preload, super::blocked::PRELOAD)
+        eitri::fs::write(b, &preload, super::blocked::preload())
             .map_err(|e| villa::Error::io(format!("{}: {e}", preload.display())))?;
         let env = adapters::Env {
             path: self.path.clone(),

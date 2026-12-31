@@ -14,6 +14,11 @@
 //! - `debug_fix` (`debug.fork`): the fix's files in a fresh fork of the run, run to its end against the predicate; only
 //!   a pass is offered (the `debug-investigation` event's `fix`, which the editor shows as a card).
 //!
+//! **One door for `debug_read`.** Every answer of it is judged when it is read, as the deny list and the names of secret
+//! files are then: of a private file it gives no source, no values and no path, and a list that cannot be read is an
+//! error. An agent reads only the sessions and runs of its own project. The user's own views ask nothing. A private text
+//! that the program read into a variable of a normal file cannot be known by its path.
+//!
 //! The edit history (`history/*`) is not reachable from here: agents act on forks.
 
 use super::fork::{RunEnd, Watch};
@@ -24,8 +29,148 @@ use runstav::methods::debug_fork::{DebugFork, DebugForkAt, DebugForkChange, Debu
 use runstav::methods::debug_runs::{DebugRunGet, DebugRunStop, DebugRunsList};
 use runstav::methods::matrix::Action;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use stofn::caller::Caller;
+
+/// What stands in the place of a private file's path.
+pub(crate) const PRIVATE_FILE: &str = "a private file";
+
+/// The user's deny list as it is now; an error while it cannot be read.
+pub(crate) async fn private_list(
+    deny: Option<norn::deny::SharedDeny>,
+) -> villa::Result<Arc<norn::deny::DenyList>> {
+    let deny = deny.ok_or_else(|| villa::Error::unavailable("the deny list is not ready yet"))?;
+    deny.look()
+        .await
+        .search()
+        .map_err(|e| villa::Error::unavailable(format!("the deny list cannot be read: {e}")))
+}
+
+/// Every file that V names: each `path`, and the `unsaved` files of a run.
+fn named_in(v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Object(o) => {
+            for (key, v) in o {
+                match (key.as_str(), v) {
+                    ("path", Value::String(p)) => {
+                        out.insert(p.clone());
+                    }
+                    ("unsaved", Value::Array(all)) => {
+                        out.extend(all.iter().filter_map(|p| p.as_str().map(str::to_owned)));
+                    }
+                    _ => named_in(v, out),
+                }
+            }
+        }
+        Value::Array(all) => all.iter().for_each(|v| named_in(v, out)),
+        _ => {}
+    }
+}
+
+/// Of the files that V names, those that LIST or their own name keep private.
+pub(crate) async fn private_in(
+    list: Arc<norn::deny::DenyList>,
+    v: &Value,
+) -> villa::Result<BTreeSet<String>> {
+    let mut named = BTreeSet::new();
+    named_in(v, &mut named);
+    crate::clock::blocking(move |b| {
+        named.retain(|p| {
+            let path = Path::new(p);
+            let listed = list.refusal(b, path);
+            norn::deny::why_private(b, path, listed).is_some()
+        });
+        named
+    })
+    .await
+    .map_err(|e| villa::Error::invalid(e.to_string()))
+}
+
+fn touches(v: &Value, private: &BTreeSet<String>) -> bool {
+    let mut named = BTreeSet::new();
+    named_in(v, &mut named);
+    !named.is_disjoint(private)
+}
+
+/// The private names of V give way to [`PRIVATE_FILE`], and no text stays beside one.
+fn hide_names(v: &mut Value, private: &BTreeSet<String>) {
+    match v {
+        Value::Object(o) => {
+            if o.get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|p| private.contains(p))
+            {
+                o.insert("path".into(), PRIVATE_FILE.into());
+                if let Some(name) = o.get_mut("name") {
+                    *name = PRIVATE_FILE.into();
+                }
+                if let Some(text) = o.get_mut("text") {
+                    *text = Value::Null;
+                }
+            }
+            for (key, v) in o.iter_mut() {
+                if key == "unsaved" {
+                    for p in v.as_array_mut().into_iter().flatten() {
+                        if p.as_str().is_some_and(|p| private.contains(p)) {
+                            *p = PRIVATE_FILE.into();
+                        }
+                    }
+                } else {
+                    hide_names(v, private);
+                }
+            }
+        }
+        Value::Array(all) => all.iter_mut().for_each(|v| hide_names(v, private)),
+        _ => {}
+    }
+}
+
+/// `debug_read`'s answer WHAT as an agent gets it when PRIVATE are the private files it names: no value of a stop or a
+/// hit in one of them, and none of their names. RAN_PRIVATE: a fork's run stopped or probed in a private file.
+pub(crate) fn hide(what: &str, v: &mut Value, private: &BTreeSet<String>, ran_private: bool) {
+    if private.is_empty() && !ran_private {
+        return;
+    }
+    match what {
+        "sessions" => {
+            for s in v["sessions"].as_array_mut().into_iter().flatten() {
+                if touches(&s["stop"], private) {
+                    s["stop"]["locals"] = Value::Null;
+                }
+            }
+        }
+        "run" => {
+            for lane in v["lanes"].as_array_mut().into_iter().flatten() {
+                if touches(lane, private) {
+                    lane["hits"] = json!([]);
+                }
+            }
+        }
+        "stop" if touches(v, private) => {
+            v["capture"]["scopes"] = json!([]);
+            v["capture"]["description"] = Value::Null;
+            v["heaps"] = json!([]);
+        }
+        "fork" if ran_private || touches(v, private) => {
+            for key in ["locals", "value"] {
+                if let Some(x) = v["now"].get_mut(key) {
+                    *x = Value::Null;
+                }
+            }
+            if let Some(lanes) = v.get_mut("lanes") {
+                *lanes = json!([]);
+            }
+            if let Some(first) = v["matched"].get_mut("first") {
+                *first = Value::Null;
+            }
+        }
+        _ => {}
+    }
+    hide_names(v, private);
+}
 
 /// The hub's hypotheses so far: a new one's number.
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -36,6 +181,13 @@ pub const FIX_LIMIT: Duration = Duration::from_secs(120);
 /// The matrix row that gates tool OP with ARGS.
 pub fn action_of(op: &str, args: &Value) -> Option<Action> {
     Some(match op {
+        // a heap graph of an expression evaluates it in the program: the same as `debug_live`'s evaluate
+        "debug_read"
+            if args.get("what").and_then(Value::as_str) == Some("heap")
+                && args.get("expr").is_some_and(|e| !e.is_null()) =>
+        {
+            Action::DebugLiveEval
+        }
         "debug_read" | "debug_hypothesis" => Action::DebugRead,
         "debug_start" => Action::DebugRun,
         "debug_probe" => Action::DebugProbe,
@@ -177,7 +329,7 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
     f.gate(sid, op, a, &args).await?;
     stages.at("the matrix gate");
     let v = match op {
-        "debug_read" => read(f, &args).await?,
+        "debug_read" => read(f, sid, &args).await?,
         "debug_probe" => probe(f, sid, &args).await?,
         "debug_fork" => fork(f, sid, &args).await?,
         "debug_live" => live(f, &args).await?,
@@ -259,22 +411,93 @@ async fn runs(f: &dyn Host, p: Params) -> villa::Result<Value> {
     }
 }
 
-async fn read(f: &dyn Host, args: &Value) -> villa::Result<Value> {
+/// ROOT, when it is of session SID's project.
+async fn mine<'a>(f: &dyn Host, sid: &str, root: &'a str) -> villa::Result<&'a str> {
+    if f.same_project(sid, root).await {
+        Ok(root)
+    } else {
+        Err(villa::Error::refused(
+            "an agent reads only the debugger sessions and runs of its own project",
+        ))
+    }
+}
+
+/// `debug_read`: the answer of [`read_all`] through the one door.
+async fn read(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
+    let what = arg(args, "what")?;
+    let list = private_list(f.deny()).await?;
+    let mut v = read_all(f, sid, args, &list).await?;
+    // a fork's values may come from any place its run went
+    let ran = match (what, v["run"].as_str()) {
+        ("fork", Some(run)) => {
+            let info = forks(f)?.recorded_on(run).await?;
+            let paths = info.stops.iter().map(|s| &s.path);
+            let paths = paths.chain(info.probes.iter().map(|p| &p.path));
+            Value::Array(paths.map(|p| json!({"path": p})).collect())
+        }
+        _ => Value::Null,
+    };
+    let ran_private = !private_in(list.clone(), &ran).await?.is_empty();
+    let private = private_in(list, &v).await?;
+    hide(what, &mut v, &private, ran_private);
+    if what == "run" {
+        v["strip"] = json!(super::strip::rows(&v, 0, None));
+    }
+    Ok(v)
+}
+
+/// The recorded run RUN, its first COUNT stops.
+async fn run_get(f: &dyn Host, run: &str, count: u32) -> villa::Result<Value> {
+    let p = DebugRunGet {
+        run: run.to_owned(),
+        from: 0,
+        count,
+        current: None,
+    };
+    runs(f, Params::DebugRunGet(p)).await
+}
+
+/// What `debug_read` reads for session SID, before the door.
+async fn read_all(
+    f: &dyn Host,
+    sid: &str,
+    args: &Value,
+    list: &Arc<norn::deny::DenyList>,
+) -> villa::Result<Value> {
     let d = f.debug().debug()?;
     match arg(args, "what")? {
-        "sessions" => Ok(json!({"sessions": d.list().into_iter().map(|(id, parent)| {
-            let stop = d.stop_of(&id).map(|s| json!({
-                "epoch": s.epoch, "thread": s.thread, "reason": s.reason,
-                "frames": s.frames.iter().take(5).collect::<Vec<_>>(),
-                "locals": s.scopes.first().and_then(|v| v.variables.clone()),
-            }));
-            json!({"debug_session": id, "parent": parent, "root": d.root_of(&id), "stop": stop})
-        }).collect::<Vec<_>>()})),
+        "sessions" => {
+            let mut all = Vec::new();
+            for (id, parent) in d.list() {
+                let Some(root) = d.root_of(&id) else { continue };
+                if !f.same_project(sid, &root).await {
+                    continue;
+                }
+                let stop = d.stop_of(&id);
+                // judged by every frame, though only the first five are given
+                let frames = json!(stop.as_ref().map(|s| &s.frames));
+                let kept = !private_in(list.clone(), &frames).await?.is_empty();
+                let stop = stop.map(|s| {
+                    let locals = (!kept)
+                        .then(|| s.scopes.first().and_then(|v| v.variables.clone()))
+                        .flatten();
+                    json!({
+                        "epoch": s.epoch, "thread": s.thread, "reason": s.reason,
+                        "frames": s.frames.iter().take(5).collect::<Vec<_>>(),
+                        "locals": locals,
+                    })
+                });
+                all.push(
+                    json!({"debug_session": id, "parent": parent, "root": root, "stop": stop}),
+                );
+            }
+            Ok(json!({"sessions": all}))
+        }
         "runs" => {
             runs(
                 f,
                 Params::DebugRunsList(DebugRunsList {
-                    root: arg(args, "root")?.to_owned(),
+                    root: mine(f, sid, arg(args, "root")?).await?.to_owned(),
                     limit: args.get("limit").and_then(Value::as_u64).map(|n| n as u32),
                     cursor: args
                         .get("cursor")
@@ -285,18 +508,13 @@ async fn read(f: &dyn Host, args: &Value) -> villa::Result<Value> {
             .await
         }
         "run" => {
-            runs(
-                f,
-                Params::DebugRunGet(DebugRunGet {
-                    run: arg(args, "run")?.to_owned(),
-                    from: 0,
-                    count: 200,
-                    current: None,
-                }),
-            )
-            .await
+            let v = run_get(f, arg(args, "run")?, 200).await?;
+            mine(f, sid, v["run"]["root"].as_str().unwrap_or_default()).await?;
+            Ok(v)
         }
         "stop" => {
+            let of = run_get(f, arg(args, "run")?, 0).await?;
+            mine(f, sid, of["run"]["root"].as_str().unwrap_or_default()).await?;
             runs(
                 f,
                 Params::DebugRunStop(DebugRunStop {
@@ -310,16 +528,30 @@ async fn read(f: &dyn Host, args: &Value) -> villa::Result<Value> {
             )
             .await
         }
-        "fork" => forks(f)?.view(arg(args, "fork")?),
+        "fork" => {
+            let v = forks(f)?.view(arg(args, "fork")?)?;
+            mine(f, sid, v["root"].as_str().unwrap_or_default()).await?;
+            Ok(v)
+        }
         "heap" => {
             let session = arg(args, "debug_session")?;
-            let epoch = d.stop_of(session).map(|s| s.epoch);
+            let root = d.root_of(session).unwrap_or_default();
+            mine(f, sid, &root).await?;
+            let stop = d.stop_of(session);
+            // a graph holds values, and an expression runs in the program: judged before either
+            let frames = json!(stop.as_ref().map(|s| &s.frames));
+            if !private_in(list.clone(), &frames).await?.is_empty() {
+                return Err(villa::Error::refused(
+                    "the program is stopped in a private file: its values are not read",
+                ));
+            }
+            let epoch = stop.map(|s| s.epoch);
             let frame = args.get("frame").and_then(Value::as_i64);
             let g = super::heap::read(
                 d,
                 session,
                 frame,
-                Some(arg(args, "expr")?),
+                args.get("expr").and_then(Value::as_str),
                 Default::default(),
             )
             .await?;

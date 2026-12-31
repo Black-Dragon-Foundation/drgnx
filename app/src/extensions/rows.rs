@@ -1,0 +1,356 @@
+//! The rows of the Extensions view, made from what is known of each language: the list of a tab, and the parts,
+//! reach and versions of the one that is picked (pictures 4, 5 and 6 of the design "Languages and agents come from
+//! extensions").
+
+/// Where a language stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Stands {
+    #[default]
+    Available,
+    Installed,
+    /// A newer version is in the list.
+    Update,
+    /// The newer version wants more than this one: nothing of it runs before the user allows it.
+    AsksMore,
+    /// The hub fetches, checks or builds it.
+    Working,
+    /// The last operation failed.
+    Failed,
+    /// The list withdrew the installed version.
+    Withdrawn,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Language {
+    pub id: String,
+    pub name: String,
+    /// The version here, or the list's for one that is not installed.
+    pub version: String,
+    /// The newer version, for an update.
+    pub next: String,
+    pub about: String,
+    /// The repository that this extension comes from (`…/drgnx-ext-NAME` for one of drgnx's).
+    pub address: String,
+    /// drgnx checked and signed this file.
+    pub signed: bool,
+    pub stands: Stands,
+    /// The hub said that the newer version asks for more (`Some(true)`) or nothing more; none: it did not say. Only
+    /// `Some(false)` lets an update run with no card: the signature of the list is not the user's yes to a new program
+    /// or a new download address.
+    pub asks: Option<bool>,
+    /// The bytes of `size` that are on the disk while it is fetched.
+    pub got: Option<u64>,
+    pub size: u64,
+    /// The files of the open project that are in this language.
+    pub files: u32,
+    pub license: String,
+    pub commit: String,
+    /// Each part: its name, what it is, and whether it is on.
+    pub parts: Vec<(String, String, bool)>,
+    /// Each thing it can reach: what, and how.
+    pub reach: Vec<(String, String)>,
+    /// Each version on this machine or in the list: the version and its words.
+    pub versions: Vec<(String, String)>,
+    /// What the hub does with it now, in words; empty: nothing.
+    pub doing: String,
+    /// Why it failed or was withdrawn; empty: it did not.
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tab {
+    #[default]
+    Installed,
+    Updates,
+    Available,
+}
+
+impl Tab {
+    pub(crate) fn holds(self, l: &Language) -> bool {
+        match self {
+            Tab::Installed => l.stands != Stands::Available,
+            Tab::Updates => matches!(l.stands, Stands::Update | Stands::AsksMore),
+            Tab::Available => l.stands == Stands::Available,
+        }
+    }
+}
+
+tafl::model! {
+    #[derive(Default)]
+    pub struct Row {
+        pub id: u64,
+        /// `section`, `language` or `none`.
+        pub kind: String,
+        /// The section's or the language's id.
+        pub key: String,
+        pub name: String,
+        /// Two letters in place of a picture.
+        pub mark: String,
+        pub version: String,
+        pub about: String,
+        pub signed: bool,
+        /// `asks for more`, or empty.
+        pub chip: String,
+        /// The words of the row's button; empty: none.
+        pub button: String,
+        pub open: bool,
+        pub picked: bool,
+    }
+}
+
+tafl::model! {
+    /// A line of the picked one's page.
+    #[derive(Default)]
+    pub struct Line {
+        /// `head` (a box's title) or `line`.
+        pub kind: String,
+        pub name: String,
+        pub words: String,
+        /// `on`, `off` or empty.
+        pub state: String,
+    }
+}
+
+pub(crate) fn mark_of(name: &str) -> String {
+    let mut chars = name.chars();
+    let first = chars.next().into_iter().flat_map(char::to_uppercase);
+    let second = name
+        .chars()
+        .skip(1)
+        .find(|c| !"aeiou ".contains(*c))
+        .into_iter();
+    first.chain(second).collect()
+}
+
+fn matches(l: &Language, query: &str) -> bool {
+    query.is_empty() || l.name.to_lowercase().contains(query) || l.id.contains(query)
+}
+
+/// A row's id: the same for the same section or language in each plan.
+fn id_of(kind: &str, key: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (kind, key).hash(&mut h);
+    h.finish()
+}
+
+fn language_row(l: &Language, picked: &str) -> Row {
+    let version = if l.next.is_empty() {
+        l.version.clone()
+    } else {
+        format!("{} \u{2192} {}", l.version, l.next)
+    };
+    let button = match l.stands {
+        Stands::Available => "Install",
+        Stands::Update if l.asks == Some(false) => "Update",
+        Stands::Update => "Review\u{2026}",
+        Stands::AsksMore => "Review\u{2026}",
+        Stands::Installed | Stands::Withdrawn => "",
+        Stands::Working => "Stop",
+        Stands::Failed => "Try again",
+    };
+    Row {
+        id: id_of("language", &l.id),
+        kind: "language".to_owned(),
+        key: l.id.clone(),
+        name: l.name.clone(),
+        mark: mark_of(&l.name),
+        version,
+        about: l.about.clone(),
+        signed: l.signed,
+        chip: match l.stands {
+            Stands::AsksMore => "asks for more".to_owned(),
+            Stands::Working => l.doing.clone(),
+            Stands::Failed => "failed".to_owned(),
+            Stands::Withdrawn => "withdrawn".to_owned(),
+            Stands::Available | Stands::Installed | Stands::Update => String::new(),
+        },
+        button: button.to_owned(),
+        open: false,
+        picked: l.id == picked,
+    }
+}
+
+/// The user has something to decide about L.
+fn needs_you(l: &Language) -> bool {
+    matches!(
+        l.stands,
+        Stands::AsksMore | Stands::Failed | Stands::Withdrawn
+    )
+}
+
+/// Which languages a section takes.
+type Takes = fn(&Language) -> bool;
+
+/// The list of TAB: the sections with their languages, those whose name has QUERY.
+pub(crate) fn list(
+    all: &[Language],
+    tab: Tab,
+    query: &str,
+    picked: &str,
+    folded: &std::collections::BTreeSet<String>,
+) -> Vec<Row> {
+    let query = query.trim().to_lowercase();
+    let shown: Vec<&Language> = all
+        .iter()
+        .filter(|l| tab.holds(l) && matches(l, &query))
+        .collect();
+    let sections: [(&str, Takes); 2] = match tab {
+        Tab::Installed => [("Needs you", needs_you), ("Languages", |l| !needs_you(l))],
+        Tab::Updates => [
+            ("Needs you", |l| l.stands == Stands::AsksMore),
+            ("Ready", |l| l.stands == Stands::Update),
+        ],
+        Tab::Available => [
+            ("For this project", |l| l.files > 0),
+            ("Languages", |l| l.files == 0),
+        ],
+    };
+    let mut out = Vec::new();
+    for (title, takes) in sections {
+        let inside: Vec<&&Language> = shown.iter().filter(|l| takes(l)).collect();
+        if inside.is_empty() {
+            continue;
+        }
+        let open = !folded.contains(title);
+        out.push(Row {
+            id: id_of("section", title),
+            kind: "section".to_owned(),
+            key: title.to_owned(),
+            name: title.to_owned(),
+            version: inside.len().to_string(),
+            open,
+            ..Row::default()
+        });
+        if open {
+            out.extend(inside.into_iter().map(|l| language_row(l, picked)));
+        }
+    }
+    if out.is_empty() {
+        let words = if !query.is_empty() {
+            "No language has these letters."
+        } else {
+            match tab {
+                Tab::Installed => "No language is installed.",
+                Tab::Updates => "All are up to date.",
+                Tab::Available => "Every language of the list is installed.",
+            }
+        };
+        out.push(Row {
+            id: id_of("none", ""),
+            kind: "none".to_owned(),
+            name: words.to_owned(),
+            ..Row::default()
+        });
+    }
+    out
+}
+
+/// The boxes of the picked one's page: its parts, what it can reach, and its versions.
+pub(crate) fn lines(l: &Language) -> Vec<Line> {
+    let mut out = Vec::new();
+    let line = |name: &str, words: &str, state: &str| Line {
+        kind: "line".to_owned(),
+        name: name.to_owned(),
+        words: words.to_owned(),
+        state: state.to_owned(),
+    };
+    let head = |name: &str| Line {
+        kind: "head".to_owned(),
+        name: name.to_owned(),
+        ..Line::default()
+    };
+    if !l.parts.is_empty() {
+        out.push(head("Parts"));
+        let installed = l.stands != Stands::Available;
+        out.extend(l.parts.iter().map(|(name, words, on)| {
+            let state = match (installed, on) {
+                (false, _) => "",
+                (true, true) => "on",
+                (true, false) => "off",
+            };
+            line(name, words, state)
+        }));
+    }
+    if !l.reach.is_empty() {
+        out.push(head("What it can reach"));
+        out.extend(l.reach.iter().map(|(name, words)| line(name, words, "")));
+    }
+    if !l.versions.is_empty() {
+        out.push(head("Versions"));
+        out.extend(l.versions.iter().map(|(name, words)| line(name, words, "")));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn language(id: &str, stands: Stands, files: u32) -> Language {
+        Language {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            version: "1.0".to_owned(),
+            stands,
+            files,
+            ..Language::default()
+        }
+    }
+
+    fn keys(rows: &[Row]) -> Vec<&str> {
+        rows.iter().map(|r| r.key.as_str()).collect()
+    }
+
+    /// Catches: an update that asks for more shown among the ready ones, or a language in two tabs that exclude
+    /// each other.
+    #[test]
+    fn each_tab_has_its_sections() {
+        let all = [
+            language("rust", Stands::Installed, 3),
+            language("k8s", Stands::AsksMore, 0),
+            language("python", Stands::Update, 0),
+            language("zig", Stands::Available, 0),
+            language("java", Stands::Available, 2),
+        ];
+        let none = BTreeSet::new();
+        let got = list(&all, Tab::Installed, "", "", &none);
+        assert_eq!(
+            keys(&got),
+            ["Needs you", "k8s", "Languages", "rust", "python"]
+        );
+        let got = list(&all, Tab::Updates, "", "", &none);
+        assert_eq!(keys(&got), ["Needs you", "k8s", "Ready", "python"]);
+        let got = list(&all, Tab::Available, "", "", &none);
+        assert_eq!(keys(&got), ["For this project", "java", "Languages", "zig"]);
+        let got = list(&all, Tab::Available, " ZI ", "", &none);
+        assert_eq!(keys(&got), ["Languages", "zig"]);
+        let folded = BTreeSet::from(["Languages".to_owned()]);
+        let got = list(&all, Tab::Installed, "", "", &folded);
+        assert_eq!(keys(&got), ["Needs you", "k8s", "Languages"]);
+    }
+
+    /// Catches: a row for each language more than once, or ids that two rows share in a long list.
+    #[test]
+    fn a_long_list_has_one_row_for_each_language() {
+        let all: Vec<Language> = (0..5000)
+            .map(|n| language(&format!("l{n}"), Stands::Available, n % 2))
+            .collect();
+        let got = list(&all, Tab::Available, "", "", &BTreeSet::new());
+        assert_eq!(got.len(), 5002);
+        let ids: BTreeSet<u64> = got.iter().map(|r| r.id).collect();
+        assert_eq!(ids.len(), got.len());
+    }
+
+    /// Catches: a part of a language that is not installed shown as on.
+    #[test]
+    fn a_part_is_on_only_when_installed() {
+        let mut l = language("rust", Stands::Available, 0);
+        l.parts = vec![("Formatter".to_owned(), "rustfmt".to_owned(), true)];
+        assert_eq!(lines(&l)[1].state, "");
+        l.stands = Stands::Installed;
+        assert_eq!(lines(&l)[1].state, "on");
+    }
+}

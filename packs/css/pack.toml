@@ -17,3 +17,7 @@ required = true
 ts = "css-ts-mode"
 builtin = true
 classic = "css-mode"
+
+# the signs of a comment (the command that comments lines)
+[comments]
+block = ["/*", "*/"]

@@ -42,6 +42,8 @@ fn out(line: &str) {
 fn engine() -> Arc<LocalEngine> {
     let gguf = hrafn_embed::default_gguf();
     Arc::new(LocalEngine::new(EngineSpec {
+        serves: Default::default(),
+        make_room: None,
         exe: PathBuf::from(var("DRGNX_TEST_ENGINE")),
         gguf: PathBuf::from(var("DRGNX_TEST_GGUF")),
         record: (gguf.record)(EMBED_TEXT_VERSION),

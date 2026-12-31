@@ -41,6 +41,11 @@ impl Rgba {
         Rgba { r, g, b, a }
     }
 
+    /// A colour that a program chose for its own output, in a terminal. It is data, not a part of the look.
+    pub const fn of_program([r, g, b]: [u8; 3]) -> Rgba {
+        Rgba { r, g, b, a: 255 }
+    }
+
     /// `0xAARRGGBB` premultiplied (each colour channel scaled by the alpha, rounded): the number Glitnir's `argb` fields
     /// hold. Glitnir composes premultiplied colours (`glitnir::prim`), so a translucent token drawn from a straight number
     /// would add its full colour and come out opaque; an opaque colour is the same either way.

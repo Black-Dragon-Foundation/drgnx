@@ -426,6 +426,7 @@ fn rule_card(scene: &str) -> villa::Result<RuleCard> {
         "runs": true,
         "notes": ["An agent with its own copy of the project can also change files there."],
         "off": null, "before": null, "seen": "s",
+        "asked": 14, "covered": 9, "commands": ["cargo test -p norn grants", "cargo test"],
     });
     match scene {
         "againoff" => {
@@ -583,6 +584,15 @@ pub(super) fn draw(
             show(b, app, theme)?;
             let (rules, open, asked) = rules_made(scene)?;
             app.hold_made_rules(WINDOW, rules, open, asked);
+            if matches!(scene, "rules" | "rulesopen" | "rulespage") {
+                let again = runstav::methods::agents::RuleAgain {
+                    command: "cargo clippy".to_owned(),
+                    times: 11,
+                    chips: vec!["cargo clippy".to_owned()],
+                    holes: vec!["any checks".to_owned()],
+                };
+                app.hold_made_again(WINDOW, vec![again], 14);
+            }
         }
         "againcard" | "again" | "againp" | "againf" | "againoff" | "againcopy" | "againthin" => {
             app.agents_command(WINDOW, "agent.next-needs-you", None)?;

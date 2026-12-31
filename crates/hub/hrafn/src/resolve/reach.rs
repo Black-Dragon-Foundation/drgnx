@@ -37,6 +37,7 @@ impl Reach<'_> {
 /// The paths of the item ITEM, defined in the file DEF, from its crate's root: its own, and one for each `pub use` of it
 /// (also of a `pub use`) under the same name. A glob gives none: another item can hide what it brings.
 pub(super) fn paths_of(
+    b: &saman::Blocking,
     set: &ParserSet,
     view: &impl ResolveView,
     files: &[String],
@@ -55,7 +56,7 @@ pub(super) fn paths_of(
         if !(contains_word(&text, item) && contains_word(&text, "pub")) {
             continue;
         }
-        let Some(parsed) = Parsed::of(set, &text) else {
+        let Some(parsed) = Parsed::of(b, set, path, &text)? else {
             continue;
         };
         exports.extend(

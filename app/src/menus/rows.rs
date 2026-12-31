@@ -718,7 +718,6 @@ impl App {
                 if docs.placed(*field).is_none() {
                     return Vec::new();
                 }
-                // a field's selection is all of it or nothing (docs/guide/typing.md)
                 let selected = docs.field_selected(&self.engine, *field);
                 let nothing = (!selected).then_some(NOTHING_SELECTED);
                 let value = docs.field_value(&self.engine, *field);

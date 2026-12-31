@@ -1213,6 +1213,17 @@ with `writes`, as the card says that an agent with its own copy is in the rule. 
 runs too and one that still asks: the hub makes candidates and keeps only those that the same reader confirms
 (`einherjar/src/rules/list.rs`).
 
+**The answers** (`einherjar/src/rules/past.rs`). The rows of the matrix cards are the only history: nothing else is
+stored. `norn::read::cards::answers` gives the answered rows of a project that still hold their command; a row
+that a rule answered is not one. `Past` parts them to the checkout and gives the card's counts, the proposal that
+leaves out a denied command, and the list's group of commands allowed again and again. A row is emptied
+(`norn::lifecycle::card`) after `retention.answer-days` (30 or more), when its conversation is deleted, and by
+`agents/rules/forget` (user only, never for a program of an agent). A card with private text
+(`stjorn/src/matrix_gate.rs`: the word check, or the file judge of the caller) keeps no command, so it counts for
+nothing. A yes on the card of a job lets one start of the same request through, within the once window
+(`norn::write::cards::matrix_yes_spend`); a start that a later card refuses gives its yes back. The hub holds the command of such a card in memory, from the question to the answer; only the user's own
+connection reads it, and after a restart the card can only be denied.
+
 **The list** (`app/src/rules/`, the page `Allowed without a question`). `agents/rules/list` gives each rule in words
 with the same examples, the files behind it that changed, what it can do and what it can be changed to.
 `agents/rules/add` with `replace` puts a new rule in the place of another in one transaction (the hub derives it from
@@ -1245,8 +1256,9 @@ holes with a type, and there is no `*`.
   and a submodule ask.
 - **The methods** (user only): `agents/rules/propose` and `agents/rules/try` say what a command is to the rules
   (they store nothing); `agents/rules/add` stores the rules that the hub derives from the command, never a rule
-  that a caller sends; `agents/rules/list`, `agents/rules/remove` and `agents/rules/restore`. A program of an agent
-  that connects as the user gets `not-allowed` for `add`, `list`, `remove` and `restore`, as for `tasks/approve`:
+  that a caller sends; `agents/rules/list`, `agents/rules/remove`, `agents/rules/restore` and `agents/rules/forget`.
+  A program of an agent that connects as the user gets `not-allowed` for `add`, `list`, `remove`, `restore` and
+  `forget`, as for `tasks/approve`:
   The hub's gate refuses them by the origin of the connection
   ([hub.md](hub.md#what-a-program-of-an-agent-may-do)). It does not catch a program that hides its parent.
 

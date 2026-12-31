@@ -1,0 +1,21 @@
+# The language part of the Git rebase list extension.
+schema = 1
+summary = "Git rebase list support"
+
+[files]
+names = ["git-rebase-todo"]
+
+[[grammars]]
+name = "git_rebase"
+repo = "https://github.com/the-mikedavis/tree-sitter-git-rebase"
+commit = "32686d6b72980b36f876ae2d07719c9c3ed154e2"
+tree_sha256 = "2a09e29caa50b52efd0bf53f185f4b5eb78a2f0087442792110958366ba4bcb3"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

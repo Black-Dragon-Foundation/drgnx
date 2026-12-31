@@ -641,6 +641,7 @@ impl App {
                     | "agent.again-project"
                     | "agent.rule-wide"
                     | "agent.rule-exact"
+                    | "agent.rule-history"
                     | "agent.rule-place-0"
                     | "agent.rule-place-1"
                     | "agent.rule-place-2"

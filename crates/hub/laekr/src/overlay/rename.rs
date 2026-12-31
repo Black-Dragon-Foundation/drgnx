@@ -133,7 +133,7 @@ pub(super) fn def_line(
     if let (Some(d), None) = (own.next(), own.next()) {
         return chosen(d);
     }
-    let block = name.is_none() && start != end && is_block(set, text, start, end);
+    let block = name.is_none() && start != end && is_block(b, set, path, text, start, end)?;
     match found.as_slice() {
         [d] if named(d) && !block => chosen(d),
         // one line with no definition that is taken: `def_at` says why
@@ -242,7 +242,9 @@ pub(super) fn find(
         })
         .collect();
     for user in users {
-        if view.text(user)?.is_some_and(|t| binds(set, &t, &rename.to)) {
+        if let Some(t) = view.text(user)?
+            && binds(b, set, user, &t, &rename.to)?
+        {
             return Err(bad(format!("{user} has a `{}`", rename.to)));
         }
     }

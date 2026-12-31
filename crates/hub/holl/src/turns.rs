@@ -38,6 +38,13 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
     };
     let turn = |kind: &str, names: &[&str]| Some(Lane::Turn(format!("{kind}:{}", of(names))));
     match method {
+        // the list comes from the network; an install, an update and a remove write the one record, in their order.
+        // `extensions/stop` stays on the line: it must pass what runs
+        "extensions/refresh" | "extensions/install" | "extensions/update" | "extensions/remove"
+        | "extensions/add" | "extensions/back" => turn("extensions", &[]),
+        "extensions/shelf" | "extensions/missing" | "extensions/page" | "extensions/inspect" => {
+            Some(Lane::Free)
+        }
         // a folder on a dead disk stops only its own listings
         "explorer/list" => turn("dir", &["dir"]),
         // the worker says hello within 20 s
@@ -71,6 +78,9 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         "git/blame"
         | "git/blame/line"
         | "git/branches"
+        | "git/changes"
+        | "git/log"
+        | "git/blob"
         | "history/marks"
         | "history/blame"
         | "history/compare"
@@ -98,9 +108,11 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         m if m.starts_with("notebook/") => turn("notebook", &["id", "path"]),
         "debug/run/stop" | "debug/bisect/cancel" => None,
         // these go to a running program, and pass a start that waits
-        "debug/control" | "debug/select" | "debug/breakpoints" | "debug/run-to-cursor" => {
-            turn("debug-control", &["session"])
-        }
+        "debug/control"
+        | "debug/select"
+        | "debug/breakpoints"
+        | "debug/run-to-cursor"
+        | "debug/set-value" => turn("debug-control", &["session"]),
         "debug/start" | "debug/install" | "debug/hot-reload" | "debug/write-memory" => {
             turn("debug", &["session"])
         }

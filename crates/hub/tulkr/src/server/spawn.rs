@@ -72,6 +72,7 @@ pub fn spec(start: &Start, target: gleipnir::Target) -> gleipnir::Spec {
             open_files: Some(4096),
             file_size: None,
         }),
+        private: None,
     }
 }
 

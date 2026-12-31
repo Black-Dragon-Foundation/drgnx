@@ -1,0 +1,16 @@
+{"scenario": "complete/a-private-file-reaches-no-model", "requires": ["v1"], "doc": "complete/text asks a model server of this machine for text at a cursor; of a private file and of a text with a secret no byte reaches it, and an agent may not ask."}
+{"do": "root"}
+{"do": "spawn", "capture": "mock", "argv": ["$MOCK", "llm", "--script", "$SCENARIOS/fixtures/llm-openai.json", "--log", "$ROOT/llm.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-LLM-PORT (\\d+)", "name": "port"}}
+{"do": "write_file", "path": "$ROOT/p/.env", "text": "SECRET_PLACE=1\n"}
+{"do": "write_file", "path": "$ROOT/p/a.rs", "text": "fn main() {\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do":"send", "confirm": true,"conn":"c","json":{"id":1,"method":"config/settings","params":{"overrides":[{"name":"ai.providers","source":"row","value":{"mock":{"kind":"openai","url":"http://127.0.0.1:$port","caps":["fim"],"messages":false}}},{"name":"ai.roles","source":"row","value":[{"role":"complete","chain":[{"provider":"mock","model":"m"}]}]}]}}}
+{"do":"expect","conn":"c","json":{"id":1,"result":{"applied":2}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "complete/text", "params": {"root": "$ROOT/p", "path": "$ROOT/p/.env", "line": 0, "column": 3, "seq": 7, "tokens": 3000, "first_tokens": 1200}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"seq": 7, "text": "", "off": "private file"}}, "within_ms": 30000}
+{"do": "file", "path": "$ROOT/llm.log", "exists": false}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "complete/text", "params": {"root": "$ROOT/p", "path": "$ROOT/p/a.rs", "line": 0, "column": 11, "seq": 8, "tokens": 3000, "first_tokens": 1200}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"seq": 8, "text": "x"}}, "within_ms": 30000}
+{"do": "file", "path": "$ROOT/llm.log", "contains": "fn main() {"}
+{"do": "file", "path": "$ROOT/llm.log", "lacks": "SECRET_PLACE"}

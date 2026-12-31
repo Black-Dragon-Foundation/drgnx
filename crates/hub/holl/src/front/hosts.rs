@@ -211,6 +211,9 @@ impl Front {
 }
 
 impl einherjar::host::Host for Front {
+    fn deny_shared(&self) -> Option<norn::deny::SharedDeny> {
+        self.search.deny_shared()
+    }
     fn private_list<'a>(&'a self) -> Boxed<'a, Result<einherjar::rules::Listed, Error>> {
         Box::pin(async move {
             let list = self.search.deny_list().await?;
@@ -632,6 +635,22 @@ impl tulkr::host::Host for Front {
                 .map_err(|e| villa::Error::unavailable(e.message))
         })
     }
+    fn unwritable<'a>(
+        &'a self,
+        root: &'a Path,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<Option<String>>>> {
+        Box::pin(async move {
+            let root = root.to_path_buf();
+            crate::clock::blocking(move |b| {
+                paths
+                    .iter()
+                    .map(|path| unwritable(b, &root, path))
+                    .collect()
+            })
+            .await
+        })
+    }
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.search.deny_changes()
     }
@@ -683,6 +702,32 @@ impl tulkr::host::Host for Front {
                 .extend(editor.unknown.into_iter().map(|(rel, _)| root.join(rel)));
             Ok(lies)
         })
+    }
+}
+
+/// Why a change of several files of the project ROOT does not write PATH: the file is outside it (also by a link), or
+/// the project's rules leave it out (generated, ignored by git, a secret, over the size that is read).
+fn unwritable(b: &saman::Blocking, root: &Path, path: &Path) -> Option<String> {
+    let real = |p: &Path| eitri::fs::canonicalize(b, p);
+    let (Ok(root), Ok(real)) = (real(root), real(path)) else {
+        return Some("it is not there".into());
+    };
+    let Some(rel) = real.strip_prefix(&root).ok().and_then(Path::to_str) else {
+        return Some("it is outside the project".into());
+    };
+    // only a repository says what is generated or ignored
+    let has_git = |a: &Path| eitri::fs::exists(b, a.join(".git")).unwrap_or(true);
+    if !root.ancestors().any(has_git) {
+        return None;
+    }
+    let allow = |_: &saman::Blocking, _: &str| true;
+    match hrafn::files::why(b, &root, &hrafn::GitCli, &Default::default(), &allow, rel) {
+        Ok(d) if d.verdict == hrafn::rules::Verdict::Ignored => Some(format!(
+            "the project leaves it out ({})",
+            d.rule.unwrap_or_else(|| "a rule".into())
+        )),
+        Ok(_) => None,
+        Err(e) => Some(format!("the project's rules cannot be read: {e}")),
     }
 }
 
@@ -1077,6 +1122,12 @@ impl skyggna::host::Host for Front {
     fn debug(&self) -> &skyggna::wire::Hub {
         &self.debug
     }
+    fn deny(&self) -> Option<norn::deny::SharedDeny> {
+        self.search.deny_shared()
+    }
+    fn same_project<'a>(&'a self, sid: &'a str, root: &'a str) -> Boxed<'a, bool> {
+        Box::pin(crate::debug_hub::same_project(self, sid, root))
+    }
     fn trusted<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool> {
         // the one answer of the trusted folders, as a language server's start gets it
         tulkr::host::Host::trusted(self, root)
@@ -1234,6 +1285,19 @@ impl leidangr::host::Host for Front {
                     serde_json::json!({"command": facts.command, "paths": paths}),
                 )
                 .unwrap_or_default();
+                // the card's row keeps no text that nobody judged: the job's folder is where its words name files
+                let texts: Vec<String> = facts
+                    .command
+                    .iter()
+                    .cloned()
+                    .chain(paths.iter().map(|p| p.to_string()))
+                    .collect();
+                ctx.question = (!facts.question.is_empty())
+                    .then(|| (facts.question.clone(), facts.start.clone()));
+                ctx.hidden = match facts.paths.first() {
+                    Some(root) => einherjar::names_private_file(self, root.clone(), texts).await,
+                    None => true,
+                };
             }
             Ok(
                 match self
@@ -1433,5 +1497,67 @@ mod tests {
             drop(tx);
             assert_eq!(ends.next().await.map(|d| d.id), Err(EndsGap::Closed));
         });
+    }
+
+    /// The card of a job that names a private file keeps its kind and its answer, and no name of the file. The word check
+    /// sees nothing in this command: git ignores the folder, which only the file judge knows.
+    #[test]
+    fn a_job_card_that_names_a_private_file_keeps_no_name_of_it() {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let f = crate::runner::graph_plan_tests::front(d.path()).await;
+            let root = d.path().join("alpha");
+            eitri::fs::create_dir_async(&root).await.unwrap();
+            let ok = crate::proc::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status_async()
+                .await
+                .unwrap();
+            assert!(ok.success());
+            eitri::fs::create_dir_async(&root.join("payroll"))
+                .await
+                .unwrap();
+            let ignore = root.join(".gitignore");
+            crate::clock::blocking(move |b| eitri::fs::write(b, &ignore, b"payroll/\n"))
+                .await
+                .unwrap()
+                .unwrap();
+            let call = crate::call::Open::new(&crate::dispatch::Caller {
+                class: runstav::registry::Class::Agent,
+                sid: Some("s1".into()),
+                job: None,
+                conn_id: 1,
+            });
+            let facts = Facts {
+                command: Some("cat payroll/plans.txt".into()),
+                paths: vec![root.clone()],
+                ..Facts::default()
+            };
+            let verdict =
+                leidangr::host::Host::judge(&f, &call, norn::matrix::Action::Network, facts)
+                    .await
+                    .unwrap();
+            assert!(matches!(verdict, Verdict::Ask { .. }), "not asked");
+            let kept: String = f
+                .writer
+                .db
+                .read(|c| {
+                    Ok(c.query_row(
+                        "select coalesce((select group_concat(coalesce(title, '') || coalesce(data, '')) \
+                         from card), '') || coalesce((select group_concat(coalesce(summary, '') || \
+                         coalesce(data, '')) from event), '')",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .await
+                .unwrap();
+            assert!(kept.contains("a command with private text"), "{kept}");
+            for name in ["payroll", "plans"] {
+                assert!(!kept.contains(name), "{name}: {kept}");
+            }
+            f.end_now().await;
+        })
     }
 }

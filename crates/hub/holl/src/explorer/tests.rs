@@ -6,6 +6,28 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+/// Proves (large case): a status of 100,000 changed files holds the first 10,000 for Source Control and counts them
+/// all; a rename has its old name and the two sides stay apart.
+#[test]
+fn a_very_large_status_holds_its_first_changes_and_counts_all() {
+    let mut out = b"# branch.head main\0# branch.upstream origin/main\0".to_vec();
+    out.extend(b"2 RM N... 100644 100644 100644 aaaaaaa bbbbbbb R100 new\0old\0");
+    for i in 0..100_000 {
+        out.extend(format!("? f{i}\0").into_bytes());
+    }
+    let st = marks::parse(&out);
+    assert_eq!((st.total, st.changes.len()), (100_001, 10_000));
+    assert!(st.upstream);
+    let first = &st.changes[0];
+    let sides = (first.staged.as_deref(), first.unstaged.as_deref());
+    assert_eq!(
+        (first.path.as_str(), sides),
+        ("new", (Some("R"), Some("M")))
+    );
+    assert_eq!(first.from.as_deref(), Some("old"));
+    assert_eq!(st.changes[1].unstaged.as_deref(), Some("?"));
+}
+
 fn made(files: &[&str], folders: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for f in folders {
@@ -275,16 +297,19 @@ fn the_status_of_git_is_read_as_marks() {
         2 R. N... 100644 100644 100644 a b R100 src/new name.rs\0src/old.rs\0\
         ? new/\0! target/\0\
         u UU N... 1 2 3 4 a b c x y.rs\0";
-    assert_eq!(
-        marks::parse(out),
-        status(&[
-            ("src/a.rs", Mark::Modified),
-            ("src/new name.rs", Mark::Renamed),
-            ("new", Mark::Untracked),
-            ("target", Mark::Ignored),
-            ("x y.rs", Mark::Conflict),
-        ])
-    );
+    let got = marks::parse(out);
+    let want = status(&[
+        ("src/a.rs", Mark::Modified),
+        ("src/new name.rs", Mark::Renamed),
+        ("new", Mark::Untracked),
+        ("target", Mark::Ignored),
+        ("x y.rs", Mark::Conflict),
+    ]);
+    assert_eq!(got.marks, want.marks);
+    // Source Control's rows are the changed paths: the ignored folder is none
+    let rows: Vec<&str> = got.changes.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(rows, ["src/a.rs", "src/new name.rs", "new", "x y.rs"]);
+    assert_eq!(got.total, 4);
 }
 
 /// git's words for the branch: its name and the commits ahead and behind, a branch with no commit yet, one that follows

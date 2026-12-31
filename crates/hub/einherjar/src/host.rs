@@ -86,6 +86,9 @@ pub trait Host: starf::host::Host {
     /// Why no agent may read the file at PATH (none: it may), by the one rule of `files/private` without git
     /// ([`norn::deny::why_private`]). An error while the deny list cannot be asked: then nothing is read.
     fn why_private<'a>(&'a self, path: PathBuf) -> Boxed<'a, villa::Result<Option<String>>>;
+    /// The hub's one deny list, for a process that asks the hub at each look (a chat's private view). None: the hub does
+    /// not have it yet.
+    fn deny_shared(&self) -> Option<norn::deny::SharedDeny>;
     /// The user's deny list as it is now, for a check that reads many paths.
     fn private_list<'a>(&'a self) -> Boxed<'a, Result<crate::rules::Listed, Error>>;
 }
@@ -108,6 +111,9 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn private_list<'a>(&'a self) -> Boxed<'a, Result<crate::rules::Listed, Error>> {
         (**self).private_list()
+    }
+    fn deny_shared(&self) -> Option<norn::deny::SharedDeny> {
+        (**self).deny_shared()
     }
     fn agent_hub(&self) -> &crate::Hub {
         (**self).agent_hub()

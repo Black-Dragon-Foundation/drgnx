@@ -362,30 +362,30 @@ pub fn git_commit(
         head.iter()
             .map(|s| (*s).to_owned())
             .chain(std::iter::once("--".to_owned()))
-            .chain(paths.iter().cloned())
+            .chain(paths.iter().map(|p| stofn::git::literal(p)))
             .collect()
     };
     let run = |args: Vec<String>, stdin: Option<&[u8]>, who: As, deadline| {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        git(b, root, who, &args, stdin, Some(deadline), None)
+        git(b, root, who, &args, stdin, deadline, None)
     };
     run(
         with_paths(&["add", "-A"]),
         None,
         As::User(env.clone()),
-        LOCAL,
+        None,
     )?;
     run(
         with_paths(&["commit", "-q", "-F", "-", "--only"]),
         Some(message.as_bytes()),
         As::User(env.clone()),
-        COMMIT,
+        Some(COMMIT),
     )?;
     let id = run(
         vec!["rev-parse".to_owned(), "HEAD".to_owned()],
         None,
         As::Reader,
-        LOCAL,
+        Some(LOCAL),
     );
     if let Err(e) = &id {
         tracing::warn!(error = %e, "a commit is made and its id was not read");

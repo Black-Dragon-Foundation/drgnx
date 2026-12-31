@@ -21,7 +21,7 @@ use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// A local command's deadline (stage, unstage, discard, checkout, stash, a read).
+/// A read's deadline. A command of the user's that writes has none: to stop it half way leaves a half-changed tree.
 pub const LOCAL: Duration = Duration::from_secs(10);
 /// A commit's deadline: its hooks may take a while (a lint, a test run).
 pub const COMMIT: Duration = Duration::from_secs(300);
@@ -300,11 +300,11 @@ fn ended(
             .wait()
             .map_err(|e| villa::Error::io(format!("git: {e}")))?
     } else if stopped {
-        stop(pid);
+        stop(pid, ended.as_ref());
         annall::done(child.wait(), "run");
         return Err(villa::Error::cancelled(STOPPED));
     } else {
-        stop(pid);
+        stop(pid, ended.as_ref());
         annall::done(child.wait(), "run");
         let secs = deadline.unwrap_or_default().as_secs();
         return Err(villa::Error::new(
@@ -320,9 +320,30 @@ fn ended(
 /// What a stopped command answers.
 pub const STOPPED: &str = "stopped";
 
-/// Stop the git whose group PID leads, and everything it started (ssh, a hook).
-fn stop(pid: u32) {
+/// PATH as git takes it with its letters as they are, never as a pattern. `.` stays the whole tree. The magic is in
+/// the name itself: the global `--literal-pathspecs` would reach the user's hooks in their environment.
+pub fn literal(path: &str) -> String {
+    if path == "." {
+        path.to_owned()
+    } else {
+        format!(":(literal){path}")
+    }
+}
+
+/// How long a stopped git has to take its locks away before it is killed.
+const GRACE: Duration = Duration::from_secs(5);
+
+/// Stop the git whose group PID leads, and everything it started (ssh, a hook). It is asked first (SIGTERM), so that
+/// git takes `index.lock` away; what still runs when it ended, or after [`GRACE`], is killed.
+fn stop(pid: u32, ended: Option<&draugr::exit::Watch>) {
     // SAFETY: called only before the child is reaped: PID leads the group we made (`process_group(0)`), so the id
     // names only it.
+    unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+    if let Some(watch) = ended
+        && let Err(e) = draugr::exit::ready(&[watch.as_fd()], Some(GRACE))
+    {
+        tracing::warn!("waiting for a stopped git: {e}");
+    }
+    // SAFETY: as above; the child is not reaped yet.
     unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
 }

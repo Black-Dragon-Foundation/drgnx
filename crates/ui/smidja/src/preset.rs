@@ -7,8 +7,152 @@
 use crate::intent::Intent;
 use crate::layout::LayoutSnapshot;
 use crate::model::{
-    Draft, Focus, Node, Origin, Ref, Refusal, SavedLayout, TabId, Version, WinId, refuse,
+    Axis, Draft, Focus, GroupId, Node, Origin, Ref, Refusal, SavedLayout, TabId, Version, WinId,
+    refuse,
 };
+
+/// The arrangement of the centre's tiles with no tab in it: what a saved layout keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Tile,
+    Split {
+        axis: Axis,
+        /// Each part with its share.
+        parts: Vec<(f32, Shape)>,
+    },
+}
+
+impl Shape {
+    /// How many tiles the arrangement has.
+    pub fn tiles(&self) -> usize {
+        match self {
+            Shape::Tile => 1,
+            Shape::Split { parts, .. } => parts.iter().map(|(_, s)| s.tiles()).sum(),
+        }
+    }
+
+    fn of(node: &Node) -> Shape {
+        match node {
+            Node::Leaf(_) => Shape::Tile,
+            Node::Split {
+                axis,
+                children,
+                weights,
+            } => Shape::Split {
+                axis: *axis,
+                parts: weights
+                    .iter()
+                    .copied()
+                    .zip(children.iter().map(Shape::of))
+                    .collect(),
+            },
+        }
+    }
+
+    /// The tree with this arrangement, its leaves taken from GROUPS in reading order; none: too few groups.
+    fn tree(&self, groups: &mut impl Iterator<Item = GroupId>) -> Option<Node> {
+        match self {
+            Shape::Tile => groups.next().map(Node::Leaf),
+            Shape::Split { axis, parts } => Some(Node::Split {
+                axis: *axis,
+                weights: parts.iter().map(|(w, _)| *w).collect(),
+                children: parts
+                    .iter()
+                    .map(|(_, s)| s.tree(groups))
+                    .collect::<Option<_>>()?,
+            }),
+        }
+    }
+}
+
+impl Draft {
+    /// The arrangement of the tiles of window W.
+    pub fn shape(&self, w: WinId) -> Option<Shape> {
+        let win = self.windows.iter().find(|x| x.id == w)?;
+        Some(Shape::of(&win.center.tree))
+    }
+
+    /// Give window W the arrangement SHAPE, which has the name NAME. Each tab stays: the tiles keep theirs in reading order, new tiles take a tab
+    /// of a stack, and the last tile takes what has no tile any more.
+    pub fn reshape(
+        &mut self,
+        w: WinId,
+        shape: &Shape,
+        name: &str,
+        origin: Origin,
+    ) -> Result<Version, Refusal> {
+        let wi = self.wi(w)?;
+        self.gate(origin, Intent::Layout)?;
+        if self.any_temp(wi) {
+            return refuse("a temporary layout is running");
+        }
+        let n = shape.tiles();
+        if n > self.defaults.max_groups {
+            return refuse(format!(
+                "a window holds at most {} groups",
+                self.defaults.max_groups
+            ));
+        }
+        let old = self.windows[wi].center.tree.leaves();
+        let mut groups: Vec<GroupId> = old.iter().copied().take(n).collect();
+        while groups.len() < n {
+            groups.push(self.new_group(Vec::new()));
+        }
+        let Some(tree) = shape.tree(&mut groups.iter().copied()) else {
+            return refuse("the arrangement is not complete");
+        };
+        self.push_undo(wi);
+        if let Some(&last) = groups.last() {
+            for g in old.iter().skip(n) {
+                for t in self.groups[g].tabs.clone() {
+                    self.detach(*g, t);
+                    self.join_group(last, t);
+                }
+                self.groups.remove(g);
+            }
+        }
+        // a new tile takes a tab of the longest stack that does not show
+        for &g in &groups {
+            if !self.groups[&g].tabs.is_empty() {
+                continue;
+            }
+            let longest = groups
+                .iter()
+                .copied()
+                .max_by_key(|x| self.groups[x].tabs.len())
+                .filter(|x| self.groups[x].tabs.len() > 1);
+            let Some(from) = longest else {
+                break;
+            };
+            let shown = self.groups[&from].active;
+            let moved = self.groups[&from]
+                .tabs
+                .iter()
+                .rev()
+                .copied()
+                .find(|t| Some(*t) != shown);
+            if let Some(t) = moved {
+                self.detach(from, t);
+                self.join_group(g, t);
+                self.activate(wi, g, t);
+            }
+        }
+        let active = self.windows[wi].center.active_group;
+        let active = if groups.contains(&active) {
+            active
+        } else {
+            groups[0]
+        };
+        let center = &mut self.windows[wi].center;
+        center.tree = tree;
+        center.active_group = active;
+        center.full_size = None;
+        self.set_base_focus(wi, Focus::Center(active));
+        self.windows[wi].layout_name = Some(name.to_owned());
+        self.refold(wi);
+        Ok(self.bump())
+    }
+}
 
 /// What a preset puts in the center.
 #[derive(Clone, Debug, PartialEq, Eq)]

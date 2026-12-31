@@ -89,6 +89,9 @@ pub(crate) struct Layout {
     pub placed: HashMap<BlockId, Placed>,
     /// Where each window's last frame drew the caret of its focused field, and that field (window device px).
     pub carets: HashMap<u64, (BlockId, Rect)>,
+    /// Where the last frame that drew each field put its cursor's places: the byte offset, and its place from the
+    /// window's left. A press on the field takes the nearest.
+    pub stops: HashMap<BlockId, Vec<(usize, Lp)>>,
     pub anchors: HashMap<BlockId, Anchor>,
     /// The rows that the last layout of each list had built, each with its place under the list's top: when the row of the
     /// anchor goes, a row beside it holds the list ([`Layout::held`]).

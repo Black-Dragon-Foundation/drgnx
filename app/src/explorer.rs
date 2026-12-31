@@ -1605,6 +1605,7 @@ impl App {
         let Some(root) = root else {
             return;
         };
+        let folder = root.clone();
         let mut new = Explorer::new(&mut self.engine, root);
         for (os, kept) in back {
             new.come_back(os, kept);
@@ -1614,6 +1615,8 @@ impl App {
             x.connection = link.connection_of_a_call();
         }
         self.install_explorer();
+        self.open_scm(Some(folder.clone()));
+        self.open_debugger(Some(folder));
         // the left dock embeds the `explorer` document: it builds it again over the new objects
         self.views.bump_left();
         self.sync_chrome();
@@ -1632,6 +1635,8 @@ impl App {
         if let Some(x) = &self.explorer {
             x.install(self.docs.documents());
         }
+        self.install_scm();
+        self.install_debugger();
     }
 
     /// The number of the hub connection that the editor took last, with an Explorer: for a test.
@@ -1658,6 +1663,11 @@ impl App {
 
     /// What the link told the Explorer. True when its rows or the project's branch changed.
     pub(crate) fn explorer_told(&mut self, m: &Msg) -> bool {
+        match m {
+            Msg::Folders(dirs) => self.scm_changed(Some(dirs)),
+            Msg::FoldersResync => self.scm_changed(None),
+            _ => {}
+        }
         let Some(x) = self.explorer.as_mut() else {
             return false;
         };

@@ -1,0 +1,252 @@
+//! What the hub says of one extension before a yes and on its page (`extensions/inspect`, `extensions/page`): the
+//! card with what it has and can reach, and the versions. The hub writes these; here they are read and made into the
+//! lines of the page.
+
+use serde_json::Value;
+
+use super::rows::Line;
+
+/// One thing that an extension can reach: what kind, which one, and how.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reach {
+    pub kind: String,
+    pub name: String,
+    pub value: String,
+}
+
+/// An extension as a yes is asked for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Card {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) summary: String,
+    pub(crate) version: String,
+    pub(crate) license: String,
+    pub(crate) address: String,
+    pub(crate) commit: String,
+    /// The yes is for these files.
+    pub(crate) hash: String,
+    pub(crate) ours: bool,
+    /// The version here, when this is a newer one.
+    pub(crate) installed: Option<String>,
+    /// Each part: its kind, its name and what it is.
+    pub(crate) parts: Vec<(String, String, String)>,
+    pub(crate) reach: Vec<Reach>,
+    /// What `reach` has that the installed version has not.
+    pub(crate) added: Vec<Reach>,
+    /// The endings of files that it opens: `extensions/add` is asked for these.
+    pub(crate) endings: Vec<String>,
+    /// Endings that stay with an extension of the signed list.
+    pub(crate) taken: Vec<String>,
+    /// Why it cannot be installed.
+    pub(crate) refused: Option<String>,
+}
+
+/// One version of an extension.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Version {
+    pub version: String,
+    pub in_use: bool,
+    /// Its files are on this computer.
+    pub kept: bool,
+}
+
+/// `extensions/page`: the installed one's card and the versions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageOf {
+    pub(crate) card: Option<Card>,
+    pub(crate) versions: Vec<Version>,
+}
+
+fn text(of: &Value, key: &str) -> String {
+    of.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
+}
+
+fn flag(of: &Value, key: &str) -> bool {
+    of.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn many<'a>(of: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    of.get(key).and_then(Value::as_array).into_iter().flatten()
+}
+
+fn reach(of: &Value, key: &str) -> Vec<Reach> {
+    many(of, key)
+        .map(|r| Reach {
+            kind: text(r, "kind"),
+            name: text(r, "name"),
+            value: text(r, "value"),
+        })
+        .collect()
+}
+
+/// The card in OF. None when it names nothing that a yes could be for.
+pub(super) fn card(of: &Value) -> Option<Card> {
+    let card = Card {
+        id: text(of, "id"),
+        name: text(of, "name"),
+        summary: text(of, "summary"),
+        version: text(of, "version"),
+        license: text(of, "license"),
+        address: text(of, "address"),
+        commit: text(of, "commit"),
+        hash: text(of, "hash"),
+        ours: flag(of, "ours"),
+        installed: of
+            .get("installed")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        parts: many(of, "parts")
+            .map(|p| (text(p, "kind"), text(p, "name"), text(p, "detail")))
+            .collect(),
+        reach: reach(of, "reach"),
+        added: reach(of, "added"),
+        endings: many(of, "endings")
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+        taken: many(of, "taken")
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+        refused: of.get("refused").and_then(Value::as_str).map(str::to_owned),
+    };
+    (!card.id.is_empty() && !card.hash.is_empty()).then_some(card)
+}
+
+pub(super) fn page(of: &Value) -> PageOf {
+    PageOf {
+        card: of.get("card").and_then(card),
+        versions: many(of, "versions")
+            .map(|v| Version {
+                version: text(v, "version"),
+                in_use: flag(v, "in_use"),
+                kept: flag(v, "kept"),
+            })
+            .collect(),
+    }
+}
+
+fn reach_words(kind: &str, name: &str) -> String {
+    let what = match kind {
+        "program" => "Runs the program",
+        "reads" => "Reads",
+        "download" => "Downloads",
+        "project-code" => "Code of the project",
+        "debugger" => "Debugger",
+        "parser" => "Parser",
+        "helper" => "Helper",
+        _ => kind,
+    };
+    format!("{what} {name}").trim_end().to_owned()
+}
+
+fn line(name: &str, words: &str, state: &str) -> Line {
+    Line {
+        kind: "line".to_owned(),
+        name: name.to_owned(),
+        words: words.to_owned(),
+        state: state.to_owned(),
+    }
+}
+
+fn head(name: &str) -> Line {
+    Line {
+        kind: "head".to_owned(),
+        name: name.to_owned(),
+        ..Line::default()
+    }
+}
+
+/// The boxes of a card: its parts, what it can reach with what is new marked, and the endings that it does not get.
+pub(super) fn card_lines(c: &Card) -> Vec<Line> {
+    let mut out = Vec::new();
+    if !c.parts.is_empty() {
+        out.push(head("Parts"));
+        out.extend(c.parts.iter().map(|(kind, name, detail)| {
+            let words = if detail.is_empty() { kind } else { detail };
+            line(name, words, "")
+        }));
+    }
+    out.push(head("What it asks for"));
+    if c.reach.is_empty() {
+        out.push(line("Nothing", "It runs no program and reads nothing.", ""));
+    }
+    out.extend(c.reach.iter().map(|r| {
+        let new = if c.added.contains(r) { "new" } else { "" };
+        line(&reach_words(&r.kind, &r.name), &r.value, new)
+    }));
+    if !c.taken.is_empty() {
+        out.push(head("It does not get"));
+        out.push(line(
+            "Endings",
+            &format!("{} stay with the signed list.", c.taken.join(", ")),
+            "",
+        ));
+    }
+    out
+}
+
+/// The boxes of the page of an installed one, whose parts are ON unless it is turned off in this project.
+pub(super) fn page_lines(of: &PageOf, on: bool) -> Vec<Line> {
+    let mut out = Vec::new();
+    if let Some(c) = &of.card {
+        if !c.parts.is_empty() {
+            out.push(head("Parts"));
+            let state = if on { "on" } else { "off" };
+            out.extend(c.parts.iter().map(|(kind, name, detail)| {
+                let words = if detail.is_empty() { kind } else { detail };
+                line(name, words, state)
+            }));
+        }
+        if !c.reach.is_empty() {
+            out.push(head("What it can reach"));
+            out.extend(
+                c.reach
+                    .iter()
+                    .map(|r| line(&reach_words(&r.kind, &r.name), &r.value, "")),
+            );
+        }
+    }
+    if !of.versions.is_empty() {
+        out.push(head("Versions"));
+        out.extend(of.versions.iter().map(|v| {
+            let words = if v.in_use {
+                "Runs now."
+            } else if v.kept {
+                "Kept on this machine."
+            } else {
+                "In the list."
+            };
+            let mut l = line(&v.version, words, "");
+            if v.kept && !v.in_use {
+                l.kind = "kept".to_owned();
+            }
+            l
+        }));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Catches: a yes asked with no mark on what a newer version adds, or a card with no hash that could be said yes
+    /// to.
+    #[test]
+    fn what_a_newer_version_adds_is_marked() {
+        let said = json!({
+            "id": "go", "name": "Go", "hash": "abc", "installed": "1.0",
+            "reach": [
+                {"kind": "program", "name": "gopls", "value": "gopls serve"},
+                {"kind": "download", "name": "gopls", "value": "example.org"}
+            ],
+            "added": [{"kind": "download", "name": "gopls", "value": "example.org"}],
+        });
+        let got = card(&said).map(|c| card_lines(&c)).unwrap_or_default();
+        let states: Vec<&str> = got.iter().map(|l| l.state.as_str()).collect();
+        assert_eq!(states, ["", "", "new"]);
+        assert_eq!(card(&json!({"id": "go"})), None);
+    }
+}

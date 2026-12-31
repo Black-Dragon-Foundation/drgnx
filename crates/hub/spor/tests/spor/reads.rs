@@ -43,6 +43,34 @@ fn takes_list_each_batch_with_its_cause_and_first_index() {
     .unwrap();
 }
 
+/// Catches: `history/hunks` reading each file of the stream again, also those that did not change after the place.
+#[test]
+fn docs_since_names_only_the_documents_changed_after_the_place() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk(&on("main")).expect("a trunk");
+        let w = writer(&mut st, "agent-a");
+        let mut au = Author::new(w);
+        let (first, mut evs) = au.create("a.txt", "one\n");
+        let (second, more) = au.create("b.txt", "two\n");
+        evs.extend(more);
+        st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)
+            .expect("a take");
+        let place = st.list_len(b, s).expect("a length");
+        let edit = [au.insert(second, 4, "three\n")];
+        st.take(b, s, &edit, &Cause::default(), TakeFrom::Tool)
+            .expect("a take");
+        let since = st.docs_since(b, s, place).expect("the documents");
+        assert!(
+            since.contains(&second) && !since.contains(&first),
+            "{since:?}"
+        );
+        assert_eq!(since.len(), 1);
+    })
+    .unwrap();
+}
+
 #[test]
 fn version_at_a_list_prefix_is_the_maximal_events_of_it() {
     saman::entry(|b| {

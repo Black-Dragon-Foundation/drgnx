@@ -103,6 +103,8 @@ lexopt = "0.3"
 # only, never the process mux
 openssh = { version = "0.11.6", default-features = false, features = ["native-mux"] }
 landlock = "0.4"
+# the private view of a chat (`gleipnir::view::serve`): a FUSE server with no C library; it mounts through `fusermount3`
+fuser = { version = "0.23", default-features = false }
 seccompiler = "=0.5.0"
 insta = { version = "1.49", features = ["json"] }
 proptest = "1.12"
@@ -120,6 +122,8 @@ freetype-rs = "=0.38.0"
 # the terminal fitter's widths (rodd), adjusted by the editor's char-width-table; already in the lock
 unicode-width = "0.2"
 unicode-segmentation = "1.13"
+# one name in its two Unicode forms (NFC, NFD) is one private file (`norn::deny`, `gleipnir::sbpl`); already in the lock
+unicode-normalization = "0.1.26"
 # hrafn-embed, pure Rust: a tokeniser with no C regex engine (default-features alone does not compile), and the model file
 tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
 safetensors = "0.8"

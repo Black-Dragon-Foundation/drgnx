@@ -139,7 +139,14 @@ pub async fn serve(
             },
         ),
         Params::TermText(p) => tell(t, &p.id, In::Text { text: p.text }),
-        Params::TermPaste(p) => tell(t, &p.id, In::Paste { text: p.text }),
+        Params::TermPaste(p) => tell(
+            t,
+            &p.id,
+            In::Paste {
+                text: p.text,
+                more: p.more,
+            },
+        ),
         Params::TermFocus(p) => tell(t, &p.id, In::Focus { gained: p.focus_in }),
         Params::TermClipboardReply(p) => tell(
             t,

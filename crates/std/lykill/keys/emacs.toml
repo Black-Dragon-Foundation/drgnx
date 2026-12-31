@@ -510,6 +510,11 @@ keys = "C-c u"
 when = "fileText"
 
 [[bind]]
+command = "completion.open"
+keys = "C-M-i"
+when = "fileText"
+
+[[bind]]
 command = "cursor.single"
 keys = "C-g"
 when = "fileText"
@@ -517,6 +522,137 @@ when = "fileText"
 [[bind]]
 command = "cursor.single"
 keys = "escape"
+when = "fileText"
+
+# Moves, selections and exchanges by the text.
+[[bind]]
+command = "cursor.line-text"
+keys = "M-m"
+when = "fileView"
+
+[[bind]]
+command = "cursor.paragraph-up"
+keys = "M-{"
+when = "fileOnly"
+
+[[bind]]
+command = "cursor.paragraph-up"
+keys = "C-up"
+when = "fileOnly"
+
+[[bind]]
+command = "cursor.paragraph-down"
+keys = "M-}"
+when = "fileOnly"
+
+[[bind]]
+command = "cursor.paragraph-down"
+keys = "C-down"
+when = "fileOnly"
+
+[[bind]]
+command = "select.paragraph-up"
+keys = "C-S-up"
+when = "fileOnly"
+
+[[bind]]
+command = "select.paragraph-down"
+keys = "C-S-down"
+when = "fileOnly"
+
+[[bind]]
+command = "cursor.bracket"
+keys = "C-c %"
+when = "fileOnly"
+
+[[bind]]
+command = "cursor.swap-mark"
+keys = "C-x C-x"
+when = "fileView"
+
+[[bind]]
+command = "view.recenter"
+keys = "C-l"
+when = "fileOnly"
+
+[[bind]]
+command = "cursor.view-spot"
+keys = "M-r"
+when = "fileOnly"
+
+[[bind]]
+command = "select.paragraph"
+keys = "M-h"
+when = "fileOnly"
+
+[[bind]]
+command = "edit.swap-letters"
+keys = "C-t"
+when = "fileText"
+
+[[bind]]
+command = "edit.swap-words"
+keys = "M-t"
+when = "fileText"
+
+[[bind]]
+command = "edit.swap-lines"
+keys = "C-x C-t"
+when = "fileOnly"
+
+[[bind]]
+command = "edit.upper"
+keys = "M-u"
+when = "fileText"
+
+[[bind]]
+command = "edit.lower"
+keys = "M-l"
+when = "fileText"
+
+[[bind]]
+command = "edit.capital"
+keys = "M-c"
+when = "fileText"
+
+[[bind]]
+command = "edit.kill-to-letter"
+keys = "M-z"
+when = "fileText"
+
+[[bind]]
+command = "view.goto-line"
+keys = "M-g M-g"
+when = "fileView"
+
+[[bind]]
+command = "select.set-mark"
+keys = "C-@"
+when = "fileView"
+
+[[bind]]
+command = "select.word-right"
+keys = "M-@"
+when = "fileView"
+
+[[bind]]
+command = "edit.upper"
+keys = "C-x C-u"
+when = "selection"
+
+[[bind]]
+command = "edit.lower"
+keys = "C-x C-l"
+when = "selection"
+
+[[bind]]
+command = "fold.toggle"
+keys = "C-c C-f"
+when = "fileOnly"
+
+[[bind]]
+command = "edit.toggle-comment"
+keys = "M-;"
 when = "fileText"
 
 # The Clipboard. The last row that applies wins, so its keys go before those of the text of a piece.
@@ -547,6 +683,11 @@ when = "clipboard"
 command = "clipboard.indent"
 keys = "C-c i"
 when = "clipboard"
+
+# Source Control (docs/guide/source-control.md).
+[[bind]]
+command = "scm.focus"
+keys = "C-x g"
 
 [[bind]]
 command = "clipboard.copy"
@@ -816,3 +957,225 @@ when = "history"
 command = "history.back"
 keys = "escape"
 when = "history"
+
+# The tiles of a window (docs/guide/tiles.md).
+[[bind]]
+command = "tile.split-right"
+keys = "C-x 3"
+
+[[bind]]
+command = "tile.split-down"
+keys = "C-x 2"
+
+[[bind]]
+command = "tile.close"
+keys = "C-x 0"
+
+[[bind]]
+command = "tile.unstack"
+keys = "C-x w g"
+
+[[bind]]
+command = "tile.full-size"
+keys = "C-x 1"
+
+[[bind]]
+command = "tile.resize"
+keys = "C-x w z"
+
+[[bind]]
+command = "tile.restore-layout"
+keys = "C-x w u"
+
+[[bind]]
+command = "tile.switcher"
+keys = "C-<escape>"
+
+[[bind]]
+command = "tile.switcher"
+keys = "C-x w w"
+
+[[bind]]
+command = "tile.focus-left"
+keys = "C-x w <left>"
+
+[[bind]]
+command = "tile.move-left"
+keys = "C-x w S-<left>"
+
+[[bind]]
+command = "tile.swap-left"
+keys = "C-x w M-<left>"
+
+[[bind]]
+command = "tile.stack-left"
+keys = "C-x w C-<left>"
+
+[[bind]]
+command = "tile.focus-right"
+keys = "C-x w <right>"
+
+[[bind]]
+command = "tile.move-right"
+keys = "C-x w S-<right>"
+
+[[bind]]
+command = "tile.swap-right"
+keys = "C-x w M-<right>"
+
+[[bind]]
+command = "tile.stack-right"
+keys = "C-x w C-<right>"
+
+[[bind]]
+command = "tile.focus-up"
+keys = "C-x w <up>"
+
+[[bind]]
+command = "tile.move-up"
+keys = "C-x w S-<up>"
+
+[[bind]]
+command = "tile.swap-up"
+keys = "C-x w M-<up>"
+
+[[bind]]
+command = "tile.stack-up"
+keys = "C-x w C-<up>"
+
+[[bind]]
+command = "tile.focus-down"
+keys = "C-x w <down>"
+
+[[bind]]
+command = "tile.move-down"
+keys = "C-x w S-<down>"
+
+[[bind]]
+command = "tile.swap-down"
+keys = "C-x w M-<down>"
+
+[[bind]]
+command = "tile.stack-down"
+keys = "C-x w C-<down>"
+
+# The terminal (docs/guide/terminal.md): every other key goes to its program.
+[[bind]]
+command = "term.focus"
+keys = "C-`"
+
+[[bind]]
+command = "term.paste"
+keys = "C-S-v"
+when = "terminal"
+
+[[bind]]
+command = "term.copy"
+keys = "C-S-c"
+when = "terminal"
+
+[[bind]]
+command = "term.find"
+keys = "C-S-f"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-up"
+keys = "S-<prior>"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-down"
+keys = "S-<next>"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-top"
+keys = "S-<home>"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-bottom"
+keys = "S-<end>"
+when = "terminal"
+
+# Find in file. The rows of the card stand after the rows of the text: a later row wins.
+[[bind]]
+command = "find.open"
+keys = "C-s"
+when = "fileText"
+
+[[bind]]
+command = "find.previous"
+keys = "C-r"
+when = "fileText"
+
+[[bind]]
+command = "find.next"
+keys = "C-s"
+when = "find"
+
+[[bind]]
+command = "find.previous"
+keys = "C-r"
+when = "find"
+
+[[bind]]
+command = "find.close"
+keys = "RET"
+when = "find"
+
+[[bind]]
+command = "find.back"
+keys = "C-g"
+when = "find"
+
+[[bind]]
+command = "find.back"
+keys = "escape"
+when = "find"
+
+[[bind]]
+command = "find.select-all"
+keys = "M-RET"
+when = "find"
+
+[[bind]]
+command = "find.case"
+keys = "M-s c"
+when = "find"
+
+[[bind]]
+command = "find.word"
+keys = "M-s w"
+when = "find"
+
+[[bind]]
+command = "find.regex"
+keys = "M-s r"
+when = "find"
+
+[[bind]]
+command = "find.replace"
+keys = "M-%"
+when = "fileText"
+
+[[bind]]
+command = "find.replace"
+keys = "M-%"
+when = "find"
+
+[[bind]]
+command = "find.replace-one"
+keys = "RET"
+when = "findReplace"
+
+[[bind]]
+command = "find.replace-all"
+keys = "C-M-RET"
+when = "findReplace"
+
+[[bind]]
+command = "find.in-selection"
+keys = "M-s l"
+when = "find"

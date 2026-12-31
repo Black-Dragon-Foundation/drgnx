@@ -414,6 +414,26 @@ pub(crate) fn follow(link: &Link) -> Option<saman::Task<()>> {
                 tracing::trace!("an event of the hub that the editor does nothing with yet");
                 continue;
             };
+            // the rows of this editor's terminals, and what their programs say (`app::terminal`)
+            if event == "view-patch" || event.starts_with("term/") {
+                let event = event.to_string();
+                let told = crate::terminal::TermMsg::Event { event, data };
+                link.tell(Msg::Term(Box::new(told)));
+                continue;
+            }
+            // how a push or a pull of Source Control goes (`app::scm`)
+            if event == "scm-remote" {
+                let told = crate::scm::ScmMsg::Remote(data);
+                link.tell(Msg::Scm(Box::new(told)));
+                continue;
+            }
+            // what the debug sessions say (`app::debug`)
+            if event.starts_with("debug-") {
+                let event = event.to_string();
+                let told = crate::debug::DebugMsg::Event { event, data };
+                link.tell(Msg::Debug(Box::new(told)));
+                continue;
+            }
             if event != "agent-talk" {
                 tracing::trace!("the editor does nothing with {event} yet");
                 continue;

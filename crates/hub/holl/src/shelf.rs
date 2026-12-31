@@ -1,0 +1,575 @@
+//! The hub's one owner of the extensions of the signed list (docs/develop/packs.md, "The signed list") and the one
+//! writer of what is installed. What is installed is read from the disk at each question; in memory is only what is
+//! under way and what failed. A few installs run at the same time; one that fails stops no other, and Stop ends all
+//! that are not in place yet. Each change is one change of the bus store `packs`.
+
+use runstav::methods::shelf::{
+    ListFacts, Missing, MissingLanguage, Shelf as Rows, ShelfInspect, ShelfInstall, ShelfRow,
+    ShelfState, ShelfUpdate,
+};
+use runstav::paths::{self, Env};
+use runstav::wire::{Error, ErrorCode};
+use skald::list::{LIST_ADDRESS, List, Row};
+use skald::signature::PublicKey;
+use skald::store::{self, Folder, Git, Source, Store};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// The installs that run at the same time: each can fetch and build.
+const AT_ONCE: usize = 4;
+
+/// The folder of the newest list that was taken, under `<data>/extensions`.
+const TAKEN: &str = ".list";
+
+/// How often the hub looks at the size of a download, for the one event of each step of the shown bar.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn invalid(message: impl ToString) -> Error {
+    Error::new(ErrorCode::InvalidParams, message.to_string())
+}
+
+fn internal(message: impl ToString) -> Error {
+    Error::new(ErrorCode::Internal, message.to_string())
+}
+
+#[derive(Default)]
+struct Held {
+    /// By id: the operation at work on it, and its step.
+    working: BTreeMap<String, (u64, &'static str)>,
+    failed: BTreeMap<String, String>,
+    /// By id: the bytes on the disk of one that is at work.
+    got: BTreeMap<String, u64>,
+    /// By id: the hash of the newer version that was read, and whether it reaches more.
+    asks: BTreeMap<String, (String, bool)>,
+}
+
+/// The folders that the owner reads and writes.
+struct Dirs {
+    env: Env,
+    data: PathBuf,
+    config: PathBuf,
+}
+
+impl Dirs {
+    fn taken(&self) -> PathBuf {
+        self.data.join("extensions").join(TAKEN)
+    }
+
+    fn staging(&self, op: u64) -> PathBuf {
+        self.data
+            .join("extensions")
+            .join(skald::operate::STAGING)
+            .join(format!("op-{op}"))
+    }
+}
+
+/// What tells the followers which extensions changed.
+pub type Told = Box<dyn Fn(BTreeSet<String>) + Send + Sync>;
+
+pub struct Shelf {
+    /// The keys of the list: the release's; a test gives its own.
+    keys: Vec<PublicKey>,
+    /// The list that came with the release.
+    release: Option<PathBuf>,
+    dirs: OnceLock<Dirs>,
+    held: Mutex<Held>,
+    ops: AtomicU64,
+    turns: tokio::sync::Semaphore,
+    /// One read-and-write of the record at a time.
+    record: saman::Serial,
+    told: Told,
+}
+
+impl Shelf {
+    pub fn new(keys: &[PublicKey], release: Option<PathBuf>, told: Told) -> Arc<Shelf> {
+        Arc::new(Shelf {
+            keys: keys.to_vec(),
+            release,
+            dirs: OnceLock::new(),
+            held: Mutex::default(),
+            ops: AtomicU64::new(1),
+            turns: tokio::sync::Semaphore::new(AT_ONCE),
+            record: saman::Serial::new(),
+            told,
+        })
+    }
+
+    /// Called once at the hub's start: what an install that the last stop ended left is removed.
+    pub fn open(&self, b: &saman::Blocking, env: Env) {
+        let dirs = Dirs {
+            data: paths::data_dir(&env),
+            config: paths::config_dir(&env),
+            env,
+        };
+        // the languages of an install of an older release go on
+        if let Some(release) = &self.release {
+            let _turn = self.record.enter(b);
+            match skald::adopt::compare(b, &dirs.data, &dirs.config, release) {
+                Ok(changed) if !changed.is_empty() => (self.told)(changed),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("extensions: the older install: {}", e.message()),
+            }
+        }
+        skald::operate::discard(
+            b,
+            &dirs.data.join("extensions").join(skald::operate::STAGING),
+        );
+        match store::read(b, &dirs.config) {
+            Ok(record) => store::clear(b, &dirs.data, &record),
+            Err(e) => tracing::warn!("extensions: {e}"),
+        }
+        if self.dirs.set(dirs).is_err() {
+            tracing::warn!("the extensions are open already");
+        }
+    }
+
+    fn dirs(&self) -> Result<&Dirs, Error> {
+        self.dirs
+            .get()
+            .ok_or_else(|| internal("the extensions are not open"))
+    }
+
+    fn record(&self, b: &saman::Blocking) -> Result<Store, Error> {
+        store::read(b, &self.dirs()?.config).map_err(internal)
+    }
+
+    /// The newest good list that is on this computer, and whether it is the release's.
+    fn current(&self, b: &saman::Blocking, record: &Store) -> Option<(List, bool)> {
+        let dirs = self.dirs.get()?;
+        let open = |at: &Path| {
+            store::open_list(b, at, &self.keys, record.seen)
+                .inspect_err(|e| tracing::debug!("extensions: {}: {e}", at.display()))
+                .ok()
+                .map(|taken| taken.list)
+        };
+        let taken = open(&dirs.taken());
+        match (taken, self.release.as_deref().and_then(open)) {
+            (Some(t), Some(r)) if r.number > t.number => Some((r, true)),
+            (Some(t), _) => Some((t, false)),
+            (None, r) => r.map(|r| (r, true)),
+        }
+    }
+
+    /// The list of the folder FROM is checked, kept, and remembered in the record.
+    fn take(&self, b: &saman::Blocking, from: &Path) -> Result<(), Error> {
+        let dirs = self.dirs()?;
+        let _turn = self.record.enter(b);
+        let mut record = self.record(b)?;
+        let taken = store::open_list(b, from, &self.keys, record.seen).map_err(invalid)?;
+        let at = dirs.taken();
+        eitri::fs::create_dir_all(b, &at).map_err(internal)?;
+        // each read of the kept copy checks the signature again
+        for name in [store::LIST, store::SIGNATURE] {
+            eitri::fs::copy(b, from.join(name), at.join(name)).map_err(internal)?;
+        }
+        record.seen = taken.seen;
+        // a later list does not say again what it withdrew
+        for row in &taken.list.rows {
+            if let Some(why) = &row.withdrawn {
+                let said = format!("{} {} {why}", row.id, row.version);
+                if !record.withdrawn.contains(&said) {
+                    record.withdrawn.push(said);
+                }
+            }
+        }
+        store::write(b, &dirs.config, &record).map_err(internal)
+    }
+
+    /// `extensions/shelf`.
+    pub fn shelf(&self, b: &saman::Blocking) -> Result<Rows, Error> {
+        let record = self.record(b)?;
+        let current = self.current(b, &record);
+        let platform = store::platform();
+        let held = saman::lock(&self.held);
+        let listed: &[Row] = current.as_ref().map_or(&[], |(list, _)| &list.rows);
+        let mut ids: BTreeSet<&str> = listed.iter().map(|r| r.id.as_str()).collect();
+        ids.extend(record.extensions.iter().map(|e| e.id.as_str()));
+        let rows = ids
+            .into_iter()
+            .map(|id| {
+                let row = listed.iter().find(|r| r.id == id);
+                let installed = record.get(id);
+                let withdrawn = row
+                    .filter(|r| installed.is_some_and(|e| e.version == r.version))
+                    .and_then(|r| r.withdrawn.clone());
+                let working = held.working.get(id);
+                let failed = held.failed.get(id);
+                let state = if working.is_some() {
+                    ShelfState::Working
+                } else if withdrawn.is_some() {
+                    ShelfState::Withdrawn
+                } else if failed.is_some() {
+                    ShelfState::Failed
+                } else if installed.is_some() {
+                    ShelfState::Installed
+                } else {
+                    ShelfState::Absent
+                };
+                let update = row
+                    .zip(installed)
+                    .filter(|(r, e)| r.hash != e.hash && r.withdrawn.is_none())
+                    .map(|(r, _)| r.version.clone());
+                ShelfRow {
+                    id: id.to_owned(),
+                    name: row
+                        .map(|r| r.name.clone())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| id.to_owned()),
+                    ours: row.is_some(),
+                    state,
+                    step: working.map(|(_, step)| (*step).to_owned()),
+                    version: installed.map(|e| e.version.clone()),
+                    update,
+                    size: row.map_or(0, |r| r.size),
+                    needs_compiler: row
+                        .is_some_and(|r| platform.is_none_or(|p| !r.ready.contains_key(p))),
+                    reason: withdrawn.or_else(|| failed.cloned()),
+                    address: installed
+                        .filter(|_| row.is_none())
+                        .map(|e| e.address.clone()),
+                    asks_more: row
+                        .zip(held.asks.get(id))
+                        .filter(|(r, (hash, _))| r.hash == *hash)
+                        .map(|(_, (_, more))| *more),
+                    got: working.and(held.got.get(id).copied()),
+                }
+            })
+            .collect();
+        Ok(Rows {
+            list: current.map(|(list, from_release)| ListFacts {
+                number: list.number,
+                date: list.date,
+                from_release,
+            }),
+            rows,
+        })
+    }
+
+    /// `extensions/missing`: the languages of the list that have a file among FILES and are not installed.
+    pub fn missing(&self, b: &saman::Blocking, files: &[String]) -> Result<Missing, Error> {
+        let record = self.record(b)?;
+        let Some((list, _)) = self.current(b, &record) else {
+            return Ok(Missing {
+                languages: Vec::new(),
+            });
+        };
+        let platform = store::platform();
+        let languages = list
+            .rows
+            .iter()
+            .filter(|r| record.get(&r.id).is_none() && r.withdrawn.is_none())
+            .filter_map(|r| {
+                let count = files.iter().filter(|f| is_of(r, f)).count();
+                (count > 0).then(|| MissingLanguage {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    files: u32::try_from(count).unwrap_or(u32::MAX),
+                    size: r.size,
+                    needs_compiler: platform.is_none_or(|p| !r.ready.contains_key(p)),
+                    servers: Vec::new(),
+                    uses: r
+                        .uses
+                        .iter()
+                        .filter(|u| record.get(u).is_none())
+                        .filter(|u| {
+                            list.rows
+                                .iter()
+                                .any(|x| x.id == **u && x.withdrawn.is_none())
+                        })
+                        .cloned()
+                        .collect(),
+                })
+            })
+            .collect();
+        Ok(Missing { languages })
+    }
+
+    /// `extensions/install`: the user's yes. The answer is at once; the work goes on when the caller goes away.
+    pub async fn install(self: &Arc<Self>, p: ShelfInstall) -> Result<Rows, Error> {
+        if !p.servers.is_empty() {
+            return Err(invalid("this drgnx cannot install a language server yet"));
+        }
+        let folder = p.folder.map(|f| PathBuf::from(f.as_str()));
+        let this = self.clone();
+        let ids = p.ids;
+        let from = folder.clone();
+        let started = crate::clock::blocking(move |b| {
+            // a newer version of an installed one goes through `extensions/update`, which compares what it reaches
+            if let Some(folder) = &from {
+                this.take(b, &Folder::list(b, folder))?;
+            }
+            let record = this.record(b)?;
+            if let Some((list, _)) = this.current(b, &record) {
+                let newer = ids.iter().find(|id| {
+                    let row = list.rows.iter().find(|r| r.id == **id);
+                    row.zip(record.get(id))
+                        .is_some_and(|(r, e)| r.hash != e.hash)
+                });
+                if let Some(id) = newer {
+                    return Err(invalid(format!(
+                        "{id} is installed: its newer version comes by an update"
+                    )));
+                }
+            }
+            this.start(b, &ids, from.as_deref())
+        })
+        .await
+        .map_err(internal)??;
+        self.work(started, folder);
+        let this = self.clone();
+        crate::clock::blocking(move |b| this.shelf(b))
+            .await
+            .map_err(internal)?
+    }
+
+    /// `extensions/update`: the comparison is made here, before anything changes.
+    pub async fn update(self: &Arc<Self>, p: ShelfUpdate) -> Result<Rows, Error> {
+        let folder = p.folder.as_ref().map(|f| PathBuf::from(f.as_str()));
+        let this = self.clone();
+        let started = crate::clock::blocking(move |b| this.may_update(b, &p))
+            .await
+            .map_err(internal)??;
+        self.work(started, folder);
+        let this = self.clone();
+        crate::clock::blocking(move |b| this.shelf(b))
+            .await
+            .map_err(internal)?
+    }
+
+    /// Each of STARTED runs on its own, and goes on when the caller goes away.
+    fn work(self: &Arc<Self>, started: Vec<(Row, u64)>, folder: Option<PathBuf>) {
+        for (row, op) in started {
+            let this = self.clone();
+            let folder = folder.clone();
+            drop(crate::clock::spawn("extensions:install", async move {
+                this.run(row, op, folder).await;
+            }));
+        }
+    }
+
+    /// The rows of IDS, each marked as at work. One that is at work already is left to it.
+    fn start(
+        &self,
+        b: &saman::Blocking,
+        ids: &[String],
+        folder: Option<&Path>,
+    ) -> Result<Vec<(Row, u64)>, Error> {
+        if let Some(folder) = folder {
+            self.take(b, &Folder::list(b, folder))?;
+        }
+        let record = self.record(b)?;
+        let (list, _) = self
+            .current(b, &record)
+            .ok_or_else(|| invalid("there is no list of extensions yet: get it first"))?;
+        let rows = ids
+            .iter()
+            .map(|id| {
+                let row = list.rows.iter().find(|r| r.id == *id);
+                let row = row.ok_or_else(|| invalid(format!("{id} is not in the list")))?;
+                match &row.withdrawn {
+                    Some(why) => Err(invalid(format!("{id} is withdrawn: {why}"))),
+                    None => Ok(row.clone()),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let started: Vec<(Row, u64)> = {
+            let mut held = saman::lock(&self.held);
+            rows.into_iter()
+                .filter_map(|row| {
+                    if held.working.contains_key(&row.id) {
+                        return None;
+                    }
+                    let op = self.ops.fetch_add(1, Ordering::Relaxed);
+                    held.failed.remove(&row.id);
+                    held.working.insert(row.id.clone(), (op, "wait"));
+                    held.got.remove(&row.id);
+                    Some((row, op))
+                })
+                .collect()
+        };
+        (self.told)(started.iter().map(|(r, _)| r.id.clone()).collect());
+        Ok(started)
+    }
+
+    /// Whether the operation OP is still wanted on ID: Stop and a remove end it.
+    fn wanted(&self, id: &str, op: u64) -> bool {
+        saman::lock(&self.held)
+            .working
+            .get(id)
+            .is_some_and(|(of, _)| *of == op)
+    }
+
+    async fn run(self: Arc<Self>, row: Row, op: u64, folder: Option<PathBuf>) {
+        let Ok(_turn) = self.turns.acquire().await else {
+            return;
+        };
+        if !self.wanted(&row.id, op) {
+            return;
+        }
+        if let Some(at) = saman::lock(&self.held).working.get_mut(&row.id) {
+            at.1 = "fetch";
+        }
+        (self.told)(BTreeSet::from([row.id.clone()]));
+        let (this, id, size) = (self.clone(), row.id.clone(), row.size);
+        let placing = crate::clock::blocking(move |b| this.place(b, &row, op, folder));
+        tokio::pin!(placing);
+        // one change of the store for each step of 1 % of the bar, not for each block
+        let mut shown = 0;
+        let done = loop {
+            tokio::select! {
+                done = &mut placing => break done.unwrap_or_else(|e| Err(e.to_string())),
+                () = crate::clock::sleep(LOOK_EVERY) => {}
+            }
+            let this = self.clone();
+            let got = crate::clock::blocking(move |b| match this.dirs() {
+                Ok(dirs) => cards::bytes_under(b, &dirs.staging(op), size).min(size),
+                Err(_) => 0,
+            })
+            .await
+            .unwrap_or_default();
+            let step = got.saturating_mul(100) / size.max(1);
+            if step != shown {
+                shown = step;
+                saman::lock(&self.held).got.insert(id.clone(), got);
+                (self.told)(BTreeSet::from([id.clone()]));
+            }
+        };
+        {
+            let mut held = saman::lock(&self.held);
+            if held.working.get(&id).is_none_or(|(of, _)| *of != op) {
+                return;
+            }
+            held.working.remove(&id);
+            held.got.remove(&id);
+            held.asks.remove(&id);
+            if let Err(why) = done {
+                held.failed.insert(id.clone(), why);
+            }
+        }
+        (self.told)(BTreeSet::from([id]));
+    }
+
+    fn place(
+        &self,
+        b: &saman::Blocking,
+        row: &Row,
+        op: u64,
+        folder: Option<PathBuf>,
+    ) -> Result<(), String> {
+        let dirs = self.dirs().map_err(|e| e.message)?;
+        let staging = dirs.staging(op);
+        let options = kvedja::packs_cli::job_options(b, &dirs.env, &staging.join("job"));
+        let (from_folder, from_git);
+        let source: &dyn Source = match folder {
+            Some(folder) => {
+                from_folder = Folder(folder);
+                &from_folder
+            }
+            None => {
+                from_git = Git(&options);
+                &from_git
+            }
+        };
+        let placed =
+            store::place(b, &dirs.data, row, source, &staging).map_err(|e| e.to_string())?;
+        if !placed.unbuilt.is_empty() {
+            return Err("the list has no ready parser for this computer".to_owned());
+        }
+        let _turn = self.record.enter(b);
+        let mut record = store::read(b, &dirs.config).map_err(|e| e.to_string())?;
+        // a Stop while the files came: nothing is installed
+        if !self.wanted(&row.id, op) {
+            store::clear(b, &dirs.data, &record);
+            return Ok(());
+        }
+        record.replace(placed.entry);
+        store::write(b, &dirs.config, &record).map_err(|e| e.to_string())?;
+        store::clear(b, &dirs.data, &record);
+        Ok(())
+    }
+
+    /// `extensions/remove`.
+    pub fn remove(&self, b: &saman::Blocking, id: &str) -> Result<Rows, Error> {
+        let dirs = self.dirs()?;
+        {
+            let mut held = saman::lock(&self.held);
+            held.working.remove(id);
+            held.failed.remove(id);
+        }
+        {
+            let _turn = self.record.enter(b);
+            let mut record = self.record(b)?;
+            if record.get(id).is_none() {
+                return Err(invalid(format!("{id} is not installed")));
+            }
+            record.remove(id);
+            store::write(b, &dirs.config, &record).map_err(internal)?;
+            store::clear(b, &dirs.data, &record);
+        }
+        (self.told)(BTreeSet::from([id.to_owned()]));
+        self.shelf(b)
+    }
+
+    /// `extensions/stop`: nothing that is not in place yet goes on. What is ready stays.
+    pub fn stop(&self, b: &saman::Blocking) -> Result<Rows, Error> {
+        let stopped: BTreeSet<String> = {
+            let mut held = saman::lock(&self.held);
+            std::mem::take(&mut held.working).into_keys().collect()
+        };
+        (self.told)(stopped);
+        self.shelf(b)
+    }
+
+    /// `extensions/refresh`: the newest list from the network.
+    pub fn refresh(&self, b: &saman::Blocking) -> Result<Rows, Error> {
+        let dirs = self.dirs()?;
+        if self.keys.is_empty() {
+            return Err(invalid("this drgnx has no key for a list from the network"));
+        }
+        let staging = dirs.staging(self.ops.fetch_add(1, Ordering::Relaxed));
+        skald::operate::discard(b, &staging);
+        let options = kvedja::packs_cli::job_options(b, &dirs.env, &staging.join("job"));
+        let at = staging.join("list");
+        let fetched = skald::job::fetch_tree(b, LIST_ADDRESS, skald::fetch::HEAD, &at, &options)
+            .map_err(|e| internal(format!("github.com did not give the list: {e}")))
+            .and_then(|_| self.take(b, &at));
+        skald::operate::discard(b, &staging);
+        fetched?;
+        (self.told)(BTreeSet::new());
+        // the files of each newer version of an installed one, so that the view can say which asks for more
+        let rows = self.shelf(b)?.rows;
+        for row in rows
+            .iter()
+            .filter(|r| r.update.is_some() && r.asks_more.is_none())
+        {
+            let ask = ShelfInspect {
+                id: Some(row.id.clone()),
+                address: None,
+                commit: None,
+                folder: None,
+            };
+            if let Err(e) = self.inspect(b, ask) {
+                tracing::warn!("extensions: the newer {}: {}", row.id, e.message);
+            }
+        }
+        self.shelf(b)
+    }
+}
+
+mod cards;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_cards;
+
+/// Whether the file at PATH is one of the language of ROW.
+fn is_of(row: &Row, path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    row.names.iter().any(|n| n == name)
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(stem, end)| !stem.is_empty() && row.endings.iter().any(|e| e == end))
+}

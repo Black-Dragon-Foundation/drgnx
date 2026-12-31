@@ -14,8 +14,8 @@ use skra::DocId;
 use tafl::{Engine, Obj};
 use vefr::Buffer;
 
-use super::ViewModel;
 use super::motion::{Text, class};
+use super::{ViewModel, by_text};
 use crate::host::Documents;
 
 /// A text of at most this many bytes is looked through at once.
@@ -162,6 +162,8 @@ pub enum Look {
     Skip,
     /// Every one.
     All,
+    /// Not a place of the text: each cursor to the partner of its bracket, selecting when `true`.
+    Bracket(bool),
 }
 
 /// What a look did ([`Documents::look`]).
@@ -213,6 +215,7 @@ impl Scan {
     pub fn run(self) -> Scanned {
         let (sels, count) = match self.look {
             Look::All => self.all(),
+            Look::Bracket(extend) => self.brackets(extend),
             look => self.next(look == Look::Skip),
         };
         Scanned {
@@ -242,6 +245,28 @@ impl Scan {
             .chain(rest.iter().copied())
             .collect();
         let count = sels.len();
+        (sels, count)
+    }
+
+    /// Each cursor at the partner of its bracket; a count of 0 when none has one.
+    fn brackets(&self, extend: bool) -> (Vec<Sel>, usize) {
+        let mut any = false;
+        let sels: Vec<Sel> = self
+            .sels
+            .iter()
+            .map(|s| {
+                let Some(to) = by_text::bracket(&self.buf, s.head) else {
+                    return *s;
+                };
+                any = true;
+                Sel {
+                    anchor: if extend { s.anchor } else { to },
+                    head: to,
+                }
+            })
+            .collect();
+        let sels: Vec<Sel> = skjal::join(&sels).into_iter().map(|j| j.1).collect();
+        let count = if any { sels.len() } else { 0 };
         (sels, count)
     }
 
@@ -351,7 +376,14 @@ impl Documents {
         let whole = self.whole_of(v);
         let rules = self.shared.rules;
         let found = self.on_text(v, |t| {
-            let wanted = t.wanted(whole.as_deref(), rules.copy_most)?;
+            let wanted = match look {
+                Look::Bracket(_) => Wanted {
+                    text: String::new(),
+                    whole: false,
+                    fresh: false,
+                },
+                _ => t.wanted(whole.as_deref(), rules.copy_most)?,
+            };
             if wanted.fresh && look != Look::All {
                 let words = t.sels.iter().map(|s| {
                     let word = t.word_at(s.head).filter(|_| s.is_empty());

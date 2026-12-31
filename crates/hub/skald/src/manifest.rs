@@ -43,10 +43,24 @@ pub struct Manifest {
     pub inline: Option<Inline>,
     #[serde(default)]
     pub requires: Requires,
+    /// The signs of a comment: what the command that comments lines puts in.
+    #[serde(default)]
+    pub comments: Option<Comments>,
     #[serde(default)]
     pub license: String,
     #[serde(default)]
     pub maintainers: Vec<String>,
+}
+
+/// `[comments]`: the sign that makes the rest of a line a comment, and the two signs round one, when the language has
+/// them.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Comments {
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub block: Option<[String; 2]>,
 }
 
 /// `extension.toml`: what all parts of an extension share. A key stands in it or in a part's file, never in both.
@@ -237,7 +251,7 @@ pub struct Find {
     pub tools: Option<String>,
 }
 
-/// How to get a program (the vocabulary of `etc/debug-adapters.toml`, F19). Run only on a click.
+/// How to get a program (F19). Run only on a click.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Install {
@@ -406,7 +420,7 @@ pub struct Origin {
     pub decls: Vec<String>,
 }
 
-/// A debug adapter (the schema of `etc/debug-adapters.toml`, merged after it).
+/// A debug adapter.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Adapter {
@@ -427,6 +441,22 @@ pub struct Adapter {
     pub install: Option<Install>,
     #[serde(default)]
     pub not_built_in: bool,
+    /// The adapter can record a run. Only a word for the view before a start: then the adapter's answer decides.
+    #[serde(default)]
+    pub records: bool,
+    /// The adapter can read the program's memory; as `records`.
+    #[serde(default)]
+    pub memory: bool,
+    /// The expression of the language for the current thread. It runs in the user's program: only an extension of
+    /// the signed list gives one.
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// The text of a value: an expression with one `{expr}`; as `thread`.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// The files of the folder that the debugger runs.
+    #[serde(default)]
+    pub helpers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

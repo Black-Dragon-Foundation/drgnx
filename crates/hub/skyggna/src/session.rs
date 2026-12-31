@@ -29,6 +29,13 @@ pub const POLITE: Duration = Duration::from_secs(2);
 pub const TERM_GRACE: Duration = Duration::from_secs(1);
 /// Frames per `stackTrace` page.
 pub const FRAMES_PAGE: i64 = 20;
+/// The variables of a scope that a stop fetches: one page. The others are read when they are asked for.
+pub const VARIABLES_PAGE: usize = 100;
+/// How long the adapter has to answer a request. The session's loop must never wait without an end: Stop and Pause
+/// stand behind what it waits for.
+const REQUEST_LIMIT: Duration = Duration::from_secs(10);
+/// The limit of an `evaluate`: the user's own expression may take long, and the session does not wait for it.
+const EVALUATE_LIMIT: Duration = Duration::from_secs(60);
 
 /// A signal for the adapter's process (its process group).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -810,17 +817,12 @@ impl Session {
         let Some(mut s) = self.stop.take() else {
             return;
         };
-        if threads && let Ok(b) = self.client.request("threads", Value::Null).await {
+        if threads && let Ok(b) = self.asked("threads", Value::Null).await {
             s.threads = arr(&b, "threads");
         }
         if stack {
-            let r = self
-                .client
-                .request(
-                    "stackTrace",
-                    json!({"threadId": s.thread, "startFrame": 0, "levels": FRAMES_PAGE}),
-                )
-                .await;
+            let args = json!({"threadId": s.thread, "startFrame": 0, "levels": FRAMES_PAGE});
+            let r = self.asked("stackTrace", args).await;
             if let Ok(b) = r {
                 s.frames = arr(&b, "stackFrames");
                 s.total_frames = b.get("totalFrames").and_then(Value::as_i64);
@@ -839,11 +841,7 @@ impl Session {
     }
 
     async fn scopes(&self, frame: i64) -> Vec<ScopeVars> {
-        let Ok(b) = self
-            .client
-            .request("scopes", json!({"frameId": frame}))
-            .await
-        else {
+        let Ok(b) = self.asked("scopes", json!({"frameId": frame})).await else {
             return vec![];
         };
         let mut out = vec![];
@@ -859,12 +857,15 @@ impl Session {
             let variables = if expensive || reference == 0 {
                 None
             } else {
-                match self
-                    .client
-                    .request("variables", json!({"variablesReference": reference}))
-                    .await
-                {
-                    Ok(v) => Some(arr(&v, "variables")),
+                // an adapter with paging answers this page only; the answer of one without it is cut
+                let args =
+                    json!({"variablesReference": reference, "start": 0, "count": VARIABLES_PAGE});
+                match self.asked("variables", args).await {
+                    Ok(v) => {
+                        let mut all = arr(&v, "variables");
+                        all.truncate(VARIABLES_PAGE);
+                        Some(all)
+                    }
                     Err(_) => Some(vec![]),
                 }
             };
@@ -873,23 +874,56 @@ impl Session {
         out
     }
 
+    /// Ask the adapter COMMAND and wait for its answer, at most [`REQUEST_LIMIT`].
+    async fn asked(&self, command: &str, arguments: Value) -> villa::Result<Value> {
+        let pending = self.client.request(command, arguments);
+        within(command, pending, REQUEST_LIMIT).await
+    }
+
+    /// Ask the adapter COMMAND beside the loop: REPLY gets what MAKE reads of the answer. A request that takes too
+    /// long is cancelled, when the adapter can.
+    fn beside<T: Send + 'static>(
+        &self,
+        command: String,
+        arguments: Value,
+        make: impl FnOnce(Value) -> T + Send + 'static,
+        reply: oneshot::Sender<villa::Result<T>>,
+    ) {
+        let limit = if command == "evaluate" {
+            EVALUATE_LIMIT
+        } else {
+            REQUEST_LIMIT
+        };
+        let pending = self.client.request(&command, arguments);
+        let seq = pending.seq();
+        let cancel = self
+            .cap("supportsCancelRequest")
+            .then(|| self.client.clone());
+        clock::spawn("debug:request", async move {
+            let got = within(&command, pending, limit).await;
+            if let (Err(e), Some(client)) = (&got, cancel)
+                && e.kind() == villa::Kind::Timeout
+            {
+                drop(client.cancel(seq));
+            }
+            annall::done(reply.send(got.map(make)), "reply send");
+        });
+    }
+
     /// A command from the hub; `Some` ends the session.
     async fn command(&mut self, c: Cmd) -> Option<Ending> {
         match c {
             Cmd::Op(op, reply) => self.op(op, reply).await,
             Cmd::Variables { epoch, args, reply } => {
-                let r = if self.stop.as_ref().is_some_and(|s| s.epoch == epoch) {
-                    self.client
-                        .request("variables", args)
-                        .await
-                        .map(|b| arr(&b, "variables"))
-                        .map_err(msg_err)
+                if self.stop.as_ref().is_some_and(|s| s.epoch == epoch) {
+                    let read = |b: Value| arr(&b, "variables");
+                    self.beside("variables".to_owned(), args, read, reply);
                 } else {
-                    Err(villa::Error::conflict(format!(
+                    let gone = villa::Error::conflict(format!(
                         "stop {epoch} is over; its variables are gone"
-                    )))
-                };
-                annall::done(reply.send(r), "reply send");
+                    ));
+                    annall::done(reply.send(Err(gone)), "reply send");
+                }
                 None
             }
             Cmd::MoreFrames {
@@ -902,7 +936,7 @@ impl Session {
                         let start = s.frames.len() as i64;
                         let args =
                             json!({"threadId": thread, "startFrame": start, "levels": FRAMES_PAGE});
-                        match self.client.request("stackTrace", args).await {
+                        match self.asked("stackTrace", args).await {
                             Ok(b) => {
                                 let more = arr(&b, "stackFrames");
                                 if let Some(s) = self.stop.as_mut() {
@@ -914,7 +948,7 @@ impl Session {
                                 }
                                 Ok(more)
                             }
-                            Err(e) => Err(msg_err(e)),
+                            Err(e) => Err(e),
                         }
                     }
                     _ => Err(villa::Error::conflict(format!("stop {epoch} is over"))),
@@ -927,15 +961,7 @@ impl Session {
                 arguments,
                 reply,
             } => {
-                annall::done(
-                    reply.send(
-                        self.client
-                            .request(&command, arguments)
-                            .await
-                            .map_err(msg_err),
-                    ),
-                    "reply send",
-                );
+                self.beside(command, arguments, |body| body, reply);
                 None
             }
         }
@@ -1136,6 +1162,17 @@ fn refuse(c: Cmd) {
             drop(reply.send(Err(villa::Error::cancelled(ENDED))))
         }
         Cmd::Request { reply, .. } => drop(reply.send(Err(villa::Error::cancelled(ENDED)))),
+    }
+}
+
+/// The answer PENDING to COMMAND, or a time-out after LIMIT.
+async fn within(command: &str, pending: vor::Pending, limit: Duration) -> villa::Result<Value> {
+    match clock::timeout(limit, pending).await {
+        Ok(got) => got.map_err(msg_err),
+        Err(stund::Elapsed) => Err(villa::Error::timeout(format!(
+            "the debug adapter did not answer `{command}` in {} s",
+            limit.as_secs()
+        ))),
     }
 }
 

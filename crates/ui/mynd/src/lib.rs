@@ -8,6 +8,7 @@
 
 mod agent;
 mod block;
+pub mod cells;
 mod chooser;
 mod commands;
 mod control;
@@ -26,6 +27,7 @@ mod keys;
 pub mod kit;
 mod layers;
 pub mod layout;
+mod line;
 mod link;
 pub mod lua;
 mod markup;
@@ -54,20 +56,22 @@ pub use host::{Args, Documents, Placement};
 pub use input::{Button, Handled, KeysMark, Offer, PointerEv, TextEv};
 pub use keys::context_terms;
 pub use layout::{Anchor, Heights, Hit, LpRect, Placed};
+pub use line::{Case, Cut, Move, Tweak};
 pub use link::{LinkLine, Site};
 pub use markup::{Markup, Subject, override_file};
 pub use picked::{Spot, step_in};
 pub use present::{Commands, Present};
-pub use scroll::Wheel;
+pub use scroll::{Target, Wheel};
 pub use skuggsja::highlight::{HighlightOff, Told};
 pub use store::{DiskLook, DocStore};
 pub use tafl::{List, Obj, Rd, model};
 pub use ui::{BlockRef, Field, ListBlock, Track, Ui};
 pub use under::Under;
+pub mod back;
 pub use value::Icon;
 pub use view::{
-    Erase, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked, Motion, PASTE_MAX,
-    PastePlace, Pointed, Press, Scan, Scanned, ScrollBy, Taken, TooMany, WrapRule, cursors_word,
-    indent_of, thousands,
+    Erase, FindAt, FindScan, Found, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked,
+    Motion, PASTE_MAX, PLACES_MOST, PastePlace, Pointed, Press, Scan, Scanned, ScrollBy, Taken,
+    TooMany, WrapRule, cursors_word, indent_of, thousands,
 };
 pub use why::{Why, WhyLine};

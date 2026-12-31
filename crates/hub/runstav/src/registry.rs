@@ -614,6 +614,8 @@ mod tests {
             want.extend(["git/stage-hunk"]);
             // a model installed from a folder (its install row, and the files placed)
             want.extend(["search/model-import"]);
+            // the engine of the AI text, started by a question of the user's editor
+            want.extend(["search/text-engine"]);
             // a file's folds and pinned regions, as Urdr anchor records
             want.extend(["folds/save"]);
             // the Source Control view's: the index, the working tree, commits, branches, stashes and the remotes

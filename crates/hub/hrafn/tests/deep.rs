@@ -117,10 +117,9 @@ pub(crate) fn same_twice(n: usize) -> Option<usize> {
 pub(crate) fn inline_names(n: usize) -> usize {
     let text = format!("fn f(x: u8) {{\n    let _ = {};\n}}\n", parens(n));
     hub_sized(move |b| {
-        let language = hrafn::structural::language(crate::set(b), Lang::RUST).unwrap();
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&language).unwrap();
-        let tree = parser.parse(&text, None).unwrap();
+        let tree = crate::set(b)
+            .tree_without_workers(Lang::RUST, &text)
+            .unwrap();
         let lists = hrafn::inline_scan::Lists {
             functions: vec!["function_item".into()],
             loops: vec!["for_expression".into()],

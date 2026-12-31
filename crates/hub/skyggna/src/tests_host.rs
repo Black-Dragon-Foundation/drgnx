@@ -85,6 +85,12 @@ impl Host for Fake {
     fn debug(&self) -> &wire::Hub {
         &self.debug
     }
+    fn deny(&self) -> Option<norn::deny::SharedDeny> {
+        Some(norn::deny::SharedDeny::empty())
+    }
+    fn same_project<'a>(&'a self, _sid: &'a str, _root: &'a str) -> Boxed<'a, bool> {
+        Box::pin(async { true })
+    }
     fn gate<'a>(
         &'a self,
         _sid: &'a str,

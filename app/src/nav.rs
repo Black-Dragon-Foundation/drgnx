@@ -188,6 +188,8 @@ impl App {
             };
             let line = usize::try_from(line - 1).unwrap_or(usize::MAX);
             docs.goto_line(&mut self.engine, view, line, 0);
+        } else if id == "view.recenter" {
+            docs.recenter(view);
         } else if id == "view.toggle-wrap" {
             docs.toggle_wrap(view);
         } else if id == "view.keep" {

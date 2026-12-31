@@ -51,6 +51,28 @@ pub fn declarations() -> Vec<Decl> {
             "explorer",
             Keeps::State(kept::EXPLORER),
         ),
+        Decl::Place {
+            place: crate::scm::DOC.into(),
+            icon: "git-branch".into(),
+            title: "Source Control",
+            command: "scm.focus",
+            view: Some(crate::scm::DOC.into()),
+            sections: Vec::new(),
+            home: None,
+            foot: false,
+            keeps: Keeps::Nothing("It shows what the repository holds, and reads it again."),
+        },
+        Decl::Place {
+            place: crate::debug::DOC.into(),
+            icon: "bug".into(),
+            title: "Run and Debug",
+            command: "debug.focus",
+            view: Some(crate::debug::DOC.into()),
+            sections: Vec::new(),
+            home: None,
+            foot: false,
+            keeps: Keeps::Nothing("The sessions and the breakpoints are the hub's."),
+        },
         Decl::Panel(PanelDecl {
             name: "agent".into(),
             icon: "bot".into(),
@@ -107,6 +129,17 @@ pub fn declarations() -> Vec<Decl> {
             view: None,
             keeps: Keeps::Nothing("It has the words of a text that the user wants to be gone."),
         },
+        // one for each terminal of the hub
+        Decl::PageKind {
+            kind: crate::terminal::PAGE.into(),
+            keyed: true,
+            title: "Terminal".into(),
+            icon: "terminal".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("Its program is the hub's, which offers it again."),
+        },
         Decl::PageKind {
             kind: crate::rules::PAGE.into(),
             keyed: false,
@@ -116,6 +149,26 @@ pub fn declarations() -> Vec<Decl> {
             selects: None,
             view: None,
             keeps: Keeps::Nothing("It shows what the hub holds, and reads it again."),
+        },
+        Decl::PageKind {
+            kind: crate::extensions::PAGE.into(),
+            keyed: false,
+            title: "Extensions".into(),
+            icon: "blocks".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It shows what the hub holds, and reads it again."),
+        },
+        Decl::PageKind {
+            kind: crate::debug::code::PAGE.into(),
+            keyed: false,
+            title: "Memory and machine code".into(),
+            icon: "braces".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It reads a running program, which ends with its session."),
         },
         Decl::PageKind {
             kind: crate::history::act::PAGE.into(),
@@ -370,6 +423,10 @@ impl App {
         let again = self.take_next_window(id);
         let last = self.last_id_kept();
         self.bind_agents(id);
+        if let Some(zoom) = again.as_ref().and_then(|a| a.frame.zoom) {
+            // the window has no picture yet: nothing has to be drawn again for it
+            self.displays.set_window_zoom(id, zoom);
+        }
         let scale = self.displays.scale(id).unwrap_or_default();
         let snap = self.workbench.snapshot(&mut self.engine);
         let (win, changes) = smidja::transact(&snap, |d| {
@@ -426,7 +483,17 @@ impl App {
         self.docs.close_window(&mut self.engine, id);
         self.views.close(&mut self.engine, id);
         self.chrome.close(id);
-        self.wins.remove(&id);
+        // the layout forgets the window and its tabs; the places of the run have them already. The last one stays: the
+        // editor ends
+        if let Some(w) = self.wins.remove(&id)
+            && !self.wins.is_empty()
+        {
+            let snap = self.workbench.snapshot(&mut self.engine);
+            match smidja::transact(&snap, |d| d.window_close(w, Origin::User)) {
+                Ok((_, changes)) => self.workbench.write(&mut self.engine, &snap, &changes),
+                Err(r) => tracing::warn!("window {id} stays in the layout: {r}"),
+            }
+        }
     }
 
     /// OS window ID is SIZE (logical px) now: its workbench window is that size, so the docks fold and unfold by the one
@@ -761,6 +828,17 @@ impl App {
                 } else {
                     crate::agents::list::panel(os)
                 };
+                let full = draft
+                    .window(w)
+                    .is_some_and(|x| x.center.full_size.is_some());
+                let mark = self.tile_mark(os, full, draft.groups(w).len());
+                if !mark.is_empty() {
+                    spec.tree.mark_focused(&mark, full);
+                }
+                // where a dragged tab would go
+                if let Some((group, words)) = self.drop_mark() {
+                    spec.tree.mark_group(group.0, words);
+                }
                 let over = spec.right && spec.right_folded && spec.right_over;
                 drawers.push((os, over && !spec.welcome));
                 let view = (spec.left_over && !spec.welcome && !spec.left_view.is_empty())
@@ -922,6 +1000,7 @@ impl App {
                 ahead: on.ahead.into(),
                 behind: on.behind.into(),
                 cards: self.cards_waiting(),
+                changes: if empty { 0 } else { self.scm_changes() },
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
                 // a hub that is away says nothing about its index: what is held may be out of date
@@ -934,6 +1013,7 @@ impl App {
                 cursors: file.cursors,
                 outside: file.outside,
                 cursor: file.cursor,
+                languages: self.languages_words(),
                 errors: self.counts.0,
                 warnings: self.counts.1,
                 indent: file.indent,
@@ -1115,6 +1195,10 @@ impl App {
             // the keys go back: the list lets them go and the text of the tab has them
             let tab = self.current_tab(os);
             self.keys_to(os, tab);
+        }
+        // the configurations follow the language of the open file
+        if place == crate::debug::DOC {
+            self.debug_read();
         }
         Ok(self.all_dirty())
     }
@@ -1341,6 +1425,9 @@ impl App {
             i if i.starts_with("history.") => self.past_press(os, i),
             i if i.starts_with("agent.") => self.agents_press(os, i, arg),
             i if crate::review::is_act(i) => self.review_press(os, i, arg),
+            i if i.starts_with("scm.") => self.scm_press(os, i, arg),
+            i if i.starts_with("debug.") => self.debug_press(os, i, arg),
+            i if i.starts_with("extensions.") => self.extensions_press(os, i, arg),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
         }

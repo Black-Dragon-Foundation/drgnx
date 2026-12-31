@@ -2,8 +2,8 @@
 //! now. The engines are one for each `(stream, document)`; each takes the events of the stream's logical list that it has
 //! not taken yet before it answers, so an answer is never from an old version of the log.
 
-use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use skra::{DocId, Event, EventId, Op, StreamId, Version};
@@ -90,6 +90,21 @@ impl Store {
     /// How many events the logical list of stream `s` holds.
     pub fn list_len(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<usize> {
         Ok(self.list(b, s)?.len())
+    }
+
+    /// The documents that an event of stream `s` after its first `len` changed.
+    pub fn docs_since(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        len: usize,
+    ) -> villa::Result<HashSet<DocId>> {
+        let list = self.list(b, s)?;
+        Ok(list
+            .iter()
+            .skip(len)
+            .filter_map(|e| doc_of(&e.op))
+            .collect())
     }
 
     /// The version of stream `s` after its first `len` events (the maximal ones of them): a place in the list as a version.

@@ -261,7 +261,7 @@ run!(
         );
         count(&mut app, 1);
         assert_eq!(copy(&mut app, b), ["a"]);
-        keys(&mut app, b, &["ctrl+a", "ctrl+shift+l"]);
+        keys(&mut app, b, &["ctrl+a", "alt+shift+i"]);
         assert_eq!(
             titled(&app, "No cursors were added")[0].1,
             "This asks for 10,001 cursors. The limit is 10,000 cursors (editor.cursor.most)."
@@ -303,7 +303,7 @@ run!(
     THREE,
     |b, rt, app, file| {
         keys(&mut app, b, &["shift+down", "shift+down", "shift+end"]);
-        keys(&mut app, b, &["ctrl+shift+l", "shift+home"]);
+        keys(&mut app, b, &["alt+shift+i", "shift+home"]);
         count(&mut app, 3);
         assert_eq!(copy(&mut app, b), [THREE]);
         keys(&mut app, b, &["escape"]);
@@ -318,7 +318,7 @@ run!(
     the_status_bar_says_how_many_cursors_are_outside_the_view,
     &crate::thumb::numbered_lines(1500),
     |b, rt, app, file| {
-        keys(&mut app, b, &["ctrl+a", "ctrl+shift+l"]);
+        keys(&mut app, b, &["ctrl+a", "alt+shift+i"]);
         let text = app.window_text(1);
         let said = text.split("1,500 cursors").nth(1).expect("the count");
         let said = said.trim_start_matches([' ', ',']);

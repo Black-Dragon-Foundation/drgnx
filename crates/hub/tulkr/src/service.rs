@@ -35,6 +35,12 @@ const RESTART_WINDOW_MS: u64 = 10 * 60 * 1000;
 const STOP_DEADLINE_MS: u64 = 5_000;
 // fixed: the cap of each list of an answer, as the wire's types declare it
 const LIST_MAX: usize = 256;
+// fixed: the most bytes of a new name; a longer one is no name
+const NAME_MAX: usize = 256;
+// fixed: protocol — JSON-RPC's "method not found"
+const NOT_SERVED: i64 = -32601;
+const NOT_HERE: &str = "This place cannot be renamed.";
+
 /// What a question that a newer one replaced ends with.
 pub const REPLACED: &str = "a newer question replaced this one";
 
@@ -46,14 +52,28 @@ fn replaced() -> villa::Error {
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Definition(At),
-    References { at: At, declaration: bool },
+    References {
+        at: At,
+        declaration: bool,
+    },
     Hover(At),
     Completion(At),
     Resolve(Value),
     Signature(At),
     Diagnostics,
-    Format { tab_size: u64, spaces: bool },
-    Actions { from: At, to: At },
+    Format {
+        tab_size: u64,
+        spaces: bool,
+    },
+    Actions {
+        from: At,
+        to: At,
+    },
+    /// Without a name: whether the thing at the place can be renamed, and its name.
+    Rename {
+        at: At,
+        name: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -175,11 +195,12 @@ fn initialize(entry: &Server, root: &Path, settings: &Value) -> Value {
             "definition": {"linkSupport": true},
             "references": {},
             "hover": {"contentFormat": ["markdown", "plaintext"]},
-            "completion": {"completionItem": {"snippetSupport": false}},
+            "completion": {"completionItem": {"snippetSupport": true}},
             "signatureHelp": {},
             "diagnostic": {},
             "publishDiagnostics": {"versionSupport": true},
             "formatting": {},
+            "rename": {"prepareSupport": true},
             "codeAction": {"codeActionLiteralSupport": {
                 "codeActionKind": {"valueSet": ["quickfix", "refactor", "source"]},
             }},
@@ -271,6 +292,8 @@ fn request_of(what: &What, path: &Path, over: &Over) -> villa::Result<(&'static 
                 "options": {"tabSize": tab_size, "insertSpaces": spaces},
             }),
         ),
+        // the first request of a rename: the rename itself comes after the server has said that there is one
+        What::Rename { at: p, .. } => ("textDocument/prepareRename", at(*p)?),
         What::Actions { from, to } => (
             "textDocument/codeAction",
             json!({
@@ -283,21 +306,118 @@ fn request_of(what: &What, path: &Path, over: &Over) -> villa::Result<(&'static 
 }
 
 /// The server's RESULT of WHAT about PATH in our types.
-fn answer_of(what: &What, path: &Path, result: &Value, over: &Over) -> Value {
-    match what {
+fn answer_of(what: &What, path: &Path, result: &Value, over: &Over) -> villa::Result<Value> {
+    Ok(match what {
         What::Definition(_) | What::References { .. } => {
             json!({"places": answers::places(result, over)})
         }
         What::Hover(_) => json!({"text": answers::hover(result)}),
-        What::Completion(_) => json!({"items": answers::completions(result)}),
-        What::Resolve(_) => json!({"items": answers::completions(&json!([result]))}),
+        What::Completion(at) => {
+            let typed = typed_before(path, *at, over);
+            let indent = over.indent(path, at.line);
+            let (items, incomplete) = answers::completions(result, path, over, &typed, &indent);
+            json!({"items": items, "incomplete": incomplete})
+        }
+        What::Resolve(_) => {
+            let (items, _) = answers::completions(&json!([result]), path, over, "", "");
+            json!({"items": items})
+        }
         What::Signature(_) => answers::signature(result),
         What::Diagnostics => {
             json!({"problems": answers::problems(&result["items"], path, over)})
         }
-        What::Format { .. } => json!({"edits": answers::edits(result, path, over)}),
+        What::Format { .. } => {
+            json!({"edits": answers::edits(result, path, over).map_err(|e| no_format(&e.to_string()))?})
+        }
         What::Actions { .. } => json!({"actions": answers::actions(result, over)}),
+        What::Rename { name: None, .. } => {
+            let range = if result["range"].is_null() {
+                result
+            } else {
+                &result["range"]
+            };
+            let places: Vec<_> = over.range(path.to_path_buf(), range).into_iter().collect();
+            json!({"places": places, "text": result["placeholder"].as_str()})
+        }
+        What::Rename { name: Some(_), .. } => {
+            let edits = answers::changes(result, over).map_err(|e| {
+                match answers::unread_of(result, over) {
+                    Some(p) => no_rename(&format!("{}: it is outside the project", p.display())),
+                    None => no_rename(&e.to_string()),
+                }
+            })?;
+            let paths: BTreeSet<&Path> = edits.iter().map(|e| e.place.path.as_path()).collect();
+            let versions = paths.into_iter().map(|p| {
+                let text = (over.text)(p)
+                    .ok_or_else(|| no_rename(&format!("{} cannot be read", p.display())))?;
+                Ok(json!({"path": p, "mark": eitri::text_mark(&text)}))
+            });
+            let versions = versions.collect::<villa::Result<Vec<Value>>>()?;
+            json!({"edits": edits, "versions": versions})
+        }
+    })
+}
+
+/// The letters of the word of PATH that stand before AT.
+fn typed_before(path: &Path, at: At, over: &Over) -> String {
+    let text = (over.text)(path).unwrap_or_default();
+    let line = usize::try_from(at.line)
+        .ok()
+        .and_then(|i| text.split('\n').nth(i))
+        .unwrap_or_default();
+    let before = usize::try_from(at.column)
+        .ok()
+        .and_then(|c| line.get(..c))
+        .unwrap_or_default();
+    let word = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_');
+    let mut word: Vec<char> = word.collect();
+    word.reverse();
+    word.into_iter().collect()
+}
+
+fn no_format(why: &str) -> villa::Error {
+    villa::Error::refused(format!("The format is not applied: {why}."))
+}
+
+fn no_rename(why: &str) -> villa::Error {
+    villa::Error::refused(format!("The rename is not done: {why}."))
+}
+
+/// A list of edits with one of a file of DENIED is taken out whole: a format fails, an action says why it has none.
+fn refuse_denied(answer: &mut Value, denied: &[PathBuf]) -> villa::Result<()> {
+    let has_denied = |edits: &Value| {
+        let mut found = false;
+        each_path(edits, &mut |p| found |= denied.iter().any(|d| d == p));
+        found
+    };
+    if answer.get("edits").is_some_and(&has_denied) {
+        return Err(no_format("the file is kept out"));
     }
+    for item in answer
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if has_denied(&item["edits"]) {
+            item["edits"] = json!([]);
+        }
+    }
+    for action in answer
+        .get_mut("actions")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if has_denied(&action["edits"]) {
+            action["edits"] = json!([]);
+            action["refused"] = json!("it changes a file that is kept out");
+        }
+    }
+    Ok(())
 }
 
 /// What the service holds of one server besides its state.
@@ -649,15 +769,26 @@ impl<H: Host> Service<H> {
         if !ask.path.starts_with(&ask.root) {
             return Err(villa::Error::invalid("the file is not in the folder"));
         }
+        if let What::Rename {
+            name: Some(name), ..
+        } = &ask.what
+            && (name.is_empty() || name.len() > NAME_MAX || name.chars().any(char::is_control))
+        {
+            return Err(villa::Error::invalid("that is no name"));
+        }
         let key = self.key_of(&ask.root, &ask.path)?;
         let handle = self.owner(&key);
         let wait = Duration::from_secs(settings_of(&*self.live.host).wait);
+        // a list of completions comes while the user types: it starts a server and does not wait for it
+        let listed = matches!(ask.what, What::Completion(_));
+        let start = if listed { Duration::ZERO } else { wait };
         let ready = tokio::select! {
-            ready = handle.ready(wait) => ready,
+            ready = handle.ready(start) => ready,
             () = stop.notified() => return Err(replaced()),
         };
         match ready {
             Some(Ok(Phase::Ready { .. } | Phase::Turn { .. })) => {}
+            Some(Err(_)) if listed => return Err(unavailable("the server is starting".into())),
             Some(Ok(Phase::Refused(refusal))) => return Err(unavailable(refusal.words())),
             Some(Ok(phase)) => {
                 return Err(unavailable(format!("the server is {}", phase.name())));
@@ -815,12 +946,43 @@ impl<H: Host> Service<H> {
             request_of(&ask.what, &ask.path, &over)?
         };
         // a dropped request is taken back from the server; only an agent's turn is ever stopped
-        let result = tokio::select! {
-            result = client.request(method, params, wait) => result,
-            () = turn.stopped() => return Ok(None),
-            () = stop.notified() => return Err(replaced()),
-        }
-        .map_err(failed)?;
+        let request = |method: &'static str, params: Value| async move {
+            tokio::select! {
+                result = client.request(method, params, wait) => Ok(Some(result)),
+                () = turn.stopped() => Ok(None),
+                () = stop.notified() => Err(replaced()),
+            }
+        };
+        let Some(prepared) = request(method, params.clone()).await? else {
+            return Ok(None);
+        };
+        let result = match (&ask.what, prepared) {
+            (What::Rename { name, .. }, prepared) => {
+                let prepared = match prepared {
+                    Ok(range) if range.is_null() => {
+                        return Err(villa::Error::refused(NOT_HERE));
+                    }
+                    Ok(range) => range,
+                    // a server with no prepareRename says it when the rename itself is asked
+                    Err(crate::client::Failure::Server { code, .. }) if code == NOT_SERVED => {
+                        Value::Null
+                    }
+                    Err(e) => return Err(failed(e)),
+                };
+                match name {
+                    None => prepared,
+                    Some(name) => {
+                        let mut params = params;
+                        params["newName"] = json!(name);
+                        match request("textDocument/rename", params).await? {
+                            Some(edit) => edit.map_err(failed)?,
+                            None => return Ok(None),
+                        }
+                    }
+                }
+            }
+            (_, prepared) => prepared.map_err(failed)?,
+        };
         let (what, path, root) = (ask.what.clone(), ask.path.clone(), ask.root.clone());
         let mut readable = self
             .live
@@ -849,7 +1011,10 @@ impl<H: Host> Service<H> {
             };
             answer_of(&what, &path, &result, &over)
         })
-        .await?;
+        .await??;
+        if matches!(ask.what, What::Rename { name: Some(_), .. }) {
+            self.check_writable(&ask.root, &answer).await?;
+        }
         // a file can be denied after the server's start: nothing of it leaves
         self.drop_denied(&mut answer).await?;
         let cut = cut_lists(&mut answer);
@@ -858,6 +1023,25 @@ impl<H: Host> Service<H> {
         answer["not_seen"] = json!(unseen);
         answer["cut"] = json!(cut);
         Ok(Some(answer))
+    }
+
+    /// Fails a change of files of ROOT whole, naming the first file that it may not write.
+    async fn check_writable(&self, root: &Path, answer: &Value) -> villa::Result<()> {
+        let mut paths = BTreeSet::new();
+        each_path(&answer["edits"], &mut |p| {
+            paths.insert(p.to_path_buf());
+        });
+        let paths: Vec<PathBuf> = paths.into_iter().collect();
+        let private = self.live.host.refusals(paths.clone()).await?;
+        let other = self.live.host.unwritable(root, paths.clone()).await?;
+        for ((path, private), other) in paths.iter().zip(private).zip(other) {
+            let why = private.map(|_| "the file is kept out".to_owned()).or(other);
+            if let Some(why) = why {
+                let shown = path.strip_prefix(root).unwrap_or(path).display();
+                return Err(no_rename(&format!("{shown}: {why}")));
+            }
+        }
+        Ok(())
     }
 
     /// Takes out of ANSWER every place and edit of a file that the user keeps out.
@@ -874,6 +1058,7 @@ impl<H: Host> Service<H> {
             .filter_map(|(p, r)| r.map(|_| p))
             .collect();
         if !denied.is_empty() {
+            refuse_denied(answer, &denied)?;
             drop_paths(answer, &denied);
         }
         Ok(())
@@ -998,11 +1183,15 @@ impl<H: Host> Service<H> {
     }
 }
 
-/// Ends every list of V at [`LIST_MAX`]; whether one was cut.
+/// Ends every list of V at [`LIST_MAX`]; whether one was cut. A list of edits is never cut: a part of it would break
+/// the code ([`answers::EDITS_MOST`] is its limit).
 fn cut_lists(v: &mut Value) -> bool {
     match v {
         // `|`, not `any`: every list is ended, also after the first one that was cut
-        Value::Object(all) => all.values_mut().fold(false, |cut, v| cut | cut_lists(v)),
+        Value::Object(all) => all
+            .iter_mut()
+            .filter(|(key, _)| !matches!(key.as_str(), "edits" | "versions"))
+            .fold(false, |cut, (_, v)| cut | cut_lists(v)),
         Value::Array(all) => {
             let long = all.len() > LIST_MAX;
             all.truncate(LIST_MAX);
@@ -1059,6 +1248,25 @@ mod tests {
         let on = configuration(entry, true, "/own");
         assert_ne!(off, on);
         assert!(!off.to_string().contains("{folder}"));
+    }
+
+    #[test]
+    fn a_list_of_edits_is_never_cut() {
+        let mut answer = json!({"edits": vec![0; 400], "places": vec![0; 400]});
+        assert!(cut_lists(&mut answer));
+        assert_eq!(answer["edits"].as_array().unwrap().len(), 400);
+        assert_eq!(answer["places"].as_array().unwrap().len(), LIST_MAX);
+    }
+
+    #[test]
+    fn one_edit_of_a_denied_file_refuses_the_whole_list() {
+        let denied = [PathBuf::from("/w/secret")];
+        let edits = json!([{"path": "/w/a.rs"}, {"path": "/w/secret"}]);
+        let mut answer = json!({"actions": [{"edits": edits}]});
+        refuse_denied(&mut answer, &denied).unwrap();
+        assert_eq!(answer["actions"][0]["edits"], json!([]));
+        assert!(answer["actions"][0]["refused"].is_string());
+        assert!(refuse_denied(&mut json!({"edits": edits}), &denied).is_err());
     }
 
     #[test]

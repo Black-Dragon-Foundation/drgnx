@@ -29,7 +29,12 @@ pub struct Bounds {
     pub step_days: u64,
     pub spend_days: u64,
     pub message_days: u64,
+    pub answer_days: u64,
 }
+
+/// The fewest days an answer to a matrix card keeps its command: the counts of the rules of a project look back over
+/// this long, so a setting can only make it longer.
+const ANSWER_DAYS_LEAST: u64 = 30;
 
 /// What a run removed, by table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,6 +45,8 @@ pub struct Pruned {
     /// The spend rows that went into a roll-up row.
     pub spend_rolled: usize,
     pub messages: usize,
+    /// The answers to matrix cards that lost their command.
+    pub answers: usize,
 }
 
 /// A message to archive: its id, the month of `at` (`YYYY-MM`) and its row as one JSON line.
@@ -145,6 +152,10 @@ pub fn run(
         steps,
         spend_rolled: super::spend::roll_up(tx, cut(now, b.spend_days))?,
         messages,
+        answers: crate::lifecycle::card::empty_answers_before(
+            tx,
+            cut(now, b.answer_days.max(ANSWER_DAYS_LEAST)),
+        )?,
     })
 }
 
@@ -161,6 +172,7 @@ mod tests {
             step_days: 180,
             spend_days: 90,
             message_days: 180,
+            answer_days: 30,
         }
     }
 
@@ -178,6 +190,70 @@ mod tests {
             )
             .unwrap();
         tx.sql().last_insert_rowid()
+    }
+
+    /// A matrix card of SESSION in STATE, settled at AT: its row's title and data.
+    fn matrix(tx: &WTx<'_>, state: &str, at: f64, session: &str) -> i64 {
+        let data = serde_json::json!({
+            "session": session,
+            "facts": {"command": "cargo test", "paths": ["/p/a.rs"]},
+            "place": {"project": 1, "checkout": "/p", "folder": "/p/sub"},
+        });
+        tx.sql()
+            .execute(
+                "insert into card (kind, title, data, state, at, settled_at, choice) \
+                 values ('matrix', 'command.run: cargo test', ?1, ?2, ?3, ?3, 'allow')",
+                (data.to_string(), state, at),
+            )
+            .unwrap();
+        tx.sql().last_insert_rowid()
+    }
+
+    fn row(tx: &WTx<'_>, id: i64) -> (Option<String>, String, String) {
+        tx.sql()
+            .query_row(
+                "select title, data, choice from card where id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_row_is_emptied_after_30_days() {
+        let mut c = db7();
+        let mut tx = tx_of(&mut c);
+        let old = matrix(&tx, "settled", NOW - 31.0 * DAY, "s1");
+        let fresh = matrix(&tx, "settled", NOW - 29.0 * DAY, "s1");
+        let open = matrix(&tx, "open", NOW - 90.0 * DAY, "s1");
+        // a setting under 30 days does not make the time shorter
+        let short = Bounds {
+            answer_days: 1,
+            ..bounds()
+        };
+        assert_eq!(run(&mut tx, &short, NOW, None, &[]).unwrap().answers, 1);
+        let (title, data, choice) = row(&tx, old);
+        assert_eq!((title, choice.as_str()), (None, "allow"));
+        for gone in ["cargo test", "/p/a.rs", "/p/sub"] {
+            assert!(!data.contains(gone), "{data}");
+        }
+        assert!(data.contains("\"checkout\""), "{data}");
+        for kept in [fresh, open] {
+            assert!(row(&tx, kept).1.contains("cargo test"));
+        }
+        // a second run has nothing to do
+        assert_eq!(run(&mut tx, &short, NOW, None, &[]).unwrap().answers, 0);
+    }
+
+    #[test]
+    fn a_deleted_conversation_empties_its_rows() {
+        let mut c = db7();
+        let mut tx = tx_of(&mut c);
+        let its = matrix(&tx, "settled", NOW, "s1");
+        let other = matrix(&tx, "settled", NOW, "s2");
+        crate::write::cards::card_empty_session(&mut tx, "s1").unwrap();
+        assert!(!row(&tx, its).1.contains("cargo test"));
+        assert!(row(&tx, other).1.contains("cargo test"));
     }
 
     #[test]

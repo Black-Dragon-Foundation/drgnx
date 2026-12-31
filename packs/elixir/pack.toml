@@ -39,3 +39,7 @@ memory = 1024
 formatter = "mix"
 command = ["mix", "format", "-"]
 standard = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

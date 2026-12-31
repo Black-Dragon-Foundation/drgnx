@@ -107,6 +107,8 @@ impl Rig {
 
     fn spec(&self) -> EngineSpec {
         EngineSpec {
+            serves: Default::default(),
+            make_room: None,
             exe: self.exe.clone(),
             gguf: self.dir.path().join("model.gguf"),
             record: record(),

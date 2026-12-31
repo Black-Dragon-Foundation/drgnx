@@ -131,8 +131,16 @@ impl Front {
     async fn rules_shown(&self, bound: Bound, added: Vec<String>) -> Result<RuleList, Error> {
         let (git_ok, listed) = self.rules_facts(&bound).await?;
         let kept = einherjar::rules::kept(&self.writer.db, &bound).await?;
+        let days = self.settings.current().loaded.values.retention.answer_days;
+        let past = einherjar::rules::past::of_store(&self.writer.db, &bound, days).await?;
         let mut list = crate::clock::blocking(move |b| {
-            einherjar::rules::list::listed(b, &bound, kept, (git_ok, Reach::Reads), &listed)
+            let as_session = (git_ok, Reach::Reads);
+            let again = einherjar::rules::past::again(b, &bound, &kept, &past, as_session, &listed);
+            let mut list = einherjar::rules::list::listed(b, &bound, kept, as_session, &listed);
+            list.again = again;
+            list.answers = u32::try_from(past.kept()).unwrap_or(u32::MAX);
+            list.days = u32::try_from(past.days()).unwrap_or(u32::MAX);
+            list
         })
         .await
         .map_err(settings_internal)?;
@@ -205,6 +213,19 @@ impl Front {
     /// `agents/rules/list`.
     pub(crate) async fn rules_list(&self, p: RuleFolder) -> Result<RuleList, Error> {
         let bound = self.rules_bound(p.folder.as_str()).await?;
+        self.rules_shown(bound, Vec::new()).await
+    }
+
+    /// `agents/rules/forget`: the answers of the project of FOLDER keep no command from now on; the rules stay.
+    pub(crate) async fn rules_forget(&self, c: &Caller, p: RuleFolder) -> Result<RuleList, Error> {
+        let bound = self.rules_bound(p.folder.as_str()).await?;
+        let project = bound.project;
+        self.writer
+            .write(c, "agents/rules/forget", move |tx| {
+                norn::write::cards::card_forget_answers(tx, project)
+            })
+            .await
+            .map_err(|e| internal(format!("the answers were not removed: {e:?}")))?;
         self.rules_shown(bound, Vec::new()).await
     }
 

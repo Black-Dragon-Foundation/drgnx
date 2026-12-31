@@ -48,6 +48,9 @@ pub struct Query {
     pub text: String,
 }
 
+/// The word of the load check's command line that names a row of the parser test (no query file has this name).
+const STRESS: &str = "stress";
+
 /// One library's load check, as a launcher needs to know it.
 #[derive(Clone, Debug)]
 pub struct CheckJob {
@@ -56,6 +59,77 @@ pub struct CheckJob {
     pub min_abi: u32,
     /// The queries to compile against it: the file's name for an error, and where the text is.
     pub queries: Vec<(String, PathBuf)>,
+    /// A row of the parser test ([`STRESS_ROWS`]) that the child parses after the load.
+    pub stress: Option<String>,
+}
+
+/// The rows of the parser test of a grammar (`drgnx packs check DIR`): a broken text, the cuts of it, and 200 KB of
+/// each mark that is opened and never closed. Each row has a child of its own, so a grammar that crashes or never ends
+/// is named with its row.
+pub const STRESS_ROWS: [(&str, &str); 10] = [
+    ("broken", ""),
+    ("cut", ""),
+    ("open-square", "["),
+    ("open-brace", "{"),
+    ("open-paren", "("),
+    ("open-angle", "<"),
+    ("double-quote", "\""),
+    ("single-quote", "'"),
+    ("dash", "- "),
+    ("star", "*a "),
+];
+
+/// Marks of many languages that are opened and never closed, and bytes that no grammar expects.
+const BROKEN: &str = "\"'`([{<<~\n/* --[[ <!-- \"\"\" ''' #| {{ $( ${ <?php \\\n\t- : = -> => | &\n)]}>\n\0\u{feff}\u{e9}\r\n*/ ]] -->\n";
+
+/// The most calls of the parser's progress callback for one text of the test. A parse that passes it is cancelled, as
+/// the editor cancels one; a scanner that loops gives no call, and the deadline of the child ends it.
+const PARSE_WORK_MOST: u32 = 100_000;
+
+/// The texts of the row ROW, or none for a row that is not in [`STRESS_ROWS`].
+fn stress_texts(row: &str) -> Option<Vec<String>> {
+    let (_, unit) = STRESS_ROWS.iter().find(|r| r.0 == row)?;
+    Some(match row {
+        "broken" => vec![BROKEN.to_owned(), BROKEN.repeat(200)],
+        "cut" => BROKEN
+            .char_indices()
+            .flat_map(|(at, _)| [BROKEN[..at].to_owned(), BROKEN[at..].to_owned()])
+            .collect(),
+        _ => vec![
+            unit.repeat(200_000 / unit.len()),
+            format!("{}\n", unit.trim_end()).repeat(100_000),
+        ],
+    })
+}
+
+/// Parses the texts of the row ROW with LANGUAGE. It returns unless the grammar crashes or loops.
+fn stress(language: &Language, row: &str) -> Result<(), JobError> {
+    let texts =
+        stress_texts(row).ok_or_else(|| JobError::Load(format!("there is no row {row}")))?;
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(language)
+        .map_err(|e| JobError::Load(e.to_string()))?;
+    for text in texts {
+        let bytes = text.as_bytes();
+        let mut calls = 0;
+        let mut ask = |_: &tree_sitter::ParseState| {
+            calls += 1;
+            if calls > PARSE_WORK_MOST {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        };
+        parser.parse_with_options(
+            &mut |at, _| bytes.get(at..).unwrap_or_default(),
+            None,
+            Some(tree_sitter::ParseOptions::new().progress_callback(&mut ask)),
+        );
+        // a cancelled parse is not gone on with
+        parser.reset();
+    }
+    Ok(())
 }
 
 impl CheckJob {
@@ -71,6 +145,9 @@ impl CheckJob {
         ];
         for (file, path) in &self.queries {
             args.push(format!("{file}={}", path.display()).into());
+        }
+        if let Some(row) = &self.stress {
+            args.push(format!("{STRESS}={row}").into());
         }
         args
     }
@@ -188,6 +265,8 @@ pub struct Options {
     /// fetching from the repository, and checked by the same tree hash. `None` fetches. The pack job of a CI run reads
     /// the sources its fetch step made, so the job itself needs no network.
     pub sources: Option<PathBuf>,
+    /// Whether each library also takes the parser test ([`STRESS_ROWS`]), as the check of an extension folder asks.
+    pub stress: bool,
 }
 
 impl fmt::Debug for Options {
@@ -219,6 +298,7 @@ impl Options {
             // the largest shipped grammars compile in well under this; a source that never ends is what it stops
             build_timeout: Duration::from_secs(600),
             sources: None,
+            stress: false,
         }
     }
 }
@@ -300,7 +380,12 @@ fn hex(bytes: &[u8]) -> String {
 /// The sha256 of a file, in hex.
 pub fn file_sha256(b: &saman::Blocking, path: &Path) -> Result<String, JobError> {
     let bytes = eitri::fs::read(b, path).map_err(|e| io(&path.display().to_string(), e))?;
-    Ok(hex(&Sha256::digest(&bytes)))
+    Ok(sha256(&bytes))
+}
+
+/// The sha256 of BYTES, in hex.
+pub fn sha256(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 /// The tree hash (design §3.3): sha256 over the sorted lines `MODE PATH sha256(blob)` of the files under DIR, one
@@ -768,13 +853,24 @@ pub fn load_check_main(
     queries: &[(String, PathBuf)],
 ) -> (String, i32) {
     let mut texts = Vec::new();
+    let mut row = None;
     for (file, path) in queries {
+        if file == STRESS {
+            row = path.to_str();
+            continue;
+        }
         match eitri::fs::read_to_string(b, path) {
             Ok(t) => texts.push((file.clone(), t)),
             Err(e) => return (format!("load {file}: {e}"), 4),
         }
     }
-    let r = check_library(lib, name, min_abi, &texts);
+    let mut r = check_library(lib, name, min_abi, &texts);
+    if let (Ok(_), Some(row)) = (&r, row) {
+        let parsed = load(lib, name).and_then(|(_library, language)| stress(&language, row));
+        if let Err(e) = parsed {
+            r = Err(e);
+        }
+    }
     let code = match r {
         Ok(_) => 0,
         Err(JobError::Abi { .. }) => 2,
@@ -805,7 +901,6 @@ fn child_check(
     queries: &[(String, String)],
     work: &Path,
 ) -> Result<u32, JobError> {
-    let l = |m: String| JobError::Load(format!("{name}: {m}"));
     let mut files = Vec::new();
     for (i, (file, text)) in queries.iter().enumerate() {
         let path = work.join(format!("query-{name}-{i}.scm"));
@@ -817,7 +912,28 @@ fn child_check(
         name: name.to_owned(),
         min_abi: opts.min_abi,
         queries: files,
+        stress: None,
     };
+    let abi = child_answer(b, job.clone(), opts)?;
+    if opts.stress {
+        for (row, _) in STRESS_ROWS {
+            let job = CheckJob {
+                queries: Vec::new(),
+                stress: Some(row.to_owned()),
+                ..job.clone()
+            };
+            child_answer(b, job, opts)
+                .map_err(|e| JobError::Load(format!("{name}: the parser test, row {row}: {e}")))?;
+        }
+    }
+    Ok(abi)
+}
+
+/// Starts one child of the load check and reads its answer.
+fn child_answer(b: &saman::Blocking, job: CheckJob, opts: &Options) -> Result<u32, JobError> {
+    let name = job.name.clone();
+    let name = name.as_str();
+    let l = |m: String| JobError::Load(format!("{name}: {m}"));
     let start = (opts.check_launch)(b, &job)
         .map_err(|why| l(format!("cannot run the load check: {why}")))?;
     let prog = start.spec.program.clone();

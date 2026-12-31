@@ -21,33 +21,53 @@ macro_rules! pack {
 /// (name, folder) of every built-in extension, by name. A test holds it equal to `packs/`.
 pub const FOLDERS: &[(&str, Folder)] = &[
     pack!("c": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("cmake": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("cpp": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("csharp": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("css": "extension.toml", "pack.toml", "queries/highlights.scm"),
-    pack!("dart": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("csv": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("dart": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("diff": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("dockerfile": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("dotenv": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("elisp": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/tags.scm"),
     pack!("elixir": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("gitattributes": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("gitcommit": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("gitconfig": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("gitrebase": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("go": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("graphql": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("haskell": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("html": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("ini": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("java": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
-    pack!("javascript": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("javascript": "extension.toml", "pack.toml", "helpers/debug-fork-shim.js", "helpers/debug-node-preload.js", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("json": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("just": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("kotlin": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
     pack!("lua": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("luau": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("make": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("markdown": "extension.toml", "pack.toml", "queries/highlights-inline.scm", "queries/highlights.scm"),
+    pack!("nix": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("php": "extension.toml", "pack.toml", "queries/highlights.scm"),
-    pack!("python": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("proto": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("python": "extension.toml", "pack.toml", "helpers/debug-fork-shim.py", "helpers/debug-hot-reload.py", "helpers/debug-origin.py", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("query": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("ruby": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("rust": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("scss": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("shell": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("sql": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
     pack!("swift": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
     pack!("terraform": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("toml": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("tsv": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("tsx": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("typescript": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("wit": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("xml": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("yaml": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("zig": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
 ];
@@ -59,6 +79,12 @@ pub fn file(pack: &str, file: &str) -> Option<&'static str> {
         .iter()
         .find(|(f, _)| *f == file)
         .map(|(_, text)| *text)
+}
+
+/// The text of the debugger's helper file NAME of the built-in extension PACK. A test holds that each `helpers` entry
+/// of a manifest is compiled in.
+pub fn helper(pack: &str, name: &str) -> &'static str {
+    file(pack, &format!("helpers/{name}")).unwrap_or_default()
 }
 
 /// Every built-in manifest, read once, by name. An unreadable shipped manifest is a bug (a test reads each).
@@ -126,7 +152,7 @@ pub fn units(pack: &str) -> Option<Vec<ShippedUnit>> {
 }
 
 /// The languages that a file name says and that no pack claims: the id, the name the user reads, the extensions.
-const NO_PACK: &[(&str, &str, &[&str])] = &[("luau", "Luau", &["luau"])];
+const NO_PACK: &[(&str, &str, &[&str])] = &[];
 
 /// Which language the file PATH is: by its exact name, then its extension (a pack's), then the part of its name before
 /// the first dot as a pack's name of a file (`Dockerfile.dev`), then a language of no pack. The one answer to this

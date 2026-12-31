@@ -1,0 +1,20 @@
+# Extensions
+
+When a project has files of languages that are not installed, a strip over the text says how many. **Choose…** shows one question for all of them; **Do not ask for these again** ends it for this project. While they are installed, and when one fails, the status bar says so; a press opens this page.
+
+Run **Extensions** from the command palette. It opens a page in a tab.
+
+- **Installed**, **Updates** and **Available** are the three lists. Type in the search field to keep the names that
+  have these letters. A press on a section's name folds it.
+- A press on a language shows its page: its parts, what it can reach, its versions, and if drgnx signed it. Each
+  extension has its own repository (those of drgnx are named `drgnx-ext-NAME`); the page shows the address of one
+  that is not drgnx's. **Go back** uses the version that is kept on this machine.
+- **Add by address** takes the address of a repository. **Look at it** shows the card of what is there: its parts
+  and what it can reach. Nothing is looked at while you type, and nothing is installed before **Add**.
+- A newer version that asks for more, or for which drgnx does not know it, shows its card first, with what is new
+  marked. It is installed only after your yes; **Keep** leaves the version that runs.
+- **Turn off in this project** writes the setting `packs.off` for this project.
+- In a narrow tile one of the list and the page shows. **Back to the list** goes back.
+
+The list comes from the hub. **Install**, **Update**, **Remove**, **Stop** and the button that gets the list again
+change what is on this machine.

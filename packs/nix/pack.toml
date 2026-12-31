@@ -1,0 +1,22 @@
+# The language part of the Nix extension.
+schema = 1
+summary = "Nix support"
+
+[files]
+extensions = ["nix"]
+
+[[grammars]]
+name = "nix"
+repo = "https://github.com/nix-community/tree-sitter-nix"
+commit = "a122db16a4d7886c838f5ecc2183d38e35fdb921"
+tree_sha256 = "d0607dcf2a3dca1d83b73cb5e33cbc09329cb37d1151e0b8a3b960fdaacc9fbc"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"
+block = ["/*", "*/"]

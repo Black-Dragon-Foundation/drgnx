@@ -328,6 +328,34 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 `jobs/a-jobs-service-that-stays-down-is-said-and-the-hub-goes-on` (conformance);
 `control::status_and_the_dump_say_how_the_queue_of_the_jobs_service_is` in `ratatoskr/tests`.
 
+## AI text
+
+`complete/text` (`holl/src/complete_text.rs`) gives the editor text for the user's cursor from a model server on this
+machine. The caller names the place; the hub builds the question, so no caller can send a private text:
+
+- the file's privacy word comes first (`Denied`, `Ignored` and `NotKnown` are private), then a look for secrets in all
+  that the question can hold. Each of them ends the call with `off` and no byte to a model;
+- the text is the user's own unsaved text, else the saved file;
+- only a server on this machine is asked (`muninn::infill::on_this_machine`), by the role `complete`.
+
+The beginning of a question starts at a multiple of 32 lines, so the server's read of it stays while the user types.
+At a new place the question is short (`first_tokens`); the full one is read behind it for the keys that follow. A
+newer question of the connection, or `complete/cancel`, drops the request, and the server stops.
+
+For a llama.cpp server the full question also holds pieces of other files (`input_extra`): the heads of at most 6
+definitions of names near the cursor, from the index, and at most 4 changed parts of the user's other unsaved files.
+The hub looks for them when the place changes. Each piece passes the same privacy word and look for secrets as the
+file at the cursor; a piece that does not pass is left out. Other server kinds get the file at the cursor only.
+
+The answer is one JSON value with the whole text. There is no stream in this version.
+
+A role that names the `llama` provider with no URL is drgnx's own engine. The hub asks its search for the port
+(`search/text-engine`): the search starts a second `llama-server` of the same build with the text model
+(`hrafn_embed::TEXT_MODEL`), with `--cache-ram 0`, and ends it after its idle time. `search/model-download` of the
+model's id has its own consent and install row; it never starts the vectors engine, and no question downloads.
+The two engines share the GPU. The text engine starts only in the memory that is free; a vectors engine that has not
+the memory for its whole context at a start ends the text engine first (`EngineSpec::make_room`).
+
 ## Language servers
 
 `tulkr` holds the hub's client of a language server and the service over it (`tulkr::service`). The service names no
@@ -2626,7 +2654,7 @@ too, and `drgnx methods --markdown` prints it. A row with no word is read as `ne
 is decoded or forwarded to a service (`dispatch::prelude_judged`). The answers are `cards/settle`, `agents/permission`, `pair/answer`, the two answers about a setting
 (`settings/confirm`, `config/settings-confirm`), and those of a job that settle one of its cards (`job/approve`,
 `job/card`, `job/reply`, `job/resume`). A `never` method is refused to a program of an
-agent when it is `tasks/approve` or `agents/rules/add`, `list`, `remove` or `restore`, or when the setting
+agent when it is `tasks/approve` or `agents/rules/add`, `list`, `remove`, `restore` or `forget`, or when the setting
 `agents.programs` is `refuse` and the row names its place in the editor. A row with no place is only counted, and
 `test/conformance/no-place.txt` lists these rows: the list only gets shorter. A count is one line of the agent hook's
 count file, with the method and no argument; `drgnx agents hook stats` shows the sums. The refusal names the act, the
@@ -4181,6 +4209,9 @@ again only for a folder that an Explorer watches. The intake of the editors' jou
 keeps any text ([the streams](streams.md), "Files that the hub keeps no text of"). Equal questions to git that run at the
 same moment (one repository, the same names) are one question (`holl::private::Questions`).
 
+A chat in a project is held to the same words by its sandbox: on Linux it reads the project through a view that refuses
+what is `denied` here ([gleipnir](gleipnir.md), "The private view"). It does not refuse what is only `ignored`.
+
 #### Saved conversations of agents
 
 The transcript of a session (`<state>/hub/transcripts/<id>.jsonl`, mode 0600) holds no text of a private file. The
@@ -4303,6 +4334,24 @@ the native Open list is a lane V row, `docs/specs/drgnx/2026-12-21-classic-views
   connection's repositories read by `git/letters`, an ignored or untracked folder's around it; an ignored name is dimmed
   instead) and `drgnx-buffers-modified` while it has unsaved changes. A status read draws the connection's panels
   again. The editor draws the right edge (the letter, ● or ×, the hover) for the rows drawn near what a window shows.
+
+### What Source Control shows (`git/changes`, `git/log`, `git/blob`)
+
+The editor's view (`app/src/scm`) asks for data, not rows.
+
+- `git/changes {root, limit?, cursor?}`: the changed files, staged and not staged apart, with the branch, the upstream
+  and how far it is from it. A page has 1,000 rows (at most 5,000); the status holds the first 10,000 and `total`
+  counts them all. It is the one status of the repository that the Explorer's marks come from, so a watched folder
+  keeps it fresh, and the Explorer's event of the project's folder says when to ask again. No poll.
+- `git/log {root, limit?, cursor?}`: the commits of HEAD, 100 a page (at most 500). The cursor holds the HEAD of the
+  first page, so a new commit moves no row.
+- `git/blob {root, path, side, from_byte?, max_bytes?}`: a file's text at HEAD, in the index, or at a side of its
+  conflict (`base`, `ours`, `theirs`: the classic design's `git/conflict`), at most 256 KiB a
+  read. A file over 16 MiB or one that is not text has its size and no text.
+
+The writes (`git/stage`, `git/unstage`, `git/discard`) take names with their letters as they are (`:(literal)`), on
+git's input. A write has no deadline: to stop it half way leaves a half-changed tree. A commit runs the user's hooks
+and ends after 10 minutes; git is asked to stop (SIGTERM, so that it removes its locks) and is killed 5 s later.
 
 ### The Source Control view (`scm/*`, `git/*`)
 
@@ -4668,17 +4717,29 @@ Rows: `test/conformance/mcp/`.
 
 ### No session reaches the user's keyring
 
-A session gets no session bus and no way to the Secret Service, and on macOS no Keychain service. The service gives a
-caller each item of an unlocked collection, and a proxy cannot bind a caller to one item: it reads a message's header,
-not its body, where the item paths are.
+A session never gets the user's session bus, and on macOS no Keychain service. The Secret Service gives a caller each
+item of an unlocked collection, and a proxy cannot bind a caller to one item: it reads a message's header, not its
+body, where the item paths are.
 
-Antigravity CLI keeps its Google sign-in there, so that sign-in does not work in a session. A profile of it starts only
-when its `env` gives a key (`las::no_sign_in`: `GEMINI_API_KEY`, `GOOGLE_API_KEY` or
-`GOOGLE_APPLICATION_CREDENTIALS`). Else `launch()` refuses the session with the reason, and `agents/profiles` says
-`no_sign_in` for the profile. Not tried with the real `agy`: that it works with the key alone.
+Antigravity CLI keeps its Google sign-in there, under one entry (service `gemini`, user name `antigravity`). A profile
+with no `GEMINI_API_KEY` in its `env` (`las::keyring_sign_in`, Linux only) gets a guard of that one entry, a process of
+its own (`drgnx agy-guard serve`, `skyggna::agyguard`): it answers the calls that `agy`'s keyring library makes, gives
+that entry and nothing else, and takes only a new secret for it (the renewal of the sign-in). The session's
+`DBUS_SESSION_BUS_ADDRESS` is its socket, `secrets.sock` in the session's folder. Only the `agy` that the hub started
+comes in, and nobody after the session's `session/new`, `resume`, `load` or `fork` is answered: the hub tells it
+`close` before the first prompt. It ends with the session's network, and when its input closes (a hub that dies).
 
-Rows: `dromi` `tests::an_antigravity_session_gets_no_session_bus`, `las` `tests::antigravity_needs_a_key_in_its_profile`,
-conformance `agents/agy-with-no-key-says-why`.
+Before a start the hub asks `drgnx agy-guard check`, which reads no secret; `launch()` refuses with the sentence of
+what it found (locked, no entry, no keyring), and `agents/profiles` says the same as `no_sign_in`. A profile with a key
+of another name, and on macOS a profile with no key, is refused (`las::no_sign_in`). The hub has no code that reads the
+sign-in. Not tried with the real `agy`.
+
+Limits: a command that Antigravity runs is in the same sandbox as `agy`. It can read the memory of `agy` there, and
+so reach the sign-in. A wall between them is not in v1.
+
+Rows: `dromi` `tests::an_antigravity_session_never_gets_the_users_session_bus`, `las`
+`tests::antigravity_signs_in_with_its_key_or_the_keyrings_entry`, `skyggna` `tests_agyguard`, conformance
+`agents/agy-signs-in-through-its-guard` and `agents/agy-with-no-key-says-why`.
 
 ### The session's provider proxy (`proxy.sock`)
 

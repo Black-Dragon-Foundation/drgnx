@@ -1323,6 +1323,9 @@ impl GatePolicy for HubPolicy {
                 facts,
                 own_record: false,
                 change: None,
+                hidden: false,
+                place: None,
+                question: None,
             };
             Ok(front
                 .matrix()

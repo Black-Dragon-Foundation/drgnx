@@ -21,6 +21,8 @@ struct Choice {
     project: bool,
     exact: bool,
     place: usize,
+    /// The commands that the rule would have answered are shown.
+    history: bool,
 }
 
 /// The card that a window shows.
@@ -89,6 +91,8 @@ impl Asked {
             covers: Vec::new(),
             also: String::new(),
             still: String::new(),
+            history: String::new(),
+            shown: Vec::new(),
             exact: None,
             places: Vec::new(),
             place: 0,
@@ -129,6 +133,15 @@ impl Asked {
                 };
                 choosing.also = first(|r| &r.also_runs);
                 choosing.still = first(|r| &r.still_asks);
+                if card.asked > 0 {
+                    choosing.history = format!(
+                        "It answers {} of your {} questions.",
+                        card.covered, card.asked
+                    );
+                    if open.history {
+                        choosing.shown.clone_from(&card.commands);
+                    }
+                }
             }
         } else {
             choosing.places = card.places.iter().map(|p| p.label.clone()).collect();
@@ -257,6 +270,7 @@ impl App {
                     "agent.again-project" => open.project = offered,
                     "agent.rule-wide" => open.exact = false,
                     "agent.rule-exact" => open.exact = true,
+                    "agent.rule-history" => open.history = !open.history,
                     "agent.rule-place-0" => open.place = 0,
                     "agent.rule-place-1" => open.place = 1.min(places.saturating_sub(1)),
                     "agent.rule-place-2" => open.place = 2.min(places.saturating_sub(1)),

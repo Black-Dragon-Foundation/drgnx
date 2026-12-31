@@ -16,12 +16,15 @@ use tulkr::view::Kind;
 #[derive(Default)]
 pub struct Held {
     service: OnceLock<Arc<Service<Front>>>,
+    /// The question for text at a cursor of each connection ([`crate::complete_text`]).
+    pub(crate) text: crate::complete_text::Talks,
     pub(crate) sandbox: OnceLock<Arc<tulkr::host::Sandboxing>>,
 }
 
 impl Held {
     /// The connection CONN ended.
     pub(crate) fn gone(&self, conn: u64) {
+        saman::lock(&self.text).remove(&conn);
         if let Some(service) = self.service.get() {
             service.closed(conn);
         }
@@ -75,6 +78,14 @@ fn question(params: Params, conn: u64) -> Result<Ask, Box<Params>> {
                 declaration: p.declaration,
             },
         ),
+        Params::LspRename(p) => ask(
+            &p.root,
+            &p.path,
+            What::Rename {
+                at: at(p.line, p.column),
+                name: p.name,
+            },
+        ),
         Params::LspResolve(p) => ask(&p.root, &p.path, What::Resolve(p.item.into())),
         Params::LspDiagnostics(FileParams { root, path }) => ask(&root, &path, What::Diagnostics),
         // what would write is asked over the text of the disk, never the unsaved text
@@ -111,6 +122,13 @@ pub async fn serve(
     replaced: Option<std::sync::Arc<tokio::sync::Notify>>,
     params: Params,
 ) -> Asked {
+    // text at a cursor comes from a model's server, not from a language server
+    let params = match params {
+        p @ (Params::CompleteText(_) | Params::CompleteCancel(_)) => {
+            return crate::complete_text::serve(f, conn, p).await;
+        }
+        p => p,
+    };
     let Some(me) = f.tool_hub.front() else {
         let starting = "the hub is starting".to_owned();
         return Ok(Err(Error::new(ErrorCode::Unavailable, starting)));

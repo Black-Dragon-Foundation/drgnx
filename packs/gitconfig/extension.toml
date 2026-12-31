@@ -1,0 +1,10 @@
+# What every part of the Git config extension shares.
+schema = 1
+id = "gitconfig"
+name = "Git config"
+version = "1"
+license = "GPL-3.0-or-later"
+maintainers = ["drgnx"]
+
+[parts]
+language = "pack.toml"

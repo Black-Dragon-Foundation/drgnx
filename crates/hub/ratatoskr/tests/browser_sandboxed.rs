@@ -106,6 +106,8 @@ fn the_host_starts_under_its_layer() {
             trace: None,
             ro_files: Vec::new(),
             gateway_url_env: Vec::new(),
+            secrets_bus: false,
+            starts_apart: false,
         };
         let data = data_dir();
         let shape = SessionShape {
@@ -117,6 +119,7 @@ fn the_host_starts_under_its_layer() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let sb = Sandbox::detect(b2, Tier::Full, helper_at(Path::new(RATATOSKR)), None)
             .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
@@ -253,6 +256,8 @@ fn launch_with(b2: &saman::Blocking, agent: &str, probe: bool) -> Launched {
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
+        starts_apart: false,
     };
     let data = data_dir();
     let mut read = vec![data.clone()];
@@ -284,6 +289,7 @@ fn launch_with(b2: &saman::Blocking, agent: &str, probe: bool) -> Launched {
             secret: holl::browser::Secret::new(b2).unwrap(),
         }),
         resume: None,
+        view: None,
     };
     let sb = Sandbox::detect(b2, Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));

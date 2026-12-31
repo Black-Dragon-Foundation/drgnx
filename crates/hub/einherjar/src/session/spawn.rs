@@ -46,6 +46,8 @@ pub(crate) struct Prepared {
     pub(super) project_note: Option<String>,
     /// The text of a `CLAUDE.local.md` that git does not track, which the hub gives the agent itself.
     pub(super) local_memory: Option<String>,
+    /// The private view that a chat in a project reads it through, which goes to the session's network.
+    pub(super) view: Option<crate::view_server::ViewServer>,
 }
 
 /// What a session's browser came to at its launch: the hub's side of it (the session has one), or why it has none
@@ -153,6 +155,7 @@ pub(super) async fn spawn_spec(
     sid: &str,
     _: Role,
     (cell, _): (norn::matrix::Verdict, Option<&gleipnir::Sandbox>),
+    _: Option<PathBuf>,
 ) -> Result<Spawn, Error> {
     let shell = &front.shell_env();
     let (prog, args) = plan
@@ -216,16 +219,59 @@ pub(super) async fn spawn_spec(
             run.join(runstav::paths::SESSION_TRACE_SOCKET).into(),
         ));
     }
+    // the keyring guard's bus without the sandbox: the guard listens in the session dir as in a sandboxed launch
+    if plan.secrets_bus && cfg!(target_os = "linux") {
+        let env = runstav::paths::Env::process();
+        let made_for = sid.to_string();
+        let run = crate::clock::blocking(move |b| {
+            runstav::paths::make_session_dir(
+                b,
+                &env,
+                &runstav::paths::socket_path(b, &env),
+                &made_for,
+            )
+        })
+        .await
+        .map_err(|e| internal(format!("session dir: {e}")))?
+        .map_err(|e| internal(format!("session dir: {e}")))?;
+        let bus = run.join(runstav::paths::SESSION_SECRETS_SOCKET);
+        pairs.push((
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            format!("unix:path={}", bus.display()).into(),
+        ));
+    }
     let set: Vec<(&str, &std::ffi::OsStr)> = pairs
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_os_str()))
         .collect();
     let env = shell.build(&["PATH", stig::HOME_VAR, "LANG", "TMPDIR"], &[], &set);
+    // a program that starts apart does so without the sandbox too: in an empty folder of the session dir
+    let start_in = if plan.starts_apart {
+        let env = runstav::paths::Env::process();
+        let made_for = sid.to_string();
+        crate::clock::blocking(move |b| -> villa::Result<PathBuf> {
+            let run = runstav::paths::make_session_dir(
+                b,
+                &env,
+                &runstav::paths::socket_path(b, &env),
+                &made_for,
+            )
+            .map_err(|e| villa::Error::io(e.to_string()))?;
+            let start = run.join("start");
+            runstav::paths::private_dir(b, &start).map_err(|e| villa::Error::io(e.to_string()))?;
+            Ok(start)
+        })
+        .await
+        .map_err(|e| internal(format!("the start folder: {e}")))?
+        .map_err(|e| internal(format!("the start folder: {e}")))?
+    } else {
+        cwd.to_path_buf()
+    };
     let spec = draugr::Spec {
         program: PathBuf::from(prog),
         args: args.to_vec(),
         env,
-        cwd: Some(cwd.to_path_buf()),
+        cwd: Some(start_in),
         stdin_null: false,
         pass_fds: Vec::new(),
         new_session: false,
@@ -264,6 +310,7 @@ pub(super) async fn spawn_spec(
     sid: &str,
     role: Role,
     (cell, sb): (norn::matrix::Verdict, Option<&gleipnir::Sandbox>),
+    view: Option<PathBuf>,
 ) -> Result<Spawn, Error> {
     let sb = sb.ok_or_else(|| internal("a sandboxed launch was given no sandbox"))?;
     let env = front.shell_env().paths_env();
@@ -272,7 +319,9 @@ pub(super) async fn spawn_spec(
     let resume = front.agent_hub().grant(sid);
     let launched = match launch::kind(role, cwd, scratch) {
         launch::Kind::Plain => launch::spawn_plain(sb, &env, plan, sid, shape, resume).await,
-        launch::Kind::Chat => launch::spawn_chat(sb, &env, plan, sid, cwd, shape, resume).await,
+        launch::Kind::Chat => {
+            launch::spawn_chat(sb, &env, plan, sid, (cwd, view), shape, resume).await
+        }
         launch::Kind::Worktree => {
             launch::spawn(
                 sb,
@@ -676,6 +725,15 @@ pub(crate) async fn prepare(
     }
     // the `browser` cell decides whether the session gets the browser (Allow or Ask: at first use, the broker asks)
     let cell = eff.cell(Action::Browser).verdict;
+    // a chat in a project reads it through a view that keeps private files back; with no view it does not start
+    let view = if SANDBOXED_LAUNCH
+        && cfg!(target_os = "linux")
+        && launch::kind(role, cwd, &scratch) == launch::Kind::Chat
+    {
+        Some(start_view(front, cwd, sid, sandbox).await?)
+    } else {
+        None
+    };
     let (spec, status, unsandboxed, browser) = spawn_spec(
         front,
         profile,
@@ -685,6 +743,7 @@ pub(crate) async fn prepare(
         sid,
         role,
         (cell, sandbox),
+        view.as_ref().map(|v| v.at().to_path_buf()),
     )
     .await?;
     // the wrapper of shell steps again in the tier above the settings files, whose `env` would else replace it
@@ -705,7 +764,43 @@ pub(crate) async fn prepare(
         browser,
         hooked,
         style: style_applied,
+        view,
     })
+}
+
+/// The private view of the project CWD for session SID, serving. Only the full sandbox can bind it in the project's
+/// place.
+async fn start_view(
+    front: &dyn Host,
+    cwd: &Path,
+    sid: &str,
+    sandbox: Option<&gleipnir::Sandbox>,
+) -> Result<crate::view_server::ViewServer, Error> {
+    if sandbox.map(gleipnir::Sandbox::kind) != Some(gleipnir::BackendKind::Bwrap) {
+        return Err(refuse(
+            "A chat in a project needs bubblewrap's full sandbox, which keeps private files from it: install the package \
+             bubblewrap and allow user namespaces (`drgnx sandbox check` says what is missing).",
+        ));
+    }
+    let deny = front
+        .deny_shared()
+        .ok_or_else(|| refuse("the deny list is not ready yet: start the chat again"))?;
+    let hub = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
+    let path = front.shell_env().var_os("PATH");
+    let (at, made_for) = (cwd.to_path_buf(), sid.to_string());
+    let (root, mount) = crate::clock::blocking(move |b| {
+        let env = runstav::paths::Env::process();
+        let socket = runstav::paths::socket_path(b, &env);
+        let sockets = socket.parent().unwrap_or(Path::new("/"));
+        let mount = crate::view_server::views_in(sockets).join(made_for);
+        eitri::fs::canonicalize(b, &at).map(|root| (root, mount))
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?
+    .map_err(|e| refuse(&format!("{}: {e}", cwd.display())))?;
+    crate::view_server::ViewServer::start(hub, root, mount, deny, path)
+        .await
+        .map_err(|e| refuse(&e.to_string()))
 }
 
 /// The wrapper of shell steps as the agent's process is given it (`spawn_spec`).
@@ -1195,12 +1290,22 @@ pub async fn launch(
     attach: &Attach,
     plan: LaunchFor<'_>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
-    // said before anything starts: no session reaches the keyring, where Antigravity CLI keeps its Google sign-in
+    // said before anything starts: Antigravity CLI signs in with `GEMINI_API_KEY`, or with the one entry of the keyring
+    // that its guard serves; the guard is asked whether it can, and no secret is read for that
     if plock::no_sign_in(profile) {
         return Err(refuse(&format!(
-            "{} cannot sign in: drgnx does not open your keyring to agents, so the Google sign-in does not work in drgnx for now. Choose another agent. The guide for Antigravity says what it needs.",
-            profile.name
+            "{} cannot sign in: {} The guide for Antigravity says what it needs.",
+            profile.name,
+            crate::agy_guard::no_sign_in_why()
         )));
+    }
+    if plock::keyring_sign_in(profile) {
+        let shell = front.shell_env();
+        let vars = crate::agy_guard::bus_vars(|k| shell.var_os(k));
+        let hub = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
+        if let Err(why) = crate::agy_guard::check(hub, vars).await {
+            return Err(refuse(&format!("{} cannot start: {why}", profile.name)));
+        }
     }
     // the session's MCP session is opened first (below) and is the session's, not the attempt's: it stays through a
     // failed attempt and the Resume-to-New fallback, and closes at the session's end
@@ -1230,6 +1335,44 @@ pub async fn launch(
         other => other,
     }
 }
+
+/// The guard of the keyring entry for the session whose plan is PLAN, listening in RUN before the agent is spawned.
+async fn start_guard(
+    front: &dyn Host,
+    plan: &plock::LaunchPlan,
+    run: &Path,
+) -> Result<crate::agy_guard::Guard, Error> {
+    let shell = front.shell_env();
+    let vars = crate::agy_guard::bus_vars(|k| shell.var_os(k));
+    let search = shell.var_os("PATH");
+    let program = plan
+        .argv
+        .first()
+        .map(PathBuf::from)
+        .ok_or_else(|| internal("the agent has no program"))?;
+    let (program, bwrap) = crate::clock::blocking(move |b| {
+        let found = |name: &Path| {
+            if name.components().count() > 1 {
+                Some(name.to_path_buf())
+            } else {
+                super::super::net::on_path(b, search.clone(), &name.to_string_lossy())
+            }
+        };
+        (found(&program), found(Path::new("bwrap")))
+    })
+    .await
+    .map_err(|e| internal(format!("the keyring guard's program lookup: {e}")))?;
+    let program = program.ok_or_else(|| refuse("the program of Antigravity CLI was not found"))?;
+    let hub = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
+    // the sandbox's own processes stand between the started one and `agy`: bwrap and the hub's inner helper
+    let wrappers: Vec<PathBuf> = bwrap.into_iter().chain([hub.clone()]).collect();
+    crate::agy_guard::Guard::start(hub, run, &program, &wrappers, vars)
+        .await
+        .map_err(|e| refuse(&e.to_string()))
+}
+
+/// Antigravity CLI's sign-in method for a Gemini API key.
+const AGY_KEY_METHOD: &str = "gemini-api-key";
 
 /// The `_meta` of a gateway Codex session's `authenticate` (codex-acp's `gateway` method): the session's gateway URL
 /// with `/v1` (the relay's port inside the sandbox, else the gateway's own URL), its token as the provider's
@@ -1415,6 +1558,14 @@ pub(super) async fn launch_steps(
             .open(front, sid, cwd, &run, prep.trace.clone())
             .await
             .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
+        // the keyring guard the spec's `DBUS_SESSION_BUS_ADDRESS` names (a Linux launch whose plan asks for it),
+        // listening before the spawn and gone with the session's network
+        if prep.plan.secrets_bus && cfg!(target_os = "linux") {
+            let n = net
+                .as_mut()
+                .ok_or_else(|| internal("a session with the keyring guard needs its network"))?;
+            n.set_guard(start_guard(front, &prep.plan, &run).await?);
+        }
         // while recording, the connection's lines, MCP calls and worktree changes go into the run (in spawn order)
         // the spec goes in and comes back: a spec with `pass_fds` is never cloned
         let (tap, spec) = {
@@ -1439,11 +1590,40 @@ pub(super) async fn launch_steps(
             gateway_auth: signin.is_some(),
             ..ConnOpts::default()
         };
+        // the project's view goes with the session's network from here
+        let view_ended = match prep.view {
+            Some(view) => {
+                let n = net
+                    .as_mut()
+                    .ok_or_else(|| internal("a chat in a project needs its network"))?;
+                let ended = view.ended();
+                n.set_view(view);
+                Some(ended)
+            }
+            None => None,
+        };
         let (conn, rx) = Conn::spawn(spec, opts)
             .await
             .map_err(|e| internal(e.to_string()))?;
         stages.at("the agent spawned");
+        if let Some(mut ended) = view_ended {
+            // with no view every read of the project fails, so the agent does not go on: the user can resume it
+            let pid = conn.pid();
+            saman::spawn("private-view:watch", async move {
+                if ended.wait_for(|over| *over).await.is_ok() {
+                    tracing::warn!("the private view of a session ended: its agent is ended");
+                    draugr::kill_group(pid, Duration::ZERO, &draugr::RealSignaller).await;
+                }
+            })
+            .detach("ends with the view");
+        }
         let kill = || draugr::kill_group(conn.pid(), Duration::ZERO, &draugr::RealSignaller);
+        if let Some(guard) = net.as_mut().and_then(super::super::net::SessionNet::guard)
+            && let Err(e) = guard.starter(conn.pid()).await
+        {
+            kill().await;
+            return Err(internal(format!("the keyring guard: {e}")));
+        }
         // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).  A start that fails
         // before the helper speaks says why on stderr (bwrap's own message).  With the browser, the line must say its
         // host is layered and ready.
@@ -1521,6 +1701,27 @@ pub(super) async fn launch_steps(
                 }
                 conn.authenticate_with("gateway", meta.clone()).await?;
                 stages.at("signed in through the gateway");
+            }
+            // Antigravity CLI does not read its key by itself: it takes it by this method, in this process. No message of
+            // this path holds the key.
+            if plock::agy_key(profile) {
+                let offered = serde_json::to_value(&info.auth).unwrap_or(Value::Null);
+                if !offered
+                    .as_array()
+                    .is_some_and(|m| m.iter().any(|m| m["id"] == AGY_KEY_METHOD))
+                {
+                    return Err(hermod::Error::Decode(format!(
+                        "this Antigravity CLI does not offer the sign-in with {}; update it",
+                        plock::AGY_KEY
+                    )));
+                }
+                conn.authenticate(AGY_KEY_METHOD).await.map_err(|e| {
+                    hermod::Error::Decode(format!(
+                        "Antigravity CLI did not take the key of {}: {e}",
+                        plock::AGY_KEY
+                    ))
+                })?;
+                stages.at("signed in with the key");
             }
             let caps = serde_json::to_value(&info.caps).ok();
             // who the agent said it is, and how it may be signed in (`authMethods`, as it listed them; the hub calls
@@ -1607,6 +1808,13 @@ pub(super) async fn launch_steps(
                 return Err(err);
             }
         };
+        // the conversation is open and no message has gone out: nobody else comes to the keyring guard
+        if let Some(guard) = net.as_mut().and_then(super::super::net::SessionNet::guard)
+            && let Err(e) = guard.close_door().await
+        {
+            kill().await;
+            return Err(internal(format!("the keyring guard: {e}")));
+        }
         let (proto, v2_fallback) = settled
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

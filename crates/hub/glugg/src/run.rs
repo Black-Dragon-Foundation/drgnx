@@ -92,6 +92,9 @@ pub fn run(
     exit
 }
 
+/// The most bytes of the program's output that one turn of the loop takes.
+const READ_PER_TURN: usize = 256 * 1024;
+
 /// The loop of [`run`].
 fn serve(
     b2: &saman::Blocking,
@@ -199,7 +202,10 @@ fn serve(
             write_out(ctl.as_mut().expect("just set"), vec![hello()])?;
         }
         if pty_ready.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
-            loop {
+            // a program that writes without a stop must not keep the hub's lines and the frames waiting: the rest is
+            // read in the next turn, which the poll starts at once
+            let mut read = 0;
+            while read < READ_PER_TURN {
                 match rustix::io::read(&pty.master, &mut buf) {
                     Ok(0) => {
                         pty_open = false;
@@ -207,6 +213,7 @@ fn serve(
                     }
                     Ok(n) => {
                         tracing::trace!(bytes = n, "program output");
+                        read += n;
                         worker.output(b2, &buf[..n], now());
                         // lines from the hub that arrived while a clipboard read waited
                         let stash = worker.take_ask_stash();

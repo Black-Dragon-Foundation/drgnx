@@ -1,0 +1,12 @@
+{"scenario": "git/source-control", "requires": ["v1"], "doc": "git/changes, git/log and git/blob answer the changed files with staged and not staged apart, the commits of HEAD and the text of a file at HEAD and in the index."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q -b main && echo one > a && git add . && git -c user.name=t -c user.email=t@t commit -q -m init && echo two > a && git add a && echo three > a"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "git/changes", "params": {"root": "$ROOT/repo"}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"branch": "main", "total": 1, "changes": [{"path": "a", "staged": "M", "unstaged": "M"}]}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "git/log", "params": {"root": "$ROOT/repo"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"commits": [{"subject": "init", "author": "t"}]}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "git/blob", "params": {"root": "$ROOT/repo", "path": "a", "side": "head"}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"text": "one\n", "bytes": 4}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "git/blob", "params": {"root": "$ROOT/repo", "path": "a", "side": "index"}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"text": "two\n"}}, "within_ms": 20000}

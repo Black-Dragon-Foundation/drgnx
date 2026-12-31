@@ -21,6 +21,7 @@ pub mod worker;
 
 use crate::files::Lang;
 
+pub(crate) use parsers::on_parse_stack;
 pub use parsers::{ParserSet, Parsers, QueryFile, Replaced, Unavailable};
 pub(crate) use pool::Pool;
 pub use refs::{LINES as REF_LINES, Ref};

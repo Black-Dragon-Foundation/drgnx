@@ -8,7 +8,9 @@
 //!   definition may sit inside that is itself the member (a `const` statement holding function values); `@skip` on
 //!   one that is only a go-between (a Java enum's declarations, Go's `var (...)` list); `@wrapper` on a node that
 //!   wraps a declaration with `@wrapped` on the declaration (`export`, a decorator);
-//! - `@doc` on a docstring and `@docowner` on the definition it belongs to.
+//! - `@doc` on a docstring and `@docowner` on the definition it belongs to;
+//! - `@head` and `@tail` on two siblings, when a grammar has a definition and its body side by side: the head's span
+//!   goes to the end of the tail.
 //!
 //! The rules (the same for every language):
 //! 1. A top-level form's definitions have no span of their own (the whole form is the unit).
@@ -46,6 +48,8 @@ enum Role {
     Skip,
     Wrapper,
     Wrapped,
+    Head,
+    Tail,
     Other,
 }
 
@@ -92,6 +96,8 @@ impl Spec {
                 "skip" => Role::Skip,
                 "wrapper" => Role::Wrapper,
                 "wrapped" => Role::Wrapped,
+                "head" => Role::Head,
+                "tail" => Role::Tail,
                 n if n.starts_with("definition.") => {
                     kinds.push(n["definition.".len()..].into());
                     Role::Def(kinds.len() - 1)
@@ -145,6 +151,31 @@ impl Spec {
         }
     }
 
+    /// Whether the pack joins heads to tails at all.
+    pub(super) fn has_tails(&self) -> bool {
+        self.roles.iter().any(|r| matches!(r, Role::Tail))
+    }
+
+    /// The nodes under N that go on in a node after them: the id of each head, and its tail.
+    pub(super) fn tails<'t>(
+        &self,
+        root: Node<'t>,
+        n: Node<'t>,
+        text: &str,
+    ) -> HashMap<usize, Node<'t>> {
+        let mut out = HashMap::new();
+        if self.has_tails() {
+            self.matches(root, n, text, |_, caps| {
+                let head = caps.iter().find(|c| matches!(c.0, Role::Head));
+                let tail = caps.iter().find(|c| matches!(c.0, Role::Tail));
+                if let (Some(head), Some(tail)) = (head, tail) {
+                    out.insert(head.1.id(), tail.1);
+                }
+            });
+        }
+        out
+    }
+
     /// The declaration the top-level node N wraps (`export …`, a decorated definition), else N.
     pub(super) fn inner<'t>(&self, root: Node<'t>, n: Node<'t>, text: &str) -> Node<'t> {
         let mut found = None;
@@ -180,6 +211,8 @@ impl Spec {
         let mut skips: HashSet<usize> = HashSet::new();
         let mut wrappers: HashMap<usize, usize> = HashMap::new();
         let mut docs: HashMap<usize, Node> = HashMap::new();
+        let tails = self.tails(root, n, text);
+        let end_of = |d: Node| tails.get(&d.id()).map_or(d.end_byte(), |t| t.end_byte());
         self.matches(root, n, text, |pat, caps| {
             let (mut d, mut name, mut kind) = (None, None, None);
             let (mut wrapper, mut wrapped, mut doc, mut owner) = (None, None, None, None);
@@ -203,7 +236,7 @@ impl Spec {
                     }
                     Role::Wrapper => wrapper = Some(*node),
                     Role::Wrapped => wrapped = Some(*node),
-                    Role::Other => {}
+                    Role::Head | Role::Tail | Role::Other => {}
                 }
             }
             if let (Some(w), Some(x)) = (wrapper, wrapped) {
@@ -285,9 +318,9 @@ impl Spec {
                 };
                 let anchor = k.member.unwrap_or(n);
                 let span = match k.member {
-                    Some(m) => Some((m.start_byte(), m.end_byte())),
+                    Some(m) => Some((m.start_byte(), end_of(m))),
                     None if self.pats[k.c.pat].split && splits > 1 => {
-                        Some((k.c.d.start_byte(), k.c.d.end_byte()))
+                        Some((k.c.d.start_byte(), end_of(k.c.d)))
                     }
                     None => None,
                 };

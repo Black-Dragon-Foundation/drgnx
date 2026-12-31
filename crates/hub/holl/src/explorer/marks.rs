@@ -2,6 +2,7 @@
 //! it.
 
 use runstav::methods::explorer::{Head, ListEntry, Mark};
+use runstav::methods::scm::ChangeRow;
 use runstav::path_text;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -12,6 +13,9 @@ use std::time::Duration;
 /// More ignored paths than this are all left out (a `node_modules` tree is not a mark each).
 const IGNORED_LIMIT: usize = 20_000;
 
+/// How many changed files a status holds for Source Control; past it they are only counted.
+const CHANGES_MAX: usize = 10_000;
+
 /// A repository's status.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Status {
@@ -20,6 +24,32 @@ pub(crate) struct Status {
     pub head: Head,
     /// Each changed path (relative to the repository, no trailing slash) with its mark.
     pub marks: BTreeMap<String, Mark>,
+    /// The changed files as Source Control lists them, in git's order, at most [`CHANGES_MAX`] of TOTAL.
+    pub changes: Vec<ChangeRow>,
+    pub total: u64,
+    /// The branch has an upstream.
+    pub upstream: bool,
+}
+
+impl Status {
+    /// One more changed file: PATH with git's letters XY.
+    fn change(&mut self, path: &str, xy: &str, conflict: bool) {
+        self.total += 1;
+        if self.changes.len() >= CHANGES_MAX {
+            return;
+        }
+        let side = |at: usize| {
+            let letter = xy.get(at..=at).filter(|l| *l != "." && !conflict);
+            letter.map(str::to_owned)
+        };
+        self.changes.push(ChangeRow {
+            path: path.to_owned(),
+            from: None,
+            staged: side(0),
+            unstaged: side(1),
+            conflict,
+        });
+    }
 }
 
 fn xy(xy: &str) -> Mark {
@@ -69,40 +99,55 @@ fn branch(head: &mut Head, record: &str) {
 /// Read `git status --porcelain=v2 --branch -z --ignored=matching` OUTPUT. A path keeps its bytes, as the listing's names do
 /// ([`path_text`]).
 pub(crate) fn parse(output: &[u8]) -> Status {
+    let mut found = Status::default();
     let mut st = BTreeMap::new();
     let mut head = Head::default();
     let mut ignored: Vec<String> = Vec::new();
-    let mut skip = false;
+    let mut renamed = false;
     for record in output.split(|b| *b == 0).filter(|e| !e.is_empty()) {
         // the fields before the path are ASCII, so they read as they did
         let e = path_text::encode(OsStr::from_bytes(record));
-        if std::mem::take(&mut skip) {
-            continue; // the original path of a rename
+        if std::mem::take(&mut renamed) {
+            // the original path of the rename before
+            if found.total as usize == found.changes.len()
+                && let Some(change) = found.changes.last_mut()
+            {
+                change.from = Some(e);
+            }
+            continue;
         }
         match e.bytes().next() {
             // "1 XY sub mH mI mW hH hI path"
             Some(b'1') => {
                 if let Some(p) = after_fields(&e, 8) {
                     st.insert(p.to_owned(), xy(&e[2..]));
+                    found.change(p, &e[2..4], false);
                 }
             }
             // "2 XY sub mH mI mW hH hI Xscore path", then the origin as a record of its own
             Some(b'2') => {
                 if let Some(p) = after_fields(&e, 9) {
                     st.insert(p.to_owned(), xy(&e[2..]));
+                    found.change(p, &e[2..4], false);
                 }
-                skip = true;
+                renamed = true;
             }
             // "u XY sub m1 m2 m3 mW h1 h2 h3 path"
             Some(b'u') => {
                 if let Some(p) = after_fields(&e, 10) {
                     st.insert(p.to_owned(), Mark::Conflict);
+                    found.change(p, "", true);
                 }
             }
             Some(b'?') => {
-                st.insert(e[2..].trim_end_matches('/').to_owned(), Mark::Untracked);
+                let path = e[2..].trim_end_matches('/');
+                st.insert(path.to_owned(), Mark::Untracked);
+                found.change(path, ".?", false);
             }
-            Some(b'#') => branch(&mut head, &String::from_utf8_lossy(record)),
+            Some(b'#') => {
+                found.upstream |= e.starts_with("# branch.upstream ");
+                branch(&mut head, &String::from_utf8_lossy(record));
+            }
             Some(b'!') => ignored.push(e[2..].trim_end_matches('/').to_owned()),
             _ => {}
         }
@@ -110,7 +155,11 @@ pub(crate) fn parse(output: &[u8]) -> Status {
     if ignored.len() <= IGNORED_LIMIT {
         st.extend(ignored.into_iter().map(|p| (p, Mark::Ignored)));
     }
-    Status { head, marks: st }
+    Status {
+        head,
+        marks: st,
+        ..found
+    }
 }
 
 /// ROOT's git status, read now on the caller's thread with the trusted, read-only git (it writes no index, runs no

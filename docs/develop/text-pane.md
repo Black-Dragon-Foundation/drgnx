@@ -123,6 +123,20 @@ bar and an input method follow the main one only. `crates/ui/mynd/src/view/many.
 The cost of a key grows with the number of cursors, not with the length of the file. `vefr::reads` counts the pieces of text
 that a thread reads, and `app/tests/many.rs` compares that count for files and cursors of two sizes.
 
+## Find in file
+
+`app/src/find.rs` owns the card of each tab and is the one writer of what it shows and of what its view marks. The
+design is `docs/specs/drgnx/2026-12-30-find-and-search-design.md`, section 3.
+
+- `mynd` keeps in the view what is looked for (`view::Found`, `Documents::set_found`). The rows mark the places that
+  show, so a long list of places costs no object.
+- The whole list is made by a `FindScan`: a copy of the text, read in parts of 256 Ki chars, with a stop that is asked
+  between two parts. Above 256 KiB it runs on the thread `app:find`, and `Msg::Found` brings it. A new text or a new
+  version of the file stops the look before and starts one. It keeps at most 1,000,000 places.
+- The cursors move only when the user goes: a close that stays selects the current place, `find.select-all` puts a
+  cursor at each place.
+- The keys of the card are rows with `when = "find"`: the flag is on while the card's field has the keys.
+
 ## Lines
 
 `crates/ui/mynd/src/view/lines.rs` has the edits that know lines: the indent, Enter, and the commands that delete, move, copy,

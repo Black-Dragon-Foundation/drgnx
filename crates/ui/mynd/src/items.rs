@@ -723,6 +723,11 @@ impl Emit<'_> {
                     });
                 }
             }
+            Kind::Text { .. } if n.mods.cells.is_some() => {
+                if let Some(cells) = n.mods.cells.clone() {
+                    self.cells(b2, name, Placed { r, clip }, &cells)?;
+                }
+            }
             Kind::Text { .. } if n.mods.rich.is_some() => {
                 let looks = |look| {
                     let (role, colour) = ink_style(n.mods.style, look);
@@ -945,49 +950,69 @@ impl Emit<'_> {
                     let line = self.fonts.metrics(b2, TextRole::Ui, s).line_height;
                     (TextRole::Ui, hairline(s) as i32, line.0)
                 };
-                // the value, and after it the text that the input method still composes
+                // the value, with the text that the input method still composes at the cursor
+                let cut = self
+                    .edits
+                    .get(&b)
+                    .map_or_else(|| crate::line::Cut::at(text.len()), |x| x.cut(text));
                 let composed = self.preedit;
                 let preedit = composed.get(&b).map(|(text, _)| text);
                 // where the input method's caret stands in it; none when it hides the caret
                 let at_caret = composed.get(&b).map(|(_, caret)| *caret);
+                let from = cut.range().start;
                 let shown = preedit.map_or_else(
                     || std::borrow::Cow::Borrowed(text),
-                    |p| std::borrow::Cow::Owned(format!("{text}{p}")),
+                    |p| {
+                        let after = &text[cut.range().end..];
+                        std::borrow::Cow::Owned(format!("{}{p}{after}", &text[..from]))
+                    },
                 );
-                let wide = |me: &mut Self, words: &str| {
-                    if words.is_empty() {
-                        return 0;
-                    }
-                    me.cache
-                        .get(b2, me.fonts, role, words, None, me.scale)
-                        .width()
+                let xs = if shown.is_empty() {
+                    vec![(0, 0)]
+                } else {
+                    let run = self
+                        .cache
+                        .get(b2, self.fonts, role, &shown, None, self.scale);
+                    caret_xs(&shown, &run.glyphs, run.width())
                 };
-                let end = wide(self, &shown);
+                let x_of = |at: usize| {
+                    xs.iter()
+                        .find(|(i, _)| *i >= at)
+                        .or(xs.last())
+                        .map_or(0, |(_, x)| *x)
+                };
                 let caret_at = match at_caret {
-                    None => Some(end),
-                    Some(at) => at.map(|at| wide(self, &shown[..text.len() + at])),
+                    None => Some(x_of(cut.head)),
+                    Some(at) => at.map(|at| x_of(from + at)),
                 };
-                // a composed text longer than the field moves to the left, so that the caret shows (its end, when the
-                // caret is there or hidden)
-                let moved = if preedit.is_some() {
-                    (pad + caret_at.unwrap_or(end) + thin - r.w).max(0)
+                // where the caret is, or would be: a composed text's end when the input method hides it
+                let shows = caret_at.unwrap_or_else(|| x_of(shown.len()));
+                // a text longer than the field moves to the left, so that the caret shows
+                let moved = if focused {
+                    (pad + shows + thin - r.w).max(0)
                 } else {
                     0
                 };
+                if preedit.is_none() {
+                    let per = s.effective();
+                    let stops = xs
+                        .iter()
+                        .map(|(i, x)| (*i, Lp((r.x + pad + x - moved) as f32 / per)))
+                        .collect();
+                    self.lay.stops.insert(b, stops);
+                }
                 let at = Placed {
                     r: Rect::new(Px(r.x - moved), Px(r.y), Px(r.w + moved), Px(r.h)),
                     clip: clip.intersect(&r),
                 };
-                // the selected value has the surface of a selection behind it, as a selection of a text that has the keys has
-                if focused
-                    && preedit.is_none()
-                    && self.edits.get(&b).is_some_and(|x| x.selects(text))
-                {
+                // what is selected has the surface of a selection behind it, as in a text that has the keys
+                if focused && preedit.is_none() && !cut.is_empty() {
                     let h = tall.max(thin);
+                    let (a, z) = (x_of(cut.range().start), x_of(cut.range().end));
                     let under = Rect::new(
-                        Px(r.x + pad),
+                        Px(r.x + pad + a.min(z) - moved),
                         Px(r.y + (r.h - h) / 2),
-                        Px(end.min(r.w - pad)),
+                        Px((z - a).abs()),
                         Px(h),
                     );
                     self.push(Prim::Quad {
@@ -1019,16 +1044,16 @@ impl Emit<'_> {
                     _ => self.text(b2, name.item(1), (role, Token::Fg), &shown, at, pad)?,
                 }
                 // the look's `.pre`: a thin underline in the text's colour, 3 px under the baseline
-                if preedit.is_some() {
+                if let Some(p) = preedit {
                     let m = self.fonts.metrics(b2, role, self.scale);
                     let baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
-                    let from = wide(self, text);
+                    let (a, z) = (x_of(from), x_of(from + p.len()));
                     self.push(Prim::Quad {
                         id: name.item(2),
                         rect: Rect::new(
-                            Px(r.x + pad + from - moved),
+                            Px(r.x + pad + a.min(z) - moved),
                             Px(baseline + Lp(3.0).to_px(s).0),
-                            Px(end - from),
+                            Px((z - a).abs()),
                             Px(hairline(s) as i32),
                         )
                         .intersect(&r.intersect(&clip)),
@@ -1036,9 +1061,9 @@ impl Emit<'_> {
                         fill: t.colour(Token::Fg).to_argb(),
                     });
                 }
-                // the caret, after the text: a field's cursor is at its end
+                // the caret
                 if focused {
-                    let x = (r.x + pad + caret_at.unwrap_or(end) - moved).min(r.x + r.w - thin);
+                    let x = (r.x + pad + shows - moved).min(r.x + r.w - thin);
                     let y = r.y + (r.h - tall) / 2;
                     let caret = Rect::new(Px(x), Px(y), Px(thin), Px(tall));
                     // the input method's window stands at it, also when it hides the caret
@@ -1301,6 +1326,118 @@ impl Emit<'_> {
         out
     }
 
+    /// The grid CELLS in R, as the items of block NAME: each piece's ground, then its letters and lines, then the cursor.
+    fn cells(
+        &mut self,
+        b: &saman::Blocking,
+        name: crate::block::BlockName,
+        Placed { r, clip }: Placed,
+        grid: &crate::cells::Cells,
+    ) -> villa::Result<()> {
+        let (wide, line) = crate::cells::cell_size(b, self.fonts, self.scale);
+        let thick = hairline(self.scale) as i32;
+        let left = |col: u32| r.x + (col as f32 * wide).round() as i32;
+        for (row, cells) in (0u64..).zip(&grid.rows) {
+            let y = r.y + i32::try_from(row).unwrap_or(i32::MAX / line) * line;
+            if y >= clip.y + clip.h {
+                break;
+            }
+            if y + line <= clip.y {
+                continue;
+            }
+            for (i, cell) in (0u64..).zip(cells) {
+                // a row can hold more cells than an id has pieces: the cell's number goes beside the row's
+                let at_cell = (row << 10) | i;
+                let x = left(cell.col);
+                let w = left(cell.col + cell.wide) - x;
+                let at = Rect::new(Px(x), Px(y), Px(w), Px(line)).intersect(&clip);
+                if let Some(ground) = cell.ground {
+                    let fill = self.paint(ground);
+                    self.push(Prim::Quad {
+                        id: crate::view::piece_id(name, at_cell, 0, 1),
+                        rect: at,
+                        radius: 0.0,
+                        fill,
+                    });
+                }
+                if !cell.text.trim().is_empty() {
+                    let role = match (cell.strong, cell.italic) {
+                        (true, _) => TextRole::CodeStrong,
+                        (false, true) => TextRole::CodeItalic,
+                        (false, false) => TextRole::Code,
+                    };
+                    let style = (role, Token::Fg);
+                    let r = Rect {
+                        x,
+                        y,
+                        w: w + thick,
+                        h: line,
+                    };
+                    let id = crate::view::piece_id(name, at_cell, 0, 0);
+                    let prim = self.text_prim(b, id, style, &cell.text, Placed { r, clip }, 0)?;
+                    if let Some(mut prim) = prim {
+                        if let Prim::Text { run, .. } = &mut prim {
+                            run.color = self.paint(cell.ink);
+                        }
+                        self.push(prim);
+                    }
+                }
+                for (kind, on, down) in [
+                    (2, cell.underline, line - 2 * thick),
+                    (3, cell.strike, line / 2),
+                ] {
+                    if on {
+                        let fill = self.paint(cell.ink);
+                        self.push(Prim::Quad {
+                            id: crate::view::piece_id(name, at_cell, 0, kind),
+                            rect: Rect::new(Px(x), Px(y + down), Px(w), Px(thick)).intersect(&clip),
+                            radius: 0.0,
+                            fill,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some((row, col, shape)) = grid.cursor {
+            let y = r.y + i32::try_from(row).unwrap_or(0) * line;
+            let (x, w) = (left(col), left(col + 1) - left(col));
+            let bar = 2 * thick;
+            let fill = self.paint(crate::cells::Paint::Token(Token::Fg));
+            let id = |k: u64| crate::view::piece_id(name, u64::from(row), 1, k);
+            let rect = |x: i32, y: i32, w: i32, h: i32| {
+                Rect::new(Px(x), Px(y), Px(w), Px(h)).intersect(&clip)
+            };
+            let sides = match shape {
+                crate::cells::Cursor::Bar => vec![rect(x, y, bar, line)],
+                crate::cells::Cursor::Underline => vec![rect(x, y + line - bar, w, bar)],
+                crate::cells::Cursor::Hollow => vec![
+                    rect(x, y, w, thick),
+                    rect(x, y + line - thick, w, thick),
+                    rect(x, y, thick, line),
+                    rect(x + w - thick, y, thick, line),
+                ],
+            };
+            // one item for each side: SUB goes to 3
+            for (k, rect) in (0u64..).zip(sides) {
+                self.push(Prim::Quad {
+                    id: id(k),
+                    rect,
+                    radius: 0.0,
+                    fill,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The colour of PAINT as this block draws it.
+    fn paint(&self, paint: crate::cells::Paint) -> u32 {
+        match paint {
+            crate::cells::Paint::Token(t) => self.ink(t),
+            crate::cells::Paint::Program(c) => mot::Rgba::of_program(c).to_argb(),
+        }
+    }
+
     /// TEXT in ROLE and COLOUR as item ID: from INSET past R's left edge, centred in R's height by the font's ascent
     /// and descent, clipped to R inside CLIP. Its glyphs go into the atlases.
     pub(crate) fn text(
@@ -1512,6 +1649,43 @@ fn weaker(argb: u32, part: u32) -> u32 {
 }
 
 /// A hairline at S: one logical px, at least one device px.
+/// Where the cursor stands before each letter of TEXT and after the last, from the left of its run of GLYPHS of the
+/// width END (device px). A letter of a script that reads from the right starts at its right side.
+fn caret_xs(text: &str, glyphs: &[glitnir::text::PlacedGlyph], end: i32) -> Vec<(usize, i32)> {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    let mut sides: std::collections::BTreeMap<usize, (i32, i32)> =
+        std::collections::BTreeMap::new();
+    for g in glyphs {
+        let side = sides
+            .entry(g.cluster as usize)
+            .or_insert((g.x, g.x + g.adv));
+        side.0 = side.0.min(g.x);
+        side.1 = side.1.max(g.x + g.adv);
+    }
+    let from_right = |c: char| {
+        matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
+            || matches!(c, '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
+    };
+    let rtl = |at: usize| text[at..].chars().next().is_some_and(from_right);
+    let mut out = Vec::new();
+    let mut last = 0;
+    for (i, _) in text.grapheme_indices(true) {
+        // a letter inside a joined glyph has no side of its own: the next one that has
+        let x = sides
+            .range(i..)
+            .next()
+            .map_or(end, |(at, (l, r))| if rtl(*at) { *r } else { *l });
+        out.push((i, x));
+        last = i;
+    }
+    let after = match sides.get(&last) {
+        Some((l, _)) if rtl(last) => *l,
+        _ => end,
+    };
+    out.push((text.len(), after));
+    out
+}
+
 fn hairline(s: &Scale) -> u32 {
     u32::try_from(HAIRLINE.to_px(s).0.max(1)).unwrap_or(1)
 }

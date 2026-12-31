@@ -81,7 +81,7 @@ fn a_structural_pattern_is_found_in_the_overlay_text() {
             None,
         )
         .unwrap();
-        let hits = hrafn::exact::scan_pattern_texts(&p, &query(""), &held);
+        let hits = hrafn::exact::scan_pattern_texts(b, &p, &query(""), &held);
         let got: Vec<(&str, u32)> = hits.iter().map(|h| (h.path.as_str(), h.line)).collect();
         assert_eq!(got, [("src/a.rs", 2)]);
         assert_eq!(hits[0].captures, [Some("only_here(1)".to_owned())]);

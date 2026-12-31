@@ -20,10 +20,10 @@ use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerKind};
-use kvardi::{Level, Lp, Px, Scale};
+use kvardi::{DevicePos, Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
-    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_MOD_SHIFT, NHSHELL_STATE_FULLSCREEN,
+    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_FULLSCREEN,
     NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
 };
 
@@ -43,11 +43,9 @@ use tafl::Engine;
 use tidindi::Notices;
 /// The title of a window with no project open.
 pub const UNTITLED: &str = "drgnx";
-/// The settings of the lines of a wheel's notch and of a touchpad's speed (defined by the shipped settings file).
-const WHEEL_LINES: &str = "ui.scroll.wheel-lines";
+/// The settings of wrapped lines (defined by the shipped settings file).
 const WRAP_ALL: &str = "editor.wrap";
 const WRAP_LANGUAGES: &str = "editor.wrap-languages";
-const TOUCHPAD_SPEED: &str = "ui.scroll.touchpad-speed";
 
 /// What an event did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,8 +195,8 @@ pub struct App {
     pub(crate) hub_state: models::hub::Link,
     /// The window of the notices that the chrome shows (`tidindi::Notices` stays the one store).
     pub(crate) rows: models::notices::Rows,
-    /// The errors and warnings that the status bar counts. No source writes them yet (language servers will); a made
-    /// state does ([`App::made_counts`]).
+    /// The errors and warnings that the status bar counts: `code` writes them from what the language servers report,
+    /// and a made state does ([`App::made_counts`]).
     pub(crate) counts: (u64, u64),
     /// The file words that each window's status bar showed last: the room that a file that is read keeps.
     /// [`App::status_of`] is its writer.
@@ -230,6 +228,13 @@ pub struct App {
     /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
     pub(crate) explorer: Option<crate::explorer::Explorer>,
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
+    /// The open project's Source Control ([`crate::scm`]).
+    pub(crate) scm: Option<Box<crate::scm::Scm>>,
+    /// The open project's Run and Debug ([`crate::debug`]).
+    pub(crate) debugger: Option<Box<crate::debug::Debugger>>,
+    /// The memory and machine code page of a debug session.
+    pub(crate) debug_code: crate::debug::code::Pages,
+    pub(crate) extensions: crate::extensions::Extensions,
     /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
     /// The open request of the desktop's file chooser ([`crate::chooser`]).
@@ -285,6 +290,12 @@ pub struct App {
     pub(crate) changed: crate::strip::Told,
     /// Per window what its last key or command could not do; the next one takes it away ([`App::hush`]).
     pub(crate) said: BTreeMap<u64, String>,
+    /// The view whose next typed letter says how far a cut goes (`edit.kill-to-letter`); any command ends the wait.
+    pub(crate) zap: Option<mynd::Obj<mynd::view::ViewModel>>,
+    /// The same wait in a one-line field.
+    pub(crate) zap_field: Option<mynd::BlockId>,
+    /// What still moves after a scroll's input, by window.
+    pub(crate) motion: crate::motion::Motion,
     /// The history of files (`app::history`); none in a test with no state folder.
     pub(crate) history: Option<skra::history::History>,
     /// The texts that the open list of kept texts shows (`app::kept`).
@@ -301,6 +312,11 @@ pub struct App {
     pub(crate) later: crate::held::Held,
     /// The look through a large file that runs (`app::matches`).
     pub(crate) matches: crate::matches::Matches,
+    pub(crate) completion: crate::complete::Completion,
+    /// The questions about the code, their list and the problems (`code`).
+    pub(crate) code: crate::code::Code,
+    /// The cards of Find in file (`app::find`).
+    pub(crate) finds: crate::find::Finds,
     /// The clipboard's pieces (`app::clipboard`).
     pub(crate) pieces: Pieces,
     /// The Clipboard views, and the text that each window works in (`app::clipboard::view`).
@@ -328,6 +344,10 @@ pub struct App {
     pub(crate) calls: crate::single::Calls,
     /// How the editor opens as it was left (`app::restore`).
     pub(crate) restore: crate::restore::Restore,
+    /// The modes of the tiles (`app::tiles`).
+    pub(crate) tiles: crate::tiles::Tiles,
+    /// The terminals and their pages (`app::terminal`).
+    pub(crate) terms: crate::terminal::Terms,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -358,6 +378,14 @@ pub enum WindowAct {
     Uncopy,
     /// The window comes to the front, with the token that the desktop gave another program for it.
     Activate(Option<String>),
+    /// A second window on the same project.
+    NewWindow,
+    /// The desktop carries the held tab: it left this window ([`crate::tiles::drag`]).
+    DragTab,
+    /// This window takes the tab that is carried over it.
+    DragAccept,
+    /// The drop of the carried tab is done; false: nothing took it.
+    DragFinish(bool),
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -570,6 +598,10 @@ impl App {
             _talk_watch,
             _packs_watch,
             explorer: None,
+            scm: None,
+            debugger: None,
+            debug_code: Default::default(),
+            extensions: Default::default(),
             _explorer_watch: None,
             file_intents: Vec::new(),
             chooser: crate::chooser::Chooser::default(),
@@ -620,6 +652,9 @@ impl App {
             panes: crate::pane::Panes::new(),
             unsaved: Default::default(),
             said: Default::default(),
+            zap: None,
+            zap_field: None,
+            motion: crate::motion::Motion::default(),
             history: None,
             changed: Default::default(),
             kept: Default::default(),
@@ -629,6 +664,9 @@ impl App {
             field_paste: None,
             later: Default::default(),
             matches: Default::default(),
+            completion: Default::default(),
+            code: Default::default(),
+            finds: Default::default(),
             pieces,
             clip: Default::default(),
             copies: Default::default(),
@@ -645,6 +683,8 @@ impl App {
             guides: Default::default(),
             calls: Default::default(),
             restore: Default::default(),
+            tiles: Default::default(),
+            terms: Default::default(),
         };
         app.give_rules();
         app.recent.keep(app.fixed.recent_projects);
@@ -983,8 +1023,13 @@ impl App {
                     shown = true;
                 }
                 Msg::Notice | Msg::Called => {}
+                Msg::Code(number) => {
+                    shown |= self.code_came(b, *number) != Changed::Nothing;
+                }
+                Msg::Problems => self.code_stale(),
                 Msg::Saved => {
                     self.save_ended();
+                    self.code_stale();
                     shown = true;
                 }
                 // the chrome says it (`App::say_trouble`)
@@ -1003,6 +1048,21 @@ impl App {
                 Msg::Matched(number) => {
                     shown |= self.matches_came(*number) != Changed::Nothing;
                     self.mark_places(false);
+                }
+                Msg::ServerWords(number) => {
+                    shown |= self.server_rows_came(b, *number) != Changed::Nothing;
+                }
+                Msg::AiText(number) => {
+                    shown |= self.ai_came(*number) != Changed::Nothing;
+                }
+                Msg::ServerSignature(number) => {
+                    shown |= self.signature_came(b, *number) != Changed::Nothing;
+                }
+                Msg::Words(number) => {
+                    shown |= self.words_came(b, *number) != Changed::Nothing;
+                }
+                Msg::Found(number) => {
+                    shown |= self.find_came(*number) != Changed::Nothing;
                 }
                 Msg::Proved(of) => self.proved(*of),
                 Msg::Folder(os, root) => self.root_moved(*os, root),
@@ -1063,6 +1123,7 @@ impl App {
                     shown |= self.explorer_hub();
                     shown |= self.agents_hub();
                     self.quick_hub();
+                    self.terms_hub();
                     self.ask_private();
                     self.ask_copies();
                     self.forget_typing();
@@ -1085,6 +1146,9 @@ impl App {
                         tracing::warn!("the grammars were not read again: {e}");
                     }
                     self.read_packs();
+                    if !self.extensions_tabs().is_empty() || self.languages_coming() {
+                        self.read_shelf();
+                    }
                 }
                 Msg::PackRows(number, rows) => shown |= self.rows_came(*number, rows),
                 Msg::Refused(number, value) => shown |= self.refused_came(*number, value),
@@ -1092,6 +1156,10 @@ impl App {
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Rules(told) => shown |= self.rules_told(told),
+                Msg::Term(told) => shown |= self.term_told(told),
+                Msg::Scm(told) => shown |= self.scm_told(told),
+                Msg::Debug(told) => shown |= self.debug_told(told),
+                Msg::Extensions(told) => shown |= self.extensions_told(told),
                 Msg::SettingsPage(told) => shown |= self.settings_told(told),
                 Msg::Work(told) => shown |= self.work_told(told),
                 Msg::Cards(told) => shown |= self.cards_told(told),
@@ -1175,6 +1243,7 @@ impl App {
             return self.change_setting(b, SETTING, serde_json::json!(new));
         }
         let changes = self.displays.zoom(window, a);
+        self.mark_places(false);
         Ok(self.scaled(&changes))
     }
 
@@ -1369,6 +1438,7 @@ impl App {
         self.close_clipboards(id);
         self.close_forgets(id);
         self.close_rules(id);
+        self.close_terms(id);
         self.close_settings(id);
         self.close_work(id);
         self.close_cards(id);
@@ -1376,6 +1446,7 @@ impl App {
         self.close_pasts(id);
         self.unbind_agents(id);
         self.end_view_drag(id);
+        self.motion.end(id);
         self.presses.remove(&id);
         self.pointer = self.pointer.filter(|(os, _)| *os != id);
         self.palette.window_gone(id);
@@ -1477,6 +1548,8 @@ impl App {
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::Button(p) => {
+                // a click or a key stops what still moves
+                self.motion.end(ev.window);
                 let at = self.window_pos(ev.window, p.at());
                 self.pointer = Some((ev.window, at));
                 // a menu lies over all of the window
@@ -1489,6 +1562,12 @@ impl App {
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    // a press ends the resize mode and the letters; one on the letters does nothing else
+                    let letters = self.docs.layer(ev.window).map(|(k, _)| k)
+                        == Some(crate::chrome::LayerKind::Letters);
+                    if self.end_tiles() && letters {
+                        return Ok(self.all_dirty());
+                    }
                     // a press ends what the status bar said of the last key
                     let scaled = if self.hush(ev.window) {
                         self.dirty(ev.window)
@@ -1501,6 +1580,9 @@ impl App {
                         return Ok(if got == Changed::Nothing { scaled } else { got });
                     }
                     self.pointer_press(ev.window, at);
+                    if let Some(got) = self.term_press(ev.window, at) {
+                        return Ok(if got == Changed::Nothing { scaled } else { got });
+                    }
                     let got = self.view_press(ev.window, at, ev.time_ns);
                     return Ok(match got {
                         Some(got) if got != Changed::Nothing => got,
@@ -1512,6 +1594,10 @@ impl App {
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
+                    if let Some(got) = self.term_release(ev.window, at) {
+                        self.pressed = None;
+                        return Ok(if got == Changed::Nothing { scaled } else { got });
+                    }
                     let got = match self.pointer_release(ev.window, at) {
                         Some(dropped) => dropped,
                         // a press on one block and a release on another is no click
@@ -1550,6 +1636,7 @@ impl App {
             // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]. It can move what is under the
             // pointer (a list scrolls), so the hover surface goes until the pointer moves again
             ShellEvent::Key(k) => {
+                self.motion.end(ev.window);
                 w.dirty |= self.docs.documents().hover(ev.window, None);
                 // a key that is held writes where it began and where it ended
                 if k.repeat == 0 {
@@ -1600,12 +1687,37 @@ impl App {
                 self.keys_in.push((ev.window, delete));
                 return Ok(scaled);
             }
+            // a tab of this editor that the desktop carries ([`crate::tiles::drag`]); another program's drag is not taken
+            ShellEvent::DndEnter(d) if d.own == 1 => {
+                let got = self.tab_over(ev.window, DevicePos { x: d.x, y: d.y }, true);
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DndMotion(d) if d.own == 1 => {
+                let got = self.tab_over(ev.window, DevicePos { x: d.x, y: d.y }, false);
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DndLeave(_) => {
+                let got = self.tab_away();
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DndDrop(d) if d.own == 1 => {
+                let got = self.tab_dropped(ev.window, DevicePos { x: d.x, y: d.y });
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DragDone(_) => {
+                let got = self.tab_drag_done();
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
             ShellEvent::Scroll(s) => {
                 // of a touchpad only the end of the movement counts
                 if s.v120y != 0 || s.stop != 0 {
                     self.mark_places(false);
                 }
-                let got = self.scroll(ev.window, &s);
+                let over = self.pointer.filter(|(os, _)| *os == ev.window);
+                let got = match over.and_then(|(_, at)| self.term_scroll(ev.window, at, &s)) {
+                    Some(got) => got,
+                    None => self.scroll(ev.window, &s),
+                };
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::PointerLeave(_) => {
@@ -1618,6 +1730,7 @@ impl App {
             // the run loop passes on only one that lets the window draw: its frame callback came, so its frame is on the
             // screen (presentation feedback is no such event: a compositor may discard it or send none)
             ShellEvent::FrameReady => {
+                w.dirty |= self.motion.active(ev.window);
                 let dirty = w.dirty;
                 if w.flight == Flight::Shown {
                     w.flight = Flight::Free;
@@ -1687,62 +1800,6 @@ impl App {
     /// The block that a click at AT in window OS acts on.
     fn block_at(&self, os: u64, at: kvardi::WindowPos) -> Option<mynd::BlockId> {
         self.docs.docs().acts_at(os, self.lp_at(os, at))
-    }
-
-    /// The wheel turned over window OS: the view or list under the pointer moves. How far a notch and a touchpad move
-    /// it are settings, read at each record, so a change holds at once in all windows.
-    fn scroll(&mut self, os: u64, s: &skel::event::ScrollEv) -> Changed {
-        let Some((_, at)) = self.pointer.filter(|(over, _)| *over == os) else {
-            return Changed::Nothing;
-        };
-        let at = self.lp_at(os, at);
-        let notches = s.v120y != 0 || s.v120x != 0;
-        let key = if notches { WHEEL_LINES } else { TOUCHPAD_SPEED };
-        let factor = match self.settings.skipan().get::<f64>(key) {
-            Ok(f) => f as f32,
-            Err(e) => {
-                tracing::warn!("{key}: {e}");
-                return Changed::Nothing;
-            }
-        };
-        // a step of the wheel to the side moves twice as many columns as it moves lines
-        let (down, side) = if notches {
-            let steps = |v: i32| v as f32 / 120.0 * factor;
-            (
-                (s.v120y != 0).then(|| mynd::Wheel::Rows(steps(s.v120y))),
-                (s.v120x != 0).then(|| mynd::Wheel::SideCols(2.0 * steps(s.v120x))),
-            )
-        } else {
-            let scale = self.scale_of(os);
-            let px = |v: f64| scale.lp_len(v).0 * factor;
-            (
-                (s.dy != 0.0).then(|| mynd::Wheel::Px(px(s.dy))),
-                (s.dx != 0.0).then(|| mynd::Wheel::SidePx(px(s.dx))),
-            )
-        };
-        // with shift a step down is a step to the side, where the text under the pointer has lines to show there
-        let turned = match down {
-            Some(mynd::Wheel::Rows(n)) if self.mods & NHSHELL_MOD_SHIFT != 0 => {
-                Some(mynd::Wheel::SideCols(2.0 * n))
-            }
-            Some(mynd::Wheel::Px(px)) if self.mods & NHSHELL_MOD_SHIFT != 0 => {
-                Some(mynd::Wheel::SidePx(px))
-            }
-            _ => None,
-        };
-        let docs = self.docs.documents();
-        let mut moved = turned.is_some_and(|by| docs.wheel(&mut self.engine, os, at, by));
-        if !moved {
-            for by in [down, side].into_iter().flatten() {
-                moved |= docs.wheel(&mut self.engine, os, at, by);
-            }
-        }
-        if !moved {
-            return Changed::Nothing;
-        }
-        // what is under the pointer moved
-        self.docs.documents().hover(os, None);
-        self.dirty(os)
     }
 
     /// The windows with a frame to draw: each one that changed, is configured and shown, and is not waiting for its last
@@ -1817,6 +1874,11 @@ impl App {
             return Ok(None);
         };
         w.dirty = false;
+        // what still moves is where the time of this frame says
+        self.step_motion(id);
+        let Some(w) = self.windows.get_mut(&id) else {
+            return Ok(None);
+        };
         let size = w.size_px(scale.output);
         let acked = w.ack.is_some();
         let mut commits = match self.frame_layers(b, id, size, scale, None) {
@@ -1830,7 +1892,8 @@ impl App {
         self.count_again(id);
         // the frame callback comes only for a frame with damage, and Enter waits for the frame that shows a given focus on
         // its new block
-        if (waited || self.docs.docs().focus_unseen(id))
+        // a motion goes on by the frame callbacks: each frame of it asks for one, also a frame that moved under a device px
+        if (waited || self.motion.active(id) || self.docs.docs().focus_unseen(id))
             && commits.iter().all(|c| c.damage.is_empty())
             && let Some(content) = commits.iter_mut().find(|c| c.kind == LayerKind::Content)
         {

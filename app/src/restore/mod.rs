@@ -157,6 +157,8 @@ pub(crate) struct Restore {
     over: bool,
     /// The window that the start makes, until it is there.
     next: Option<Window>,
+    /// The windows that the start makes after it, in their order.
+    more: std::collections::VecDeque<Window>,
     /// What the editor was started with.
     named: Option<Project>,
     /// By the window.
@@ -622,7 +624,7 @@ impl App {
 
     /// The size and the shape of window OS, as a later run makes it. While the desktop resizes it, and before the desktop
     /// said its size, it is what is remembered.
-    fn frame_now(&self, no: WindowNo, win: &Win) -> Frame {
+    fn frame_now(&self, os: u64, no: WindowNo, win: &Win) -> Frame {
         if !win.configured || win.states & NHSHELL_STATE_RESIZING != 0 {
             let known = |w: &Whole| w.window(no).map(|w| w.frame.clone());
             if let Some(frame) = self.restore.writer.read(known) {
@@ -637,7 +639,9 @@ impl App {
             },
             shape: shape_of(win.states),
             display: None,
-            zoom: None,
+            // only a zoom that is not the normal one is kept
+            zoom: (self.displays.scale(os).map(|s| s.window))
+                .filter(|z| (z - 1.0).abs() > f32::EPSILON),
         }
     }
 
@@ -677,7 +681,7 @@ impl App {
         let win = self.windows.get(&os)?;
         Some(Window {
             no,
-            frame: self.frame_now(no, win),
+            frame: self.frame_now(os, no, win),
             inside,
         })
     }
@@ -850,9 +854,11 @@ impl App {
         };
         let state::Begin {
             window,
+            more,
             mut changes,
             held,
         } = state::begin(&whole, &how, now_ms(), self.fixed.closed_tabs);
+        self.restore.more = more.into();
         let root = window.inside.root.as_deref();
         let reads = layout::shown_tabs(&window.inside)
             .iter()
@@ -897,12 +903,31 @@ impl App {
 
     /// The window that the start makes, for the OS window OS: what waits for it is known before its tabs come.
     pub(crate) fn take_next_window(&mut self, os: u64) -> Option<Window> {
-        let window = self.restore.next.take()?;
+        let window = self
+            .restore
+            .next
+            .take()
+            .or_else(|| self.restore.more.pop_front())?;
         self.restore.expect(os, &window.inside);
-        if let Some(root) = window.inside.root.clone() {
+        let open = self.project.as_ref().map(Project::root);
+        if let Some(root) = window
+            .inside
+            .root
+            .clone()
+            .filter(|r| open != Some(r.as_path()))
+        {
             self.restore.projects.insert(os, Away { root, why: None });
         }
         Some(window)
+    }
+
+    /// The size that the next window of the start had; none: no window of the start waits.
+    pub(crate) fn next_window_size(&self) -> Option<(i32, i32)> {
+        let size = &self.restore.more.front()?.frame.size;
+        match (i32::try_from(size.w), i32::try_from(size.h)) {
+            (Ok(w), Ok(h)) if w > 0 && h > 0 => Some((w, h)),
+            _ => None,
+        }
     }
 
     /// Window OS, which the start made, is there: its project is looked for, and what the editor was started with opens.
@@ -926,6 +951,11 @@ impl App {
         }
         self.keys_home(os);
         self.agents_come(os);
+        // the other windows of the last time are made by the turn
+        for _ in 0..self.restore.more.len() {
+            self.shell_acts
+                .push((os, crate::frame::WindowAct::NewWindow));
+        }
         let held = self.restore.no_grammars;
         let own = self.restore.own.take();
         let reads = own.is_some();

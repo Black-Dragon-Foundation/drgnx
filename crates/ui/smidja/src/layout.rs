@@ -172,6 +172,28 @@ impl Node {
         done
     }
 
+    /// The child numbers that lead from here to the leaf `g`.
+    fn path_to(&self, g: GroupId) -> Option<Vec<usize>> {
+        match self {
+            Node::Leaf(x) => (*x == g).then(Vec::new),
+            Node::Split { children, .. } => children.iter().enumerate().find_map(|(i, c)| {
+                let mut rest = c.path_to(g)?;
+                rest.insert(0, i);
+                Some(rest)
+            }),
+        }
+    }
+
+    fn node_at(&self, path: &[usize]) -> Option<&Node> {
+        match path.split_first() {
+            None => Some(self),
+            Some((i, rest)) => match self {
+                Node::Split { children, .. } => children.get(*i)?.node_at(rest),
+                Node::Leaf(_) => None,
+            },
+        }
+    }
+
     fn node_at_mut(&mut self, path: &[usize]) -> Option<&mut Node> {
         match path.split_first() {
             None => Some(self),
@@ -836,6 +858,119 @@ impl Draft {
         self.push_undo(wi);
         self.windows[wi].center.tree.swap_leaves(g, n);
         self.set_base_focus(wi, Focus::Center(g));
+        Ok(self.bump())
+    }
+
+    /// The group next to `g` of window `w` in direction `d`, when one is there.
+    pub fn beside(&self, w: WinId, g: GroupId, d: Dir4) -> Option<GroupId> {
+        let wi = self.wi(w).ok()?;
+        self.neighbour(wi, g, d)
+    }
+
+    /// Exchange two groups of one window, neighbours or not: each keeps its tabs and takes the other's place.
+    pub fn swap_groups(
+        &mut self,
+        a: GroupId,
+        b: GroupId,
+        origin: Origin,
+    ) -> Result<Version, Refusal> {
+        let wi = self.layout_gate(a, origin)?;
+        if self.window_of_group(b) != self.window_of_group(a) {
+            return refuse("the two groups are in two windows");
+        }
+        if self.groups[&a].temp.is_some() || self.groups[&b].temp.is_some() {
+            return refuse("a temporary layout holds the group");
+        }
+        if a == b {
+            return Ok(self.version);
+        }
+        self.push_undo(wi);
+        self.windows[wi].center.tree.swap_leaves(a, b);
+        self.set_base_focus(wi, Focus::Center(a));
+        Ok(self.bump())
+    }
+
+    /// Move a border of the active group of window `w` by `px` in direction `d`: the border on its right or bottom
+    /// side, or, for the last part of a split, the one on the other side. `record` puts the arrangement before it in
+    /// the layout undo; the steps of one resize record once. A step that would make a part smaller than a split allows
+    /// is refused.
+    pub fn nudge(
+        &mut self,
+        w: WinId,
+        d: Dir4,
+        px: u32,
+        record: bool,
+        origin: Origin,
+    ) -> Result<Version, Refusal> {
+        let wi = self.wi(w)?;
+        self.gate(origin, Intent::Layout)?;
+        let along = match d {
+            Dir4::Left | Dir4::Right => Axis::Row,
+            Dir4::Up | Dir4::Down => Axis::Column,
+        };
+        let g = self.windows[wi].center.active_group;
+        let tree = self.windows[wi].center.tree.clone();
+        let Some(path) = tree.path_to(g) else {
+            return refuse("no such group");
+        };
+        // the deepest split along the direction that has the group in one of its parts
+        let found = (0..path.len())
+            .rev()
+            .find_map(|n| match tree.node_at(&path[..n]) {
+                Some(Node::Split {
+                    axis,
+                    children,
+                    weights,
+                }) if *axis == along => Some((n, children, weights.clone())),
+                _ => None,
+            });
+        let Some((depth, children, weights)) = found else {
+            return refuse("nothing to resize that way");
+        };
+        let at = path[depth];
+        let border = if at + 1 < children.len() { at } else { at - 1 };
+        let rects = self.group_rects(wi);
+        let leaves: Vec<GroupId> = children.iter().flat_map(Node::leaves).collect();
+        let spans = rects
+            .iter()
+            .filter(|(x, _)| leaves.contains(x))
+            .map(|(_, r)| match along {
+                Axis::Row => (r.x, r.x + r.w),
+                Axis::Column => (r.y, r.y + r.h),
+            });
+        let (lo, hi) = spans.fold((i32::MAX, i32::MIN), |(lo, hi), (a, b)| {
+            (lo.min(a), hi.max(b))
+        });
+        if hi <= lo {
+            return refuse("full size shows one group");
+        }
+        let total: f32 = weights.iter().sum();
+        let step = px as f32 / (hi - lo) as f32 * total;
+        let step = match d {
+            Dir4::Right | Dir4::Down => step,
+            Dir4::Left | Dir4::Up => -step,
+        };
+        let mut next = weights.clone();
+        next[border] += step;
+        next[border + 1] -= step;
+        let min = match along {
+            Axis::Row => self.defaults.split_min_w,
+            Axis::Column => self.defaults.split_min_h,
+        };
+        let small = [border, border + 1]
+            .iter()
+            .any(|i| next[*i] < weights[*i] && next[*i] / total * ((hi - lo) as f32) < min as f32);
+        if small {
+            return refuse("a group would get too small");
+        }
+        if record {
+            self.push_undo(wi);
+        }
+        if let Some(Node::Split { weights: ws, .. }) =
+            self.windows[wi].center.tree.node_at_mut(&path[..depth])
+        {
+            *ws = next.iter().map(|x| x / total).collect();
+        }
         Ok(self.bump())
     }
 

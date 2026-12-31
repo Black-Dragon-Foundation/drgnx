@@ -733,6 +733,21 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             disks.clone(),
         );
     }
+    // no session runs yet, so a private view that is still mounted is of a hub that ended without its sessions
+    {
+        let env = env.clone();
+        annall::done(
+            crate::clock::blocking(move |b| {
+                let socket = paths::socket_path(b, &env);
+                if let Some(sockets) = socket.parent() {
+                    let views = einherjar::view_server::views_in(sockets);
+                    einherjar::view_server::clear(b, &views, stig::var_os("PATH"));
+                }
+            })
+            .await,
+            "the private views of an earlier hub",
+        );
+    }
     front.debug.bind(front.clone());
     front
         .core
@@ -889,6 +904,16 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             Err(e) => tracing::warn!("matrix cards of an earlier hub not withdrawn: {e:?}"),
         }
     }
+    // the commands that a card shows and its row does not keep go as soon as their card is no longer open
+    let (of, mut commits) = (Arc::downgrade(&front), front.writer.signals.watch_commits());
+    crate::clock::spawn("server:held-commands", async move {
+        while commits.changed().await.is_ok() {
+            let Some(front) = of.upgrade() else {
+                break;
+            };
+            front.core.matrix.held_commands(&front.writer).await;
+        }
+    });
     // a settings card settled before a crash cut its follow-up short is finished now (its proposal, or its failure)
     let finished =
         stjorn::graph::follow_ups::on_start(&front.writer, Some(front.tools.as_ref())).await;

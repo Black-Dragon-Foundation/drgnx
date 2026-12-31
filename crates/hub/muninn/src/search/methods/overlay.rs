@@ -381,7 +381,7 @@ impl Hub {
 
     /// ANSWER, the exact group read from the index and the disk, with ASIDES put in: the hits, the moved and the newer files
     /// of an aside's path are the aside's (a structural pattern is parsed in its text now).
-    pub(super) fn overlay_exact(
+    pub(super) async fn overlay_exact(
         &self,
         asides: &Asides,
         q: &w::QueryParams,
@@ -396,14 +396,16 @@ impl Hub {
         let bad = |e: String| error(ErrorCode::InvalidParams, e, Some("text"));
         let mut mine = if mode == w::QueryMode::Pattern {
             let lang = hrafn::Lang::parse(q.lang.as_deref().unwrap_or(""));
-            let pattern = hrafn::structural::Pattern::new(
-                &self.parsers().current(),
-                lang,
-                q.text.as_str(),
-                None,
-            )
-            .map_err(|e| bad(e.to_string()))?;
-            hrafn::exact::scan_pattern_texts(&pattern, &eq, asides)
+            // the pattern and the texts are read by the grammar's worker, which this waits for
+            let (set, texts) = (self.parsers().current(), asides.clone());
+            let (text, eq) = (q.text.as_str().to_owned(), eq.clone());
+            crate::clock::blocking(move |b| {
+                hrafn::structural::Pattern::new_isolated(b, &set, lang, &text, None)
+                    .map(|pattern| hrafn::exact::scan_pattern_texts(b, &pattern, &eq, &texts))
+            })
+            .await
+            .map_err(internal)?
+            .map_err(|e| bad(e.to_string()))?
         } else {
             hrafn::exact::scan_texts(&eq, asides).map_err(|e| match e {
                 ExactError::Pattern(e) => bad(e.to_string()),

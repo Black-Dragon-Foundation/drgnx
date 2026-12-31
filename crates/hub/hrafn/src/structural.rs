@@ -3,7 +3,8 @@
 //! template that uses the same names. The engine is `ast-grep-core`, fed Hrafn's own grammars; it stays behind this
 //! module, so a bump or a swap touches nothing else.
 
-use crate::chunk::{Pool, bounds, registry};
+use crate::chunk::worker::WorkerError;
+use crate::chunk::{Pool, bounds, on_parse_stack, registry};
 use crate::files::Lang;
 use ast_grep_core::matcher::PatternBuilder;
 use ast_grep_core::matcher::PatternNode;
@@ -30,7 +31,7 @@ pub struct Grammar {
 
 impl Grammar {
     /// LANG's grammar from the set SET; none for Org, Markdown and text, and while its pack's library is not built.
-    pub fn of(set: &crate::chunk::ParserSet, lang: Lang) -> Option<Grammar> {
+    pub(crate) fn of(set: &crate::chunk::ParserSet, lang: Lang) -> Option<Grammar> {
         // every grammar is its pack's build
         if !registry::langs().contains(&lang) {
             return None;
@@ -50,7 +51,7 @@ impl Grammar {
 impl Grammar {
     /// A grammar the caller loaded (a fetched pack's, in its worker) with the character its metavariable sigil becomes;
     /// its language reads as text to the messages.
-    pub fn from_parts(ts: tree_sitter::Language, expando: char, label: &str) -> Grammar {
+    pub(crate) fn from_parts(ts: tree_sitter::Language, expando: char, label: &str) -> Grammar {
         Grammar {
             lang: Lang::TEXT,
             ts,
@@ -62,19 +63,27 @@ impl Grammar {
 }
 
 /// Whether TEXT of LANG parses in one file's time into a tree shaped like code (`chunk::bounds`): asked before a parse
-/// that has no bound of its own. A language with no grammar: true.
-pub fn shaped(set: &crate::chunk::ParserSet, lang: Lang, text: &str) -> bool {
+/// that has no bound of its own. A language with no grammar: true. The hub's set asks the grammar's worker.
+pub fn shaped(b: &saman::Blocking, set: &crate::chunk::ParserSet, lang: Lang, text: &str) -> bool {
     let Some(language) = language(set, lang) else {
         return true;
     };
+    if set.workers(lang).is_some() {
+        return set.probe(b, lang, text, true).is_ok();
+    }
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&language).is_ok()
         && bounds::parse(&mut parser, text, bounds::Until::start()).is_ok()
 }
 
-/// LANG's tree-sitter language in the set SET, for callers that walk the tree themselves (the debugger's inline values);
-/// none for Org, Markdown and text. A tree made from it points into the set's library: its holder keeps the set.
-pub fn language(set: &crate::chunk::ParserSet, lang: Lang) -> Option<tree_sitter::Language> {
+/// Whether SET has a grammar for LANG.
+pub fn has_grammar(set: &crate::chunk::ParserSet, lang: Lang) -> bool {
+    Grammar::of(set, lang).is_some()
+}
+
+/// LANG's tree-sitter language in the set SET; none for Org, Markdown and text. A tree made from it points into the
+/// set's library: its holder keeps the set. No other crate gets it: only hrafn parses (task bl-x2trc).
+pub(crate) fn language(set: &crate::chunk::ParserSet, lang: Lang) -> Option<tree_sitter::Language> {
     Grammar::of(set, lang).map(|g| g.ts)
 }
 
@@ -133,6 +142,29 @@ pub struct PatternError {
     label: Option<String>,
     /// The pattern's tree is deeper than [`DEPTH_MAX`].
     too_deep: bool,
+    /// Why the pattern is not given to the grammar in this process.
+    unread: Option<String>,
+}
+
+impl PatternError {
+    fn no_grammar(lang: Lang) -> PatternError {
+        PatternError {
+            lang,
+            col: None,
+            no_grammar: true,
+            label: None,
+            too_deep: false,
+            unread: None,
+        }
+    }
+
+    fn unread(lang: Lang, why: &str) -> PatternError {
+        PatternError {
+            no_grammar: false,
+            unread: Some(why.to_owned()),
+            ..PatternError::no_grammar(lang)
+        }
+    }
 }
 
 /// The deepest syntax tree that ast-grep is given: a pattern, and a file whose nodes it compares one with another. It
@@ -142,6 +174,9 @@ const DEPTH_MAX: usize = 500;
 
 impl std::fmt::Display for PatternError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(why) = &self.unread {
+            return write!(f, "the pattern is not used: {why}");
+        }
         if self.no_grammar {
             return write!(f, "no grammar for {} files", self.lang.as_str());
         }
@@ -222,35 +257,62 @@ pub struct Pattern {
     literals: Vec<String>,
     /// A metavariable stands twice, so a match compares two subtrees of the file.
     compares: bool,
-    /// The parse worker that searches the files, with the pattern as typed: the hub's set, and no rewrite.
-    worker: Option<(Arc<Pool>, usize, String)>,
+    /// The parse worker that searches the files, with the pattern as typed and its rewrite: the hub's set.
+    worker: Option<(Arc<Pool>, usize, String, Option<String>)>,
     /// Last: it keeps the grammar's library open, so it drops after the compiled pattern that points into it.
     grammar: Grammar,
 }
 
 impl Pattern {
-    /// PATTERN parsed as LANG in the set SET, with the template REWRITE.
+    /// PATTERN parsed as LANG in the set SET, with the template REWRITE, for a set with no workers (a tool, a test).
+    /// The hub's set refuses: it takes [`Pattern::new_isolated`].
     pub fn new(
         set: &crate::chunk::ParserSet,
         lang: Lang,
         pattern: &str,
         rewrite: Option<&str>,
     ) -> Result<Pattern, PatternError> {
-        let Some(grammar) = Grammar::of(set, lang) else {
-            return Err(PatternError {
-                lang,
-                col: None,
-                no_grammar: true,
-                label: None,
-                too_deep: false,
-            });
-        };
-        let mut built = Pattern::in_grammar(grammar, pattern, rewrite)?;
-        if rewrite.is_none() {
-            built.worker = set
-                .workers(lang)
-                .map(|(pool, kind)| (pool, kind, pattern.to_owned()));
+        if set.workers(lang).is_some() {
+            return Err(PatternError::unread(lang, "its worker was not asked"));
         }
+        let Some(grammar) = Grammar::of(set, lang) else {
+            return Err(PatternError::no_grammar(lang));
+        };
+        Pattern::in_grammar(grammar, pattern, rewrite)
+    }
+
+    /// PATTERN for any set: the grammar's worker reads it first (task bl-x2trc), and searches the files.
+    pub fn new_isolated(
+        b: &saman::Blocking,
+        set: &crate::chunk::ParserSet,
+        lang: Lang,
+        pattern: &str,
+        rewrite: Option<&str>,
+    ) -> Result<Pattern, PatternError> {
+        let Some((pool, kind)) = set.workers(lang) else {
+            return Pattern::new(set, lang, pattern, rewrite);
+        };
+        let Some(grammar) = Grammar::of(set, lang) else {
+            return Err(PatternError::no_grammar(lang));
+        };
+        let max = crate::chunk::worker::MAX_PATTERN;
+        if pattern.len() > max {
+            let why = format!("it is over {max} bytes");
+            return Err(PatternError::unread(lang, &why));
+        }
+        match pool.with(b, kind, |w| w.find_rewriting(b, pattern, rewrite, "")) {
+            // a pattern that the worker read and refused is refused here with the place of its fault
+            Some(Ok(_) | Err(WorkerError::Pattern(_))) => {}
+            Some(Err(e)) => return Err(PatternError::unread(lang, &e.to_string())),
+            None => return Err(PatternError::no_grammar(lang)),
+        }
+        let (p, r) = (pattern.to_owned(), rewrite.map(str::to_owned));
+        let built = on_parse_stack(b, move || Pattern::in_grammar(grammar, &p, r.as_deref()));
+        let Some(built) = built else {
+            return Err(PatternError::unread(lang, "its parse did not run"));
+        };
+        let mut built = built?;
+        built.worker = Some((pool, kind, pattern.to_owned(), rewrite.map(str::to_owned)));
         Ok(built)
     }
 
@@ -268,6 +330,7 @@ impl Pattern {
             no_grammar: false,
             label: label.clone(),
             too_deep: false,
+            unread: None,
         };
         let processed = grammar.pre_process_pattern(pattern).into_owned();
         if let Some(col) = first_error(&grammar, &processed) {
@@ -311,12 +374,15 @@ impl Pattern {
 
     /// [`Pattern::find`] in the set's parse worker, when it has one: the grammar then parses TEXT in that process.
     pub fn find_isolated(&self, b: &saman::Blocking, text: &[u8]) -> Result<Vec<Match>, Skip> {
-        let Some((pool, kind, pattern)) = &self.worker else {
-            return self.find(text);
+        let Some((pool, kind, pattern, rewrite)) = &self.worker else {
+            return self.find_here(text);
         };
         let utf8 = std::str::from_utf8(text).map_err(|_| Skip::NotUtf8)?;
-        let Some(found) = pool.with(b, *kind, |w| w.find(b, pattern, utf8)) else {
-            return self.find(text);
+        let asked = pool.with(b, *kind, |w| {
+            w.find_rewriting(b, pattern, rewrite.as_deref(), utf8)
+        });
+        let Some(found) = asked else {
+            return Err(Skip::Worker);
         };
         found.map_err(|e| {
             tracing::warn!("a structural search: {e}");
@@ -331,8 +397,17 @@ impl Pattern {
         }
     }
 
-    /// The matches in TEXT, in order, outermost only (a match inside another is not reported).
+    /// The matches in TEXT, in order, outermost only (a match inside another is not reported), for a set with no
+    /// workers; a pattern of the hub's set takes [`Pattern::find_isolated`].
     pub fn find(&self, text: &[u8]) -> Result<Vec<Match>, Skip> {
+        if self.worker.is_some() {
+            return Err(Skip::Worker);
+        }
+        self.find_here(text)
+    }
+
+    /// [`Pattern::find`] in this process.
+    pub(crate) fn find_here(&self, text: &[u8]) -> Result<Vec<Match>, Skip> {
         let text = std::str::from_utf8(text).map_err(|_| Skip::NotUtf8)?;
         let until = bounds::Until::start();
         // the parse with a limit of time first: the matcher's own parse has none

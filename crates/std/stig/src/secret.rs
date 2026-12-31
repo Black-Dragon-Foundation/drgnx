@@ -115,6 +115,39 @@ pub fn pattern(path: &str) -> Option<String> {
         })
 }
 
+/// The names of [`named`] as patterns below a project's top, for a sandbox that judges paths by patterns: `**/` is any
+/// folders, `*` any letters of one name, a last `**` all below. The first list is kept out, the second is taken out of
+/// it again. It never keeps out less than [`named`].
+pub fn path_patterns() -> (Vec<String>, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut except = Vec::new();
+    for name in NAMES {
+        if CONFIGURED.contains(name) {
+            kept.push(name.to_string());
+            kept.push(format!("**/.*/**/{name}"));
+        } else {
+            kept.push(format!("**/{name}"));
+        }
+    }
+    kept.extend(PLACES.iter().map(|p| format!("**/{p}")));
+    kept.extend(SUFFIXES.iter().map(|s| format!("**/*{s}")));
+    kept.push(format!("**/{ENV_PREFIX}*"));
+    except.extend(ENV_EXAMPLES.iter().map(|e| format!("**/{ENV_PREFIX}{e}")));
+    for key in PRIVATE_KEYS {
+        kept.push(format!("**/{key}*"));
+        except.push(format!("**/{key}*{PUBLIC}"));
+    }
+    for dir in DIRS {
+        kept.push(format!("**/{dir}"));
+        kept.push(format!("**/{dir}/**"));
+    }
+    for word in WORDS {
+        kept.push(format!("**/*{word}*"));
+        except.extend(CODE_EXTS.iter().map(|ext| format!("**/*{word}.{ext}")));
+    }
+    (kept, except)
+}
+
 /// What a secret looks like inside a text: a private key block with the start of its body (a header alone, in prose, is
 /// none), a cloud key id, a GitHub token, a Slack token.
 static CONTENT: std::sync::LazyLock<regex::RegexSet> =

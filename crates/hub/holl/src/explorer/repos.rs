@@ -318,11 +318,16 @@ impl Repos {
                 return;
             }
             let head = before.head != after.head;
+            // a file that went from changed to staged keeps its mark: Source Control watches the top folder
+            let listed = before.total != after.total || before.changes != after.changes;
             let changed = marks::changed(&before, &after);
             entry
                 .folders
                 .iter()
-                .filter(|(_, f)| head || marks::shows_other(&before, &after, &changed, &f.rel))
+                .filter(|(_, f)| {
+                    head || (listed && f.rel.is_empty())
+                        || marks::shows_other(&before, &after, &changed, &f.rel)
+                })
                 .map(|((_, dir), _)| dir.clone())
                 .collect()
         };

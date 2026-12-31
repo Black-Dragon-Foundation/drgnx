@@ -134,6 +134,74 @@ fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
     .unwrap();
 }
 
+/// etc/extensions-repos.sh: the histories of our repositories go on, and what it refuses (extensions-repos.sh says
+/// each case).
+#[test]
+fn the_repositories_of_our_extensions_keep_their_history() {
+    saman::entry(|b| {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let out = draugr::run(
+            b,
+            draugr::Spec {
+                program: "bash".into(),
+                args: vec![
+                    here.join("tests/extensions-repos.sh").into(),
+                    here.join("../../..").into(),
+                ],
+                env: draugr::env::build(&["PATH", "TMPDIR"], &[], &[]),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: Vec::new(),
+                new_session: false,
+            },
+            std::time::Duration::from_secs(120),
+        )
+        .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}\n{}", out.stderr_text());
+    })
+    .unwrap();
+}
+
+/// The jobs' fetch of parser sources (test/packs/extensions-fetch.sh) makes the same hash, also for an executable file
+/// and a name with a space.
+#[test]
+fn the_fetch_script_makes_the_same_tree_hash() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        eitri::fs::create_dir_all(b, d.path().join("a")).unwrap();
+        eitri::replace_file(b, &d.path().join("a/b file.txt"), b"hi\n").unwrap();
+        eitri::replace_file(b, &d.path().join("c.sh"), b"x\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        eitri::fs::set_permissions(
+            b,
+            d.path().join("c.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/packs/extensions-fetch.sh");
+        let out = draugr::run(
+            b,
+            draugr::Spec {
+                program: "bash".into(),
+                args: vec![script.into(), "--tree".into(), d.path().into()],
+                env: draugr::env::build(&["PATH"], &[], &[]),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: Vec::new(),
+                new_session: false,
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+        assert!(out.status.success(), "{}", out.stderr_text());
+        let said = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(said.trim(), tree_hash(b, d.path()).unwrap());
+    })
+    .unwrap();
+}
+
 /// The hash's lines must say one tree only, and the same one where names fold case: a name with a newline or a `\`, and
 /// two names that differ only in case, are refused.
 #[test]
@@ -347,6 +415,43 @@ fn a_launcher_that_refuses_fails_the_job_and_loads_nothing() {
             JobError::Load(m) => assert!(m.contains("the sandbox is on its reduced tier"), "{m}"),
             other => panic!("{other}"),
         }
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
+    })
+    .unwrap();
+}
+
+// Proves: the parser test runs its rows with a real grammar, a child each, and the grammar that passes them is staged.
+#[test]
+fn a_grammar_parses_every_row_of_the_parser_test() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let mut o = opts(d.path(), 14);
+        o.stress = true;
+        let staged = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap();
+        assert_eq!(staged.len(), 1);
+    })
+    .unwrap();
+}
+
+// Proves: a grammar that dies on one text fails the job with the name of that row, and nothing is staged.
+#[test]
+fn a_grammar_that_crashes_in_the_parser_test_is_named_with_its_row() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let mut o = opts(d.path(), 14);
+        o.stress = true;
+        o.check_launch = plain_launch_for_tests(checker(
+            b,
+            d.path(),
+            "case \"$*\" in *stress=cut*) prlimit --core=1 --pid $$ 2>/dev/null || ulimit -c 0; kill -SEGV $$;; esac; echo ok 14",
+        ));
+        let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
+        assert!(
+            matches!(&e, JobError::Load(m) if m.contains("row cut") && m.contains("crashed")),
+            "{e}"
+        );
         assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
     })
     .unwrap();

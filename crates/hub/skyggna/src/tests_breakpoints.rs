@@ -358,6 +358,43 @@ fn a_damaged_file_starts_empty_and_is_kept_aside() {
     })
 }
 
+/// Catches: a save that fails and is only in the log, so the user loses the breakpoint at the next start.
+#[test]
+fn a_save_that_does_not_reach_its_file_is_told() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let not_a_folder = dir.path().join("taken");
+        eitri::fs::write_async(&not_a_folder, "x").await.unwrap();
+        let mut s = opened(not_a_folder.join("bps.json")).await;
+        let (told, heard) = tokio::sync::oneshot::channel();
+        let told = std::sync::Mutex::new(Some(told));
+        s.on_failed(move |why| {
+            if let Some(told) = saman::lock(&told).take() {
+                drop(told.send(why));
+            }
+        });
+        s.apply(add("/p/a.py", 1));
+        let why = stund::timeout(std::time::Duration::from_secs(10), heard).await;
+        let why = why.expect("the failure is told").unwrap();
+        assert!(why.contains("not saved"), "{why}");
+    })
+}
+
+/// Catches: an older drgnx that writes a newer file again without the fields that it does not know.
+#[test]
+fn a_file_of_a_newer_drgnx_is_left_as_it_is() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bps.json");
+        let newer = r#"{"format":99,"next":1,"files":{},"more":true}"#;
+        eitri::fs::write_async(&file, newer).await.unwrap();
+        let mut s = opened(file.clone()).await;
+        s.apply(add("/p/a.py", 1));
+        assert!(s.disk().is_none(), "nothing is queued for the file");
+        assert_eq!(eitri::fs::read_to_string_async(&file).await.unwrap(), newer);
+    })
+}
+
 #[test]
 fn exception_filters_default_from_the_adapter_and_are_remembered_per_type() {
     saman::entry(|b| {

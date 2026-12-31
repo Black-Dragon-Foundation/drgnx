@@ -409,6 +409,10 @@ pub struct Records {
     pending: Mutex<BTreeMap<String, Vec<Value>>>,
     sending: AtomicBool,
     next: AtomicU64,
+    /// Held over each read and write of a run's record that must not lose another's change (pin against end).
+    metas: saman::Serial,
+    /// When this recorder was made: a run that started before it and has no end belonged to a hub that stopped.
+    born: f64,
     /// One launch snapshot at a time (they share the shadow repository's index).
     snap: Arc<saman::Serial>,
     /// The keyring's key, once read (none: the runs on disk cannot be read and nothing is recorded).
@@ -429,7 +433,9 @@ fn safe(s: &str) -> bool {
 
 impl Records {
     pub fn new(opts: Opts, sink: Arc<dyn Sink>) -> Arc<Records> {
-        Arc::new(Records {
+        let records = Arc::new(Records {
+            metas: saman::Serial::new(),
+            born: crate::clock::wall_secs(),
             opts,
             sink,
             live: Mutex::new(BTreeMap::new()),
@@ -444,7 +450,51 @@ impl Records {
                 "debug:record",
                 |what, e| tracing::warn!(target: "drgnx::debug", "{what}: {e}"),
             ),
-        })
+        });
+        records.later("close the runs of a stopped hub", |b, r| r.close_left(b));
+        records
+    }
+
+    /// The runs that a stopped hub left with no end get one: the hub stopped, at the last write of their file, with
+    /// its size. The record is changed as JSON, so the sealed start stays as it is and no key is needed.
+    fn close_left(&self, b: &saman::Blocking) {
+        let Ok(entries) = eitri::fs::read_dir(b, &self.opts.runs) else {
+            return;
+        };
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let Ok(text) = eitri::fs::read_to_string(b, &path) else {
+                continue;
+            };
+            let Ok(mut record) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let Ok(mut meta) = serde_json::from_value::<RunMeta>(record.clone()) else {
+                continue;
+            };
+            if meta.ended.is_some() || meta.started >= self.born || !safe(&meta.id) {
+                continue;
+            }
+            let file = eitri::fs::metadata(b, self.file(&meta.id, "drun")).ok();
+            let written = file
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs_f64());
+            meta.ended = Some(written.unwrap_or(meta.started));
+            meta.outcome = Some("the hub stopped".to_owned());
+            meta.size = file.map_or(0, |m| m.len());
+            record["ended"] = json!(meta.ended);
+            record["outcome"] = json!(meta.outcome);
+            record["size"] = json!(meta.size);
+            if let Err(e) = eitri::fs::write_atomic(b, &path, &record.to_string()) {
+                tracing::warn!(target: "drgnx::debug", "run {}: {e}", meta.id);
+                continue;
+            }
+            self.put(&meta);
+        }
     }
 
     /// F on the recorder after everything queued before it, off the hub's workers (it may write the run files): it
@@ -909,6 +959,8 @@ impl Records {
         self.send_hits(b);
         // the end in the run's turn: a step or a read back that waits for it finds the file ended and written
         let turn = w.turn.enter(b);
+        // from here to the record's write: a pin between would be lost
+        let _metas = self.metas.enter(b);
         let Some(mut l) = lock(&self.live).remove(&run) else {
             return;
         };
@@ -1054,6 +1106,7 @@ impl Records {
 
     /// Pin or unpin run ID (a pinned run is kept past the retention).
     pub fn pin(&self, b: &saman::Blocking, id: &str, pinned: bool) -> villa::Result<()> {
+        let _metas = self.metas.enter(b);
         let mut meta = self
             .read_meta(b, id)
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
@@ -1069,6 +1122,33 @@ impl Records {
         self.write_meta(b, &meta);
         self.put(&meta);
         Ok(())
+    }
+
+    /// [test] A run that is being recorded, with no debug session behind it: its file, its record and its place in
+    /// the live table.
+    #[cfg(test)]
+    pub(crate) fn live_for_test(&self, b: &saman::Blocking, meta: RunMeta, key: runkey::Key) {
+        let file = RunFile::create(b, &self.file(&meta.id, "drun"), self.opts.file_cap, &key)
+            .expect("the run's file");
+        *lock(&self.key) = Some(key);
+        self.write_meta(b, &meta);
+        lock(&self.sessions).insert(meta.session.clone(), meta.id.clone());
+        let id = meta.id.clone();
+        let live = Live {
+            meta,
+            writing: Arc::new(Writing {
+                turn: saman::Serial::new(),
+                file: Mutex::new(Some(file)),
+            }),
+            t0: stund::Pace::sent_at(crate::clock::now()),
+            seq: 0,
+            rate: Rate::new(None),
+            bp_hits: BTreeMap::new(),
+            steps: vec![],
+            seen: BTreeSet::new(),
+            last_stop: BTreeMap::new(),
+        };
+        lock(&self.live).insert(id, live);
     }
 
     /// Run ID for the strip: its record, its stops FROM (0-based) up to COUNT, and the probes' lanes with the hits
@@ -1379,13 +1459,14 @@ mod tests {
 
     /// Records with run `r1` recording into a file under D, its session `s1` stopped at epoch 1 (stop 0).
     fn recording(b: &saman::Blocking, d: &Path) -> Arc<Records> {
-        let rec = Records::new(
-            Opts::new(
-                d.join("runs"),
-                Some(eykt::snapshot::Checkpoints::unguarded(d.join("cp"))),
-            ),
-            Arc::new(crate::tests_record::Events::default()),
+        let opts = Opts::new(
+            d.join("runs"),
+            Some(eykt::snapshot::Checkpoints::unguarded(d.join("cp"))),
         );
+        // made on a runtime: the recorder queues its first pass over the runs at its start
+        let rt = saman::Executor::new(1).unwrap();
+        let sink = Arc::new(crate::tests_record::Events::default());
+        let rec = rt.drive(async { Records::new(opts, sink) });
         let key = runkey::random_key();
         *lock(&rec.key) = Some(key.clone());
         let file = RunFile::create(b, &rec.file("r1", "drun"), runfile::CAP, &key).unwrap();

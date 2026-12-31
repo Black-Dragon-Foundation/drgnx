@@ -21,7 +21,7 @@ fn a_pack_with_no_built_grammar_reads_as_text_and_is_said_once_per_set() {
             assert!(symbols.is_empty(), "text has no symbols: {symbols:?}");
             assert!(chunks.iter().all(|c| c.symbol.is_none()));
         }
-        assert!(hrafn::structural::language(&set, Lang::RUST).is_none());
+        assert!(!hrafn::structural::has_grammar(&set, Lang::RUST));
         let said = set.said();
         let rust: Vec<_> = said.iter().filter(|(p, _)| p == "rust").collect();
         assert_eq!(rust.len(), 1, "{said:?}");

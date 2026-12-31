@@ -83,7 +83,7 @@ impl Claims {
         }
     }
 
-    /// Records the launch types of an adapter in `etc/debug-adapters.toml`.
+    /// Records the launch types of an adapter.
     pub fn add_adapter_types(&mut self, owner: &str, types: &[String]) {
         for t in types {
             self.types
@@ -291,6 +291,28 @@ fn adapter_rules(i: usize, a: &Adapter, fetched: bool, out: &mut Vec<Problem>) {
             format!("adapters[{i}].types"),
             "an adapter has a launch type",
         ));
+    }
+    if let Some(v) = &a.value
+        && v.matches("{expr}").count() != 1
+    {
+        out.push(p(
+            ProblemKind::Schema,
+            format!("adapters[{i}].value"),
+            "the value has `{expr}` one time",
+        ));
+    }
+    for h in &a.helpers {
+        let inside = !h.is_empty()
+            && std::path::Path::new(h)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside {
+            out.push(p(
+                ProblemKind::Schema,
+                format!("adapters[{i}].helpers"),
+                "a helper is a file inside the folder",
+            ));
+        }
     }
     if !fetched {
         return;

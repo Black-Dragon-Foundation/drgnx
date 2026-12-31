@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use lykill::{KeyCode, KeyEvent, Named};
-use runstav::methods::agents::{ProjectRule, RuleList, RuleReading};
+use runstav::methods::agents::{ProjectRule, RuleAgain, RuleList, RuleReading};
 use serde_json::{Value, json};
 use smidja::{How, OpenOpts, Ref, TabFields, TabId};
 use tafl::{AnyObj, Engine, Obj};
@@ -35,6 +35,9 @@ const PART: char = '\u{1e}';
 /// The last line under the list.
 const ALWAYS: &str = "These always ask, whatever the list says: pushes, other computers, administrator rights, \
                       installs, commands that throw work away, private files, and files that start programs.";
+
+/// The start of the id of a row of the group "again and again"; its command follows.
+const AGAIN: &str = "again:";
 
 /// What the hub answered to a call of the page.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +80,14 @@ struct View {
     /// The folder of the project whose rules these are.
     folder: String,
     list: Option<Result<Vec<ProjectRule>, String>>,
+    /// The commands that the user said yes to again and again, and how many answers the hub holds.
+    again: Vec<RuleAgain>,
+    answers: u32,
+    days: u32,
+    /// The command of the group "again and again" whose row is open.
+    again_open: Option<String>,
+    /// "Forget them…" was pressed: the page asks once.
+    forgets: bool,
     /// The rule whose row is open, and the choice of "Change..." when it is open.
     open: Option<String>,
     choice: Option<usize>,
@@ -212,6 +223,21 @@ impl View {
                 rows.push(row);
             }
         }
+        let mut first = true;
+        for again in &self.again {
+            let mut row = page::blank_row();
+            row.id = format!("{AGAIN}{}", again.command);
+            row.chips = again.chips.join(&SEP.to_string());
+            row.holes = again.holes.join(&SEP.to_string());
+            row.again = format!("{} times yes, 0 times no, in 7 days", again.times);
+            row.says = format!("{} {}", again.command, row.again);
+            row.open = self.again_open.as_deref() == Some(again.command.as_str());
+            if std::mem::take(&mut first) {
+                row.heading = "You say yes to these again and again".to_owned();
+                row.below = !rows.is_empty();
+            }
+            rows.push(row);
+        }
         rows
     }
 
@@ -291,6 +317,23 @@ impl View {
              can change this list."
         );
         out.foot = ALWAYS.to_owned();
+        if self.answers > 0 {
+            (out.forget, out.asks) = match self.forgets {
+                true => (
+                    format!(
+                        "Forget your answers in {name}? The counts start again. Your rules stay."
+                    ),
+                    true,
+                ),
+                false => (
+                    format!(
+                        "Your answers of the last {} days are on this computer, so that drgnx can count them.",
+                        self.days.max(30)
+                    ),
+                    false,
+                ),
+            };
+        }
         out.none = match &self.list {
             None => "drgnx reads the list.".to_owned(),
             Some(Err(why)) => format!("drgnx cannot show the list: {why}"),
@@ -334,6 +377,11 @@ impl App {
             core,
             folder,
             list: None,
+            again: Vec::new(),
+            answers: 0,
+            days: 0,
+            again_open: None,
+            forgets: false,
             open: None,
             choice: None,
             asked: String::new(),
@@ -482,15 +530,21 @@ impl App {
         let os = told.os;
         match &told.got {
             Got::List(result) => {
-                let list = match result.as_ref() {
+                let (list, again, answers, days) = match result.as_ref() {
                     Ok(list) => {
                         self.rules.titles_of(list);
-                        Ok(list.rules.clone())
+                        (
+                            Ok(list.rules.clone()),
+                            list.again.clone(),
+                            list.answers,
+                            list.days,
+                        )
                     }
-                    Err(e) => Err(e.to_string()),
+                    Err(e) => (Err(e.to_string()), Vec::new(), 0, 0),
                 };
                 if let Some(v) = self.rules.open.values_mut().find(|v| v.os == os) {
                     v.list = Some(list);
+                    (v.again, v.answers, v.days) = (again, answers, days);
                 }
             }
             Got::Tried(words, result) => {
@@ -661,6 +715,26 @@ impl App {
                 };
                 (v.open, v.choice) = (None, None);
                 self.remove_rule(os, id);
+            }
+            "rules.again" => {
+                let command = pressed.as_deref().and_then(|id| id.strip_prefix(AGAIN));
+                v.again_open = command.map(str::to_owned);
+            }
+            "rules.again-close" => v.again_open = None,
+            "rules.again-allow" => {
+                let Some(command) = v.again_open.take() else {
+                    return Ok(Changed::Nothing);
+                };
+                // the row says that an agent which writes its own copy is in the rule
+                let params = json!({ "folder": v.folder, "command": command, "writes": true });
+                self.rules_call(os, "agents/rules/add", params, |v| Got::Added(list_of(v)));
+            }
+            "rules.forget" => v.forgets = true,
+            "rules.forget-no" => v.forgets = false,
+            "rules.forget-yes" => {
+                v.forgets = false;
+                let params = json!({ "folder": v.folder });
+                self.rules_call(os, "agents/rules/forget", params, |v| Got::List(list_of(v)));
             }
             "rules.allow-0" | "rules.allow-1" | "rules.allow-2" | "rules.allow-3" => {
                 let n: usize = id
@@ -838,6 +912,15 @@ impl App {
         self.sync_rules();
     }
 
+    /// The group "again and again" of the list of window OS is AGAIN and the hub holds ANSWERS answers: a picture's own.
+    pub(crate) fn hold_made_again(&mut self, os: u64, again: Vec<RuleAgain>, answers: u32) {
+        let Some(v) = self.rules.open.values_mut().find(|v| v.os == os) else {
+            return;
+        };
+        (v.again, v.answers) = (again, answers);
+        self.sync_rules();
+    }
+
     /// What the page of window OS shows, for a test and a picture: the head of the answer (empty without one) and each
     /// row.
     #[doc(hidden)]
@@ -901,6 +984,32 @@ rules_command!(
     "The new rule takes the place of the old one."
 );
 rules_command!("rules.keep", "Keep the rule", "Leave the rule as it is.");
+rules_command!(
+    "rules.again",
+    "Allow in this project",
+    "Show what a rule for this command would give."
+);
+rules_command!(
+    "rules.again-allow",
+    "Allow the command",
+    "Make the rule of the project for this command."
+);
+rules_command!(
+    "rules.again-close",
+    "Not now",
+    "Close the row of the command."
+);
+rules_command!(
+    "rules.forget",
+    "Forget the answers",
+    "Ask once, and then remove the commands of your answers in this project."
+);
+rules_command!(
+    "rules.forget-yes",
+    "Forget them",
+    "Remove the commands of your answers in this project. The rules stay."
+);
+rules_command!("rules.forget-no", "Keep them", "Keep your answers.");
 rules_command!(
     "rules.remove",
     "Remove the rule",

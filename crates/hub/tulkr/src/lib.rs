@@ -13,6 +13,7 @@ pub mod place;
 pub mod ready;
 pub mod server;
 pub mod service;
+pub mod snippet;
 #[cfg(test)]
 mod tests_client;
 #[cfg(test)]

@@ -944,6 +944,9 @@ pub struct SessionShape {
     pub browser: Option<BrowserShape>,
     /// What its jail gets of the past session it resumes (`agents::past`), when it resumes one.
     pub resume: Option<Grant>,
+    /// The private view of `cwd` (`gleipnir::view`, a chat in a project): the folder it is mounted on. It is then seen
+    /// at the path of `cwd`, and `cwd` itself is not read.
+    pub view: Option<PathBuf>,
 }
 
 /// The web relay's port inside a browser session: the browser's proxy, to `web.sock`.
@@ -1039,6 +1042,9 @@ pub fn tmp_dir(env: &Env) -> PathBuf {
 
 /// The `PATH` a session gets when the hub's environment has none.
 const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
+/// The empty folder of a session's scratch folder where a program that starts apart from the project starts.
+const START_FOLDER: &str = "start";
 
 /// What a session reads of the user's toolchains (docs/develop/gleipnir.md, "Toolchain roots"), and its program.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1693,6 +1699,25 @@ pub fn session_spec(
     paths::private_dir(b3, &tmp).map_err(|e| malformed(format!("{}: {e}", tmp.display())))?;
     let mut write = shape.write.clone();
     let mut read = shape.read.clone();
+    // the view stands in the project's place; its `.git` folder is bound as it is, for the rule cannot see into git's
+    // objects, and git stays fast
+    let mut view_binds = Vec::new();
+    if let Some(view) = &shape.view {
+        read.retain(|p| p != &shape.cwd);
+        view_binds.push(Bind {
+            mode: Mode::Ro,
+            source: view.clone(),
+            dest: shape.cwd.clone(),
+        });
+        let git = shape.cwd.join(".git");
+        if eitri::fs::is_dir(b3, &git) {
+            view_binds.push(Bind {
+                mode: Mode::Ro,
+                source: git.clone(),
+                dest: git,
+            });
+        }
+    }
     // What the CLI uses of its own login dir, for it alone (`login_grants`); never the dir itself, never the home.
     let mut login_binds = Vec::new();
     if let Some(dir) = plan
@@ -1737,6 +1762,8 @@ pub fn session_spec(
             dest: p.clone(),
         })
         .collect();
+    // first: what else is bound lies over the project's view
+    binds.splice(0..0, view_binds);
     // one bind per path: a lock's file in a hub-owned home replaces that entry's shared bind
     let locks = lock_files(b2, plan, &run, scratch, target)?;
     login_binds.retain(|b| !locks.iter().any(|l| l.dest == b.dest));
@@ -1755,6 +1782,16 @@ pub fn session_spec(
         ),
         ("TMPDIR".into(), tmp.to_string_lossy().into_owned()),
     ];
+    // the bus of the keyring guard (served before the spawn): the CLI's sign-in is one entry of the keyring. macOS has no
+    // session bus: its keychain is the system's
+    if plan.secrets_bus && target != gleipnir::Target::Macos {
+        let bus = run.join(paths::SESSION_SECRETS_SOCKET);
+        vars.push((
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            format!("unix:path={}", bus.display()),
+        ));
+        sockets.push(bus);
+    }
     // the browser's web relay port, once its relays are made
     let mut browser: Option<(u16, &BrowserShape)> = None;
     let net = match shape.net {
@@ -1840,10 +1877,12 @@ pub fn session_spec(
             }
         }
     };
-    // a gateway session's base URL is its relay's, whatever else set one; a browser session's endpoint is the hub's
-    // alone, and it gets no display and no runtime dir of the user's
+    // a keyring guard session's bus address is its guard's; a gateway session's base URL is its relay's, whatever else
+    // set one; a browser session's endpoint is the hub's alone, and it gets no display and no runtime dir of the user's
     let hubs_own = |k: &str| {
-        (plan.gateway && (k == "ANTHROPIC_BASE_URL" || plan.gateway_url_env.iter().any(|g| g == k)))
+        (plan.secrets_bus && k == "DBUS_SESSION_BUS_ADDRESS")
+            || (plan.gateway
+                && (k == "ANTHROPIC_BASE_URL" || plan.gateway_url_env.iter().any(|g| g == k)))
             || (browser.is_some()
                 && (kanna::ENDPOINT_ENV.contains(&k) || NO_DISPLAY_ENV.contains(&k)))
     };
@@ -1921,6 +1960,16 @@ pub fn session_spec(
             ],
         }
     });
+    // a program that starts apart gets a folder of the session with nothing in it, which it reads and never writes
+    let chdir = if plan.starts_apart {
+        let start = scratch.join(START_FOLDER);
+        paths::private_dir(b3, &start)
+            .map_err(|e| malformed(format!("{}: {e}", start.display())))?;
+        read.push(start.clone());
+        start
+    } else {
+        shape.cwd.clone()
+    };
     let spec = Spec {
         read,
         write,
@@ -1934,12 +1983,13 @@ pub fn session_spec(
             dest: run,
         }),
         env: vars,
-        chdir: shape.cwd.clone(),
+        chdir,
         net,
         tmp: Some(tmp),
         layers: Layers::for_target(target),
         extra_tcp_ports,
         rlimits: None,
+        private: None,
         trace,
         browser: spec_browser,
     };

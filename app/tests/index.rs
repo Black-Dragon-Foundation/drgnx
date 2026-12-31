@@ -121,6 +121,10 @@ fn is_other(r: &Value) -> bool {
         "bus/subscribe",
         "packs/list",
         "settings/get",
+        // Source Control's count in the status bar, and the terminals that wait
+        "git/changes",
+        "git/log",
+        "term/list",
     ];
     others.iter().any(|m| r["method"] == *m)
 }

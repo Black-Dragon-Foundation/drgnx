@@ -48,7 +48,7 @@ One TOML file. Every key is known; a misspelt or unknown key is refused with its
 | `[format]` | `formatter`, `command`, `standard`, `config_files` |
 | `[hrafn]` | `lang`, `tags`, `chunks`, `docs = { line, block, members, top }`, `sigil` (the character a structural pattern's `$` becomes), `helpers` (a closed set: `js-callback-body`, `c-declarator-name`, `lisp-forms`), `extensions` (when the index reads fewer than `[files]`), `tests` (file name endings of tests) |
 | `[origin]` | `decls`, ast-grep templates |
-| `[[adapters]]` | debug adapters, the schema of `etc/debug-adapters.toml` |
+| `[[adapters]]` | debug adapters (docs/develop/debugging.md, "Adapters") |
 | `[inline]` | `functions`, `loops`, `names`, `query` |
 | `[requires]` | `packs`, `packages` |
 
@@ -120,13 +120,22 @@ the registry does not open it), so a new pin is offered again in the editor.
 ## Checking a pack
 
 ```
-drgnx packs check DIR [--builtin] [--other DIR]…
+drgnx packs check DIR [--builtin] [--other DIR]… [--sources DIR]
 ```
 
 Reads `pack.toml`, every file it names,
 `queries/highlights.scm` (required for a generic mode), and refuses a symlink leaving the folder. `--builtin` runs only
 the schema rules; `--other` adds the packs whose claims count. Exit 0 when it passes, 1 with a line per problem, 2 for
-bad arguments. Fetching, building and loading grammars, and compiling the queries against them, belong to the pack job.
+bad arguments.
+
+**The parser test.** When the schema rules pass, each grammar that the pack pins is built by the pack job (below), in
+the sandbox: fetched, or read from `--sources DIR` as `sync` reads it. The pack's query files are compiled against its
+first grammar (`highlights-inline.scm` against `NAME-inline`). Then each grammar parses the rows of
+`skald::job::STRESS_ROWS`: a broken text, its cuts, and 200 KB of each mark that is opened and never closed. Each row
+has a child of its own with the load check's deadline, so a grammar that crashes or loops fails the check with its row;
+a parse that only takes long is cancelled, as the editor cancels it. A grammar that cannot be fetched or built is a
+failure, never a skipped test. Nothing is installed. The same check holds for the built-in folders and for an
+extension of another person.
 
 ## The pack job's grammar half
 
@@ -265,6 +274,112 @@ A shipped pack with no grammar is installed from the start. A removal of a shipp
 `removed_packs` and drops the rows of its grammars, except of a grammar that another installed pack has too; the libraries
 stay on the disk.
 
+## The signed list
+
+An extension is a folder with `extension.toml` and its parts. Each extension has its own repository. One list
+repository, `drgnx-extensions`, holds only `list.toml` and `list.toml.sig`. The list says what may run in the editor:
+
+```toml
+schema = 1
+number = 12
+date = "2026-12-31"
+
+[[extension]]
+id = "rust"                  # the short name, as in extension.toml
+name = "Rust"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-rust"
+commit = "0123..."
+# folder = "sub/folder"      # if the extension is not at the root
+hash = "4567..."             # over all files of the folder: the yes is for it
+size = 24000
+endings = ["rs"]
+# uses = ["html"]            # extensions that it takes grammars from: offered with it, ticked, each can be left out
+
+[[extension.ready.linux-x64]]
+grammar = "rust"
+commit = "89ab..."           # a commit with one file, on a ref of the repository
+sha256 = "cdef..."
+```
+
+The name of a repository says nothing: drgnx reads no id and no trust from it. Our repositories are
+`drgnx-ext-NAME`; other people name theirs as they want.
+
+**The signature** is `ssh-keygen -Y sign -n drgnx-extensions` with an Ed25519 key (`skald/src/signature.rs`). drgnx
+has two public keys, the first and the spare. It keeps the highest number that it took and whether the first key
+ended. A list with a lower number is refused, and also one whose number is more than 1,000 higher. The first good list
+of the spare wins over each list of the first key and ends that key (`skald/src/list.rs`). A build has no way to add
+a key.
+
+**What is installed** is in `<config>/extensions.lock.toml` and `<data>/extensions/ID/HASH/`
+(`skald/src/store.rs`). The hub is the only writer (`holl/src/shelf.rs`). The files are copied, the hash of the copy
+must be the hash of the list, and only then the folder is put in place. A ready parser is read one time; the bytes
+with the hash of the list are the bytes that are written.
+
+**Install from a folder** takes a folder with the list (`drgnx-extensions/`, or the two files), one checkout for each
+repository under the last part of its address, and each ready parser as `ready/SHA256`. The signature check is the
+same.
+
+The methods are `extensions/*` (`runstav/src/methods/shelf.rs`). Install, update and remove are never for a program
+of an agent. Nothing is fetched before the yes.
+
+| Method | Answer |
+|---|---|
+| `extensions/shelf` | the list's number and date, and one row for each extension with its state |
+| `extensions/refresh` | fetches the list and takes it |
+| `extensions/missing` | the languages of a project that no installed extension has |
+| `extensions/install`, `update`, `remove` | at most four installs run at the same time; one that fails stops no other |
+| `extensions/stop` | ends what runs |
+
+The changes of the rows are events of the bus store `packs`. No program installs a language server yet:
+`extensions/missing` names none, and `install` refuses them.
+
+### What the card says
+
+Before a yes the hub gives a card (`skald/src/card.rs`): the parts, and one line for each thing that the extension
+makes drgnx run, read or get (a command line, the settings of a server, a folder, the host of a download, the
+repository of a parser, a helper of a debugger, a file ending). An update asks for more when it has a line that the
+installed version has not; the kind, the name and the value are compared.
+
+| Method | What it does |
+|---|---|
+| `extensions/inspect` | the card of an id, or of an address at one commit; it fetches, and installs and runs nothing |
+| `extensions/add` | the yes for an address: the hash of its card |
+| `extensions/update` | the newer version. When it reaches more, or is not ours, it needs the hash of its card. The hub compares, also when the view did not ask |
+| `extensions/page` | the row, the card of the installed version and the versions, from the disk |
+| `extensions/back` | the version before, which stays on the disk; a version that a list withdrew is refused |
+
+All but `page` are never for a program of an agent. `extensions/install` refuses a newer version of an installed
+extension. An extension that is not in our list comes by its address: only `https` with plain ASCII, the host alone
+is reached and no private address, no redirect is followed, and its files are at most 16 MiB. The card shows the
+address that was used. It is refused when its id is one of our list, or when a text of it is too long or holds a
+control character or one that turns the direction of the text. A file ending of our list stays ours unless the user
+gives it on the card. Its parser never runs in the editor or the hub.
+
+The setting `packs.off` names the extensions that are turned off; in a project's own file it counts for that
+project. While an extension is at work, its row has `got`, the bytes on the disk, and the store changes at each step
+of 1 % of its size.
+
+### The move of an existing install
+
+An install of a release that had the languages in the binary has `<config>/drgnx.lock.toml` and no record of
+extensions. A release brings `share/extensions/adopt/` with the texts of the 30 packs that were in the binary,
+and no other (`xtask/runner-bundle.sh`). At each start the hub compares the lock with the copy that the record keeps
+(`skald/src/adopt.rs`):
+
+- no lock: a fresh install, which takes nothing;
+- the lock equals the copy: nothing to do;
+- else each pack that is missing and was not removed goes in, with each parser that the lock names at the commit of
+  its text and whose library has the hash of the row; a language that the older release removed goes, and one that
+  it added comes back. A parser that the record has is never replaced.
+
+The record is written last, in one step. Nothing is downloaded. The old lock and its libraries are not changed, so
+the older release still works.
+
+A parser that the lock names at another commit than the text does not come over: the language keeps its text and
+its server if it has one, has no colours, and its parser is asked for as any missing parser. The release brings no text for an
+older pin, because the one such parser (YAML) writes past the runtime's buffer.
+
 ## The editor
 
 The editor reads the grammars itself, from the lock and the folder of libraries, on a thread of its own
@@ -379,9 +494,8 @@ What the debugger and the trails knew per language is the pack's:
 - **`[origin]` (`decls`)**: the declaration templates (ast-grep, `{t}` the name) of the language's origin trails; a pack
   with an `[origin]` is a language trails work in, and its `files.extensions` say which files (Python's `decls = []` is
   empty).
-- **`[[adapters]]`**: the debug adapters of the language, merged after `etc/debug-adapters.toml`'s (`skald::builtin`), and
-  an installed or fixture pack's through `Table::with_pack`; a launch type another entry already serves stays with the
-  first.
+- **`[[adapters]]`**: the debug adapters of the language (`skald::builtin`), and an installed or fixture pack's through
+  `Table::with_pack`; a launch type another entry already serves stays with the first.
 Probe families stay Rust, keyed by the adapter's id (design Q15).
   An adapter started by a language server uses `start.lsp_command`, with `fill` steps whose argument language
   has `${config:KEY}`, `${config:KEY?}` (null when missing), `${file}` and the brace words; an `into` entry may be
@@ -514,3 +628,8 @@ The code index records the stamp the files were parsed under (`hrafn::chunk::lan
 language's pack data, its manifest, `chunks.scm` and `tags.scm`, and whether its grammar is built). When it moves (a
 pack changed, a grammar was built after the hub indexed the files as text, or one went missing), the next refresh parses
 every file again; a chunk whose text did not change keeps its key and so its vector, so nothing is embedded twice.
+
+## Comment signs
+
+The table `[comments]` of a language part says the sign before a comment line (`line`) and the two signs round a
+block (`block`). The command `edit.toggle-comment` reads it from the built-in packs.

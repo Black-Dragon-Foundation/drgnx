@@ -10,6 +10,7 @@ pub mod agent_talk;
 pub mod agents;
 pub mod bus;
 pub mod comments;
+pub mod complete;
 pub mod config;
 pub mod coord;
 pub mod debug;
@@ -53,6 +54,7 @@ pub mod scm;
 pub mod search;
 pub mod services;
 pub mod settings;
+pub mod shelf;
 pub mod streams;
 pub mod tasks;
 pub mod term;
@@ -203,6 +205,7 @@ params! {
     StallsList(Empty),
     CoordNotify(Empty),
     CardsSettle(coord::SettleParams),
+    CardsHidden(Empty),
     MessagesSend(coord::SendParams),
     MessagesMark(coord::MarkParams),
     EventsAdd(coord::AddEventParams),
@@ -326,6 +329,7 @@ params! {
     AgentsRulesCard(agents::RuleAsk),
     AgentsRulesAdd(agents::RuleAdd),
     AgentsRulesList(agents::RuleFolder),
+    AgentsRulesForget(agents::RuleFolder),
     AgentsRulesRemove(agents::ById),
         AgentsRulesRestore(agents::ById),
     AgentsRulesTry(agents::RuleCommand),
@@ -448,6 +452,14 @@ params! {
     DebugStart(debug::DebugStart),
     DebugControl(debug::DebugControl),
     DebugSelect(debug::DebugSelect),
+    DebugState(debug::DebugStateOf),
+    DebugProcesses(debug::DebugProcessesOf),
+    DebugStack(debug::DebugStack),
+    DebugChildren(debug::DebugChildren),
+    DebugEvaluate(debug::DebugEvaluate),
+    DebugConsole(debug::DebugConsole),
+    DebugSetValue(debug::DebugSetValue),
+    DebugWatch(debug::DebugWatch),
     DebugInstall(debug::DebugInstall),
     DebugSource(debug::DebugSource),
     DebugBreakpointLocations(debug::DebugBreakpointLocations),
@@ -498,6 +510,7 @@ params! {
     SearchEmbedRetry(Empty),
     SearchModelDownload(search::DownloadParams),
     SearchModelImport(search::ModelImportParams),
+    SearchTextEngine(search::TextEngineParams),
     SearchTyping(Empty),
     GitStage(scm::Paths),
     GitUnstage(scm::Paths),
@@ -510,6 +523,9 @@ params! {
     GitCheckout(scm::Checkout),
     GitDeleteBranch(scm::DeleteBranch),
     GitStash(scm::Stash),
+    GitChanges(scm::ChangesParams),
+    GitLog(scm::LogParams),
+    GitBlob(scm::BlobParams),
     SearchFiles(search::FilesParams),
     SearchSymbolAt(search::SymbolAtParams),
     SearchSymbols(search::SymbolsParams),
@@ -586,6 +602,17 @@ params! {
     PacksInstall(packs::InstallParams),
     PacksRemove(packs::RemoveParams),
     PacksMissing(packs::MissingParams),
+    ExtensionsShelf(Empty),
+    ExtensionsRefresh(Empty),
+    ExtensionsMissing(shelf::ProjectParams),
+    ExtensionsInstall(shelf::ShelfInstall),
+    ExtensionsUpdate(shelf::ShelfUpdate),
+    ExtensionsInspect(shelf::ShelfInspect),
+    ExtensionsAdd(shelf::ShelfAdd),
+    ExtensionsPage(shelf::ShelfId),
+    ExtensionsBack(shelf::ShelfId),
+    ExtensionsRemove(shelf::ShelfId),
+    ExtensionsStop(Empty),
     LspDefinition(lsp::PlaceParams),
     LspReferences(lsp::ReferencesParams),
     LspHover(lsp::PlaceParams),
@@ -595,6 +622,9 @@ params! {
     LspDiagnostics(lsp::FileParams),
     LspFormat(lsp::FormatParams),
     LspActions(lsp::ActionsParams),
+    LspRename(lsp::RenameParams),
+    CompleteText(complete::TextParams),
+    CompleteCancel(Empty),
     LspHold(lsp::HoldParams),
     ServersList(Empty),
     ServersStart(lsp::ServerParams),
@@ -732,7 +762,9 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(jobs_q::methods());
     v.extend(extensions::methods());
     v.extend(packs::methods());
+    v.extend(shelf::methods());
     v.extend(lsp::methods());
+    v.extend(complete::methods());
     v.extend(plugins::methods());
     v.extend(history::methods());
     v.extend(review::methods());

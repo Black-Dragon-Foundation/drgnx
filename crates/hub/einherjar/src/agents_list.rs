@@ -716,10 +716,36 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
     })
     .await
     .unwrap_or_default();
+    // whether the keyring's guard can serve a keyring sign-in: one question for all such profiles, and only when the
+    // program of one is there
+    let asks = all
+        .iter()
+        .zip(&installed)
+        .any(|(p, here)| *here && crate::lock::keyring_sign_in(p));
+    let keyring = if asks {
+        let shell = front.shell_env();
+        let vars = crate::agy_guard::bus_vars(|k| shell.var_os(k));
+        let hub = std::env::current_exe().map_err(internal)?;
+        crate::agy_guard::check(hub, vars).await.err()
+    } else {
+        None
+    };
+    let cannot: Vec<Option<String>> = all
+        .iter()
+        .map(|p| {
+            if crate::lock::no_sign_in(p) {
+                Some(crate::agy_guard::no_sign_in_why().to_owned())
+            } else if crate::lock::keyring_sign_in(p) {
+                keyring.map(str::to_owned)
+            } else {
+                None
+            }
+        })
+        .collect();
     let named = |name: &str| all.iter().position(|p| p.name == name);
     // the one that the user started last, else Claude, else the first: of the ones that can start
     let here = |i: &usize| installed.get(*i).copied().unwrap_or_default();
-    let signs = |i: &usize| all.get(*i).is_some_and(|p| !crate::lock::no_sign_in(p));
+    let signs = |i: &usize| cannot.get(*i).is_some_and(Option::is_none);
     let can = |i: &usize| here(i) && signs(i) && no_key.get(*i).is_some_and(Option::is_none);
     let last = last.and_then(|(profile, _)| named(&profile));
     let claude = named("claude");
@@ -739,23 +765,26 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
             .zip(installed)
             .zip(no_key)
             .zip(bridged)
+            .zip(&cannot)
             .enumerate()
-            .map(|(i, (((p, installed), no_key), bridged))| ProfileRow {
-                name: p.name.clone(),
-                word: names::base_of(p),
-                sign: names::sign_of(&names::base_of(p), &[]),
-                provider: p
-                    .provider()
-                    .and_then(|v| serde_json::to_value(v).ok())
-                    .and_then(|v| v.as_str().map(str::to_owned)),
-                model: p.model.clone(),
-                default: i == default,
-                installed,
-                program: p.command.first().filter(|_| !installed).cloned(),
-                bridged,
-                no_key,
-                no_sign_in: crate::lock::no_sign_in(p),
-            })
+            .map(
+                |(i, ((((p, installed), no_key), bridged), cannot))| ProfileRow {
+                    name: p.name.clone(),
+                    word: names::base_of(p),
+                    sign: names::sign_of(&names::base_of(p), &[]),
+                    provider: p
+                        .provider()
+                        .and_then(|v| serde_json::to_value(v).ok())
+                        .and_then(|v| v.as_str().map(str::to_owned)),
+                    model: p.model.clone(),
+                    default: i == default,
+                    installed,
+                    program: p.command.first().filter(|_| !installed).cloned(),
+                    bridged,
+                    no_key,
+                    no_sign_in: cannot.clone(),
+                },
+            )
             .collect(),
     })
 }
@@ -927,6 +956,15 @@ async fn erase(front: &dyn Host, sid: &str) -> Result<(), Error> {
         .map_err(internal)?
         .map_err(internal)?;
     crate::session::retire_grants(&front.writer().db, sid).await;
+    // the answers of the conversation keep no command
+    let session = sid.to_owned();
+    front
+        .writer()
+        .write(&crate::runner::user(), "cards/empty", move |tx| {
+            norn::write::cards::card_empty_session(tx, &session)
+        })
+        .await
+        .map_err(internal)?;
     store::delete_session(db, sid).await.map_err(internal)
 }
 

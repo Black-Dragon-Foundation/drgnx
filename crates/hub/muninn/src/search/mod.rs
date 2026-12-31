@@ -44,6 +44,7 @@ pub mod scope;
 pub mod send;
 pub mod sources;
 pub mod tei_support;
+mod text_engine;
 pub mod worker;
 
 pub use download::{Consent, DownloadError, download, download_gguf, download_pin};
@@ -173,6 +174,10 @@ pub struct Search {
     offer: engine_notice::Offer,
     /// The parser set every project, history and view of the hub parses with: the one owner of it.
     parsers: Arc<hrafn::chunk::Parsers>,
+    /// The engine of the AI text ([`text_engine`]).
+    text: text_engine::TextSlot,
+    /// The GPU facts every engine shares.
+    devices: Arc<engine_hold::Devices>,
     /// [`Search::stop`] ran: no engine and no worker is made again.
     stopped: std::sync::atomic::AtomicBool,
 }
@@ -186,11 +191,14 @@ impl Search {
         owners: saman::tree::Tree,
     ) -> Search {
         let models = models_root(env);
+        let devices: Arc<engine_hold::Devices> = Arc::default();
+        let text: text_engine::TextSlot = Arc::default();
         Search {
             engine: engine_owner::EngineOwner::new(EngineResolver {
                 models: models.clone(),
                 owners: owners.clone(),
-                devices: Arc::default(),
+                devices: devices.clone(),
+                text: text.clone(),
                 #[cfg(test)]
                 fixed: Arc::default(),
             }),
@@ -203,6 +211,8 @@ impl Search {
             host: Mutex::new(None),
             host_moved: tokio::sync::watch::channel(0).0,
             offer: engine_notice::Offer::new(),
+            text,
+            devices,
             stopped: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -276,6 +286,7 @@ impl Search {
         }
         // the owner stops the pool that serves, and any pool that a later resolve makes
         self.engine.stop().await;
+        self.stop_text().await;
         let worker = saman::lock(&self.builtin).take();
         if let Some(w) = worker {
             w.stop().await;
@@ -394,6 +405,8 @@ pub struct EngineResolver {
     owners: saman::tree::Tree,
     /// The devices every engine of the hub shares.
     devices: Arc<engine_hold::Devices>,
+    /// The text engine, which gives way to the vectors engine.
+    text: text_engine::TextSlot,
     /// A unit test's machine, read in place of this one.
     #[cfg(test)]
     fixed: Arc<Mutex<Option<engine_pick::Machine>>>,
@@ -586,6 +599,8 @@ impl EngineResolver {
                 }
             }
             let engine = Arc::new(engine::LocalEngine::new(engine::EngineSpec {
+                serves: engine::Serves::Vectors,
+                make_room: Some(text_engine::make_room(&self.text)),
                 exe,
                 gguf: engine_install::gguf_path(&self.models, gguf),
                 record: (gguf.record)(EMBED_TEXT_VERSION),
@@ -746,6 +761,14 @@ pub async fn store_engine_consent(db: &urdr::Handle, consent: &Consent) {
     match serde_json::to_string(consent) {
         Ok(text) => kept::put_consent(db, "engine", &text).await,
         Err(e) => tracing::warn!("the engine's consent does not encode: {e}"),
+    }
+}
+
+/// The consent to the text model's download.
+pub async fn store_text_consent(db: &urdr::Handle, consent: &Consent) {
+    match serde_json::to_string(consent) {
+        Ok(text) => kept::put_consent(db, "text", &text).await,
+        Err(e) => tracing::warn!("the text model's consent does not encode: {e}"),
     }
 }
 

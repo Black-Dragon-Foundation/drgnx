@@ -454,6 +454,44 @@ fn probe(f: impl FnOnce(&saman::Blocking)) {
     saman::entry(f).unwrap();
 }
 
+// `auth status` as the adapter asks it before a session: no `--settings`, in the empty folder where the hub starts it,
+// with the project beside it.
+#[test]
+#[ignore = "needs Claude Code"]
+fn at_auth_status_in_the_start_folder_a_projects_env_does_not_act() {
+    probe(|b| {
+        const BEDROCK: (&str, &str) = ("CLAUDE_CODE_USE_BEDROCK", "1");
+        let world = World::new(b, &[BEDROCK]);
+        let start = world.dir.path().join("start");
+        eitri::fs::create_dir_all(b, &start).unwrap();
+        let spec = draugr::Spec {
+            program: stig::var("DRGNX_CLAUDE")
+                .expect("DRGNX_CLAUDE: the Claude program of the adapter")
+                .into(),
+            args: ["auth", "status", "--json"]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            env: world.env(false, &[]),
+            cwd: Some(start),
+            stdin_null: true,
+            pass_fds: Vec::new(),
+            new_session: false,
+        };
+        let out = draugr::run(b, spec, WAIT).expect("auth status ends in time");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            out.stderr_text()
+        );
+        tell(&format!("auth status in the start folder printed: {said}"));
+        assert!(
+            !said.to_lowercase().contains("bedrock"),
+            "the project's env acted: {said}"
+        );
+    });
+}
+
 #[test]
 #[ignore = "needs Claude Code"]
 fn at_auth_status_a_projects_helper_does_not_run() {

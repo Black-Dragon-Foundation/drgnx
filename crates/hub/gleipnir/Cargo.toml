@@ -27,6 +27,7 @@ villa.workspace = true
 annall.workspace = true
 stig.workspace = true  # the variable names a sandbox's environment is built from
 tracing.workspace = true
+unicode-normalization.workspace = true  # `sbpl`: a hidden name in both its Unicode forms
 draugr = { path = "../draugr", version = "0.1.0" }  # `bwrap --version` and the tests' children
 base64 = { workspace = true }  # the user's proxy's `Proxy-Authorization`
 hulda.workspace = true  # its secret
@@ -39,6 +40,7 @@ tempfile.workspace = true  # the self-check's probe folder, removed with its own
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock.workspace = true
 seccompiler.workspace = true
+fuser.workspace = true  # the private view's mount (`view::serve`): pure Rust, mounts through `fusermount3`
 
 [dev-dependencies]
 stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }

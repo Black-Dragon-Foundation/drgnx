@@ -4,6 +4,8 @@
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
 {"do": "send", "conn": "a", "json": {"id": 1, "method": "lsp/definition", "params": {"root": "$ROOT", "path": "$ROOT/a.rs", "line": 0, "column": 0}}}
 {"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "a", "json": {"id": 4, "method": "lsp/rename", "params": {"root": "$ROOT", "path": "$ROOT/a.rs", "line": 0, "column": 0, "name": "other"}}}
+{"do": "expect", "conn": "a", "json": {"id": 4, "error": {"code": "not-allowed"}}, "within_ms": 10000}
 {"do": "send", "conn": "a", "json": {"id": 2, "method": "servers/start", "params": {"root": "$ROOT", "server": "rust-analyzer"}}}
 {"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}, "within_ms": 10000}
 {"do": "send", "conn": "a", "json": {"id": 3, "method": "servers/list", "params": {}}}

@@ -1306,7 +1306,8 @@ impl Hub {
         ) {
             let exact = self.exact_group(touched, &p, &of, q, mode, &narrow);
             let mut ex = parts::part("exact", exact).await?;
-            self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
+            self.overlay_exact(&asides, q, mode, &narrow, &mut ex)
+                .await?;
             let lag = parts::part("lag", p.rows_lag(of.view))
                 .await
                 .map_err(project_error)?;
@@ -1338,7 +1339,8 @@ impl Hub {
         } else {
             let exact = self.exact_group(touched, &p, &of, q, mode, &narrow);
             let mut ex = parts::part("exact", exact).await?;
-            self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
+            self.overlay_exact(&asides, q, mode, &narrow, &mut ex)
+                .await?;
             put_exact(&mut out, ex, &of, &asides);
         }
         self.say_left_out((&p, &of, touched), q, &narrow, &mut out)
@@ -1373,9 +1375,14 @@ impl Hub {
                     Some("lang"),
                 ));
             }
+            let set = self.parsers().current();
             Some(
-                hrafn::structural::Pattern::new(&self.parsers().current(), lang, &text, None)
-                    .map_err(|e| error(ErrorCode::InvalidParams, e, Some("text")))?,
+                crate::clock::blocking(move |b| {
+                    hrafn::structural::Pattern::new_isolated(b, &set, lang, &text, None)
+                })
+                .await
+                .map_err(internal)?
+                .map_err(|e| error(ErrorCode::InvalidParams, e, Some("text")))?,
             )
         } else {
             None
@@ -2873,6 +2880,9 @@ pub(crate) async fn answer(
             arm!(hub.model_download(host, d).await.map(|s| json!(s)))
         }
         Params::SearchModelImport(i) => arm!(hub.model_import(host, i).await.map(|s| json!(s))),
+        Params::SearchTextEngine(t) => {
+            arm!(hub.text_engine_port(host, t).await.map(|s| json!(s)))
+        }
         Params::SearchSymbolAt(a) => ask!(a => hub.symbol_at(a)),
         Params::SearchSymbols(a) => ask!(a => hub.symbols(host, a)),
         Params::SearchOutline(a) => ask!(a => hub.outline(host, a)),

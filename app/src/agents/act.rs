@@ -33,6 +33,10 @@ pub(crate) struct Press {
     pub held: bool,
     /// What the reviews and the undo cards showed then ([`crate::review`]).
     pub review: u64,
+    /// The list of completions that was there then ([`crate::complete`]); 0 for none.
+    pub list: u64,
+    /// The AI text that was there then; 0 for none.
+    pub text: u64,
 }
 
 fn invalid(why: &str) -> villa::Error {
@@ -40,6 +44,16 @@ fn invalid(why: &str) -> villa::Error {
 }
 
 impl App {
+    /// The list of completions that the running key saw; none while no key of the queue runs.
+    pub(crate) fn pressed_list(&self) -> Option<u64> {
+        self.team.press.as_ref().map(|p| p.list)
+    }
+
+    /// The AI text that the running key saw; none while no key of the queue runs.
+    pub(crate) fn pressed_text(&self) -> Option<u64> {
+        self.team.press.as_ref().map(|p| p.text)
+    }
+
     /// The key that runs from now on was pressed as PRESS says; none: no key runs.
     pub(crate) fn agents_pressed(&mut self, press: Option<Press>) {
         self.team.press = press;
@@ -245,6 +259,7 @@ impl App {
             | "agent.again-project"
             | "agent.rule-wide"
             | "agent.rule-exact"
+            | "agent.rule-history"
             | "agent.rule-place-0"
             | "agent.rule-place-1"
             | "agent.rule-place-2" => self.allow_again(os, id, &row),
@@ -1370,6 +1385,12 @@ agent_command!(
     "agent.rule-exact",
     "Only this command",
     "The rule of the project covers only this command.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-history",
+    "Show the commands",
+    "Show which of your answers of the last 7 days the rule of the project would have given.",
     KeyOnly
 );
 agent_command!(

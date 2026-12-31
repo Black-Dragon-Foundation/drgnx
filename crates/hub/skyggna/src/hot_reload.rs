@@ -1,6 +1,6 @@
 //! Hot reload while paused (D8, Python first): the saved file's changed function bodies go into the stopped program.
 //! DAP has no code-replace request, so this is per language; debugpy sessions get it through one `evaluate` of
-//! `etc/debug-hot-reload.py` (its answer hex-encoded in a string, so no repr quoting reaches the hub), and the selected frame
+//! `packs/python/helpers/debug-hot-reload.py` (its answer hex-encoded in a string, so no repr quoting reaches the hub), and the selected frame
 //! restarts where the adapter can (`supportsRestartFrame`; else the change applies from the next call).
 
 use serde_json::{Value, json};
@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use super::Debug;
 
 /// The program run in the debuggee.
-const PROGRAM: &str = include_str!("../../../../etc/debug-hot-reload.py");
+fn program() -> &'static str {
+    skald::builtin::helper("python", "debug-hot-reload.py")
+}
 
 /// The adapter types that can take it.
 const PYTHON: &[&str] = &["debugpy", "python"];
@@ -31,7 +33,7 @@ pub async fn hot_reload(d: &Debug, id: &str, path: &str) -> villa::Result<Value>
     let expression = format!(
         "(lambda g: (exec(compile({program}, '<drgnx-hot-reload>', 'exec'), g), \
          __import__('json').dumps(g['OUT']).encode().hex())[1])({{'PATH': {path}}})",
-        program = py_str(PROGRAM),
+        program = py_str(program()),
         path = py_str(path),
     );
     let b = h
