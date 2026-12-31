@@ -655,15 +655,47 @@ async fn remove_extension(f: &Front, packs: &Arc<Packs>, p: ShelfRemove) -> Resu
         .settings
         .find_profile(&id)
         .is_some_and(|p| p.extension.is_some());
-    if agent && einherjar::host::Host::agent_hub(f).end_agent(&id).await {
+    let hub = einherjar::host::Host::agent_hub(f);
+    let name = id.clone();
+    let end = agent.then(|| hub.end_agent(&name));
+    let holder = f.colours.clone();
+    let done = ended_then(&name, end, || {
+        on_shelf(packs, move |b, shelf| {
+            // the colour processes of its open files end before its folders go
+            holder.forget(b, &id);
+            let done = shelf.remove(b, &id);
+            // one that was opened between the two
+            holder.forget(b, &id);
+            done
+        })
+    })
+    .await?;
+    reload(&*f.search.owned()).await;
+    Ok(done)
+}
+
+/// The sessions of the agent program ID end (END says whether one is left), and only then does REMOVE run: while one is
+/// left, nothing is removed. END is none for an extension with no agent program.
+async fn ended_then<R>(
+    id: &str,
+    end: Option<impl std::future::Future<Output = bool>>,
+    remove: impl FnOnce() -> R,
+) -> Result<Value, Error>
+where
+    R: std::future::Future<Output = Result<Value, Error>>,
+{
+    if let Some(end) = end
+        && end.await
+    {
         return Err(invalid(format!(
             "A session of {id} did not end, so nothing was removed. Stop it and try again."
         )));
     }
-    let done = on_shelf(packs, move |b, shelf| shelf.remove(b, &id)).await;
-    reload(&*f.search.owned()).await;
-    done
+    remove().await
 }
+
+#[cfg(test)]
+mod tests;
 
 /// DO on the extensions' owner, on a blocking thread.
 async fn on_shelf<T: serde::Serialize + Send + 'static>(

@@ -1,9 +1,12 @@
 //! The question before the folder of an agent program goes. The app has no hub here, so a call that it makes shows as
 //! the sentence that says so.
 
+use lykill::{KeyCode, KeyEvent, Named};
 use serde_json::json;
+use skel::event::{ConfigureEv, Record, ShellEvent};
 
 use super::*;
+use crate::frame::Changed;
 
 const W: u64 = 7;
 const NO_HUB: &str = "The hub is not running.";
@@ -30,6 +33,56 @@ fn keep_takes_the_question_away_and_changes_nothing() {
         let mut app = asked(b);
         app.extensions_press(W, "extensions.keep", None);
         assert!(app.extensions.ask.is_none());
+        assert_eq!(app.extensions.error, "", "a call was made");
+    })
+    .unwrap();
+}
+
+/// The frames of window W that are due, each shown at once.
+fn drawn(b: &saman::Blocking, app: &mut App) {
+    while let Some(frame) = app.commit(b) {
+        app.committed(frame.window, true);
+        app.step(Record::new(ShellEvent::FrameReady, frame.window, 0))
+            .unwrap();
+    }
+}
+
+/// Escape and the first focus give Keep; Remove has the focus only after an arrow, and no other key moves it.
+#[test]
+fn the_keys_of_the_question_give_keep_first() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (900, 600), 120);
+        let ev = ConfigureEv {
+            w: 900,
+            h: 600,
+            states: 0,
+            serial: 1,
+        };
+        app.step(Record::new(ShellEvent::Configure(ev), W, 0))
+            .unwrap();
+        app.hold_extensions(W, "agentask").unwrap();
+        app.docs.documents().clear_focus(W);
+        drawn(b, &mut app);
+        let buttons: Vec<_> = {
+            let docs = app.docs.docs();
+            let tagged = docs.tagged(W, page::ASK);
+            tagged.into_iter().filter(|o| docs.focusable(*o)).collect()
+        };
+        assert_eq!(buttons.len(), 2, "Keep and Remove");
+        let focused = |app: &App| app.docs.docs().focused(W);
+        assert_eq!(focused(&app), Some(buttons[0]), "Keep first");
+        let key =
+            |app: &mut App, named| app.extensions_key(W, KeyEvent::plain(KeyCode::Named(named)));
+        assert_eq!(key(&mut app, Named::Down), Some(Changed::Nothing));
+        assert_eq!(focused(&app), Some(buttons[0]));
+        key(&mut app, Named::Right);
+        assert_eq!(focused(&app), Some(buttons[1]), "Remove after the arrow");
+        key(&mut app, Named::Left);
+        assert_eq!(focused(&app), Some(buttons[0]));
+        key(&mut app, Named::Right);
+        key(&mut app, Named::Escape);
+        assert!(app.extensions.ask.is_none(), "Escape keeps");
         assert_eq!(app.extensions.error, "", "a call was made");
     })
     .unwrap();
