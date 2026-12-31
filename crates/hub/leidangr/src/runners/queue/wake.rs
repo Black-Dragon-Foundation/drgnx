@@ -142,6 +142,19 @@ pub(super) enum Deadline {
 const MEM_STEP_MIB: i64 = 256;
 const DISK_STEP_MIB: u64 = 1024;
 
+/// What [`Core::needs`] found: MiB of memory and of disk that would let a waiting job start.
+#[derive(Default)]
+struct Needs {
+    mem: Vec<i128>,
+    disk: Vec<i128>,
+}
+
+/// How many of NEEDS the free figure FREE reaches.
+fn reached(needs: &[i128], free: impl Into<i128>) -> usize {
+    let free = free.into();
+    needs.iter().filter(|need| free >= **need).count()
+}
+
 /// The wall maximum is looked at on this grid (seconds): an attempt that is heard from moves its deadline at each frame,
 /// and the deadline moves the owner's published value only when it crosses a step.
 const WALL_GRID_S: u64 = 5;
@@ -164,8 +177,10 @@ impl Core {
     /// `ready` says, the time it was sampled) and a newer room with the same content are not in it.
     ///
     /// The free memory and disk of a runner move with every look that it takes while a job runs. They are read for a job
-    /// that waits only, so with none that waits they are not in the value, and with one they are in it in steps of
-    /// [`MEM_STEP_MIB`] and [`DISK_STEP_MIB`].
+    /// that waits only, so with none that waits they are not in the value. With one they are in it as a step
+    /// ([`MEM_STEP_MIB`], [`DISK_STEP_MIB`], for the words of a wait) and as the count of the waiting jobs' needs that
+    /// the figure reaches ([`Needs`]): a job never waits for a step, only for what the last plan found it to need. Both are
+    /// functions of the figure alone, so many small moves add up.
     pub(super) fn wake_key(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.store.version().hash(&mut h);
@@ -174,6 +189,9 @@ impl Core {
         self.paused.hash(&mut h);
         self.prefs.len().hash(&mut h);
         let waits = self.store.live_arcs().iter().any(|j| j.phase.queued());
+        let needs = self.needs();
+        let mem = |free: i64| (free.div_euclid(MEM_STEP_MIB), reached(&needs.mem, free));
+        let room = |free: u64| (free / DISK_STEP_MIB, reached(&needs.disk, free));
         for (name, r) in &self.runners {
             name.hash(&mut h);
             format!("{:?}", self.state_of(name)).hash(&mut h);
@@ -186,10 +204,7 @@ impl Core {
             r.features.len().hash(&mut h);
             r.linger.hash(&mut h);
             // the pull that stands is what a placement gives a job to
-            r.pull
-                .filter(|_| waits)
-                .map(|free| free.div_euclid(MEM_STEP_MIB))
-                .hash(&mut h);
+            r.pull.filter(|_| waits).map(mem).hash(&mut h);
             match &r.ready {
                 Some(rd) => {
                     let state = &rd.state;
@@ -202,17 +217,12 @@ impl Core {
                             .holds()
                             .map(|why| std::mem::discriminant(&why))
                             .hash(&mut h);
-                        state
-                            .free_for_jobs_mib
-                            .div_euclid(MEM_STEP_MIB)
-                            .hash(&mut h);
+                        mem(state.free_for_jobs_mib).hash(&mut h);
                         state
                             .when_empty
-                            .map(|w| (w.free_mib.div_euclid(MEM_STEP_MIB), w.settled))
+                            .map(|w| (mem(w.free_mib), w.settled))
                             .hash(&mut h);
-                        rd.disk
-                            .map(|d| (d.free_mib / DISK_STEP_MIB, d.stop_mib))
-                            .hash(&mut h);
+                        rd.disk.map(|d| (room(d.free_mib), d.stop_mib)).hash(&mut h);
                         format!("{:?}", state.above).hash(&mut h);
                     }
                     rd.slots.hash(&mut h);
@@ -227,6 +237,44 @@ impl Core {
             }
         }
         h.finish()
+    }
+
+    /// What the waiting jobs were found to need by the plan that looked at them last, and what the rooms kept for some
+    /// need.
+    fn needs(&self) -> Needs {
+        let mut needs = Needs::default();
+        for job in self.store.live_arcs() {
+            let Phase::Ready {
+                why: Why::Machines(each),
+                ..
+            } = &job.phase
+            else {
+                continue;
+            };
+            for refusal in each {
+                match refusal.reason {
+                    WaitReason::NoRoom { need_mib, .. } => needs.mem.push(i128::from(need_mib)),
+                    WaitReason::DiskNeed {
+                        need_mib,
+                        reserved_mib,
+                        stop_mib,
+                        ..
+                    } => needs.disk.push(
+                        i128::from(need_mib) + i128::from(reserved_mib) + i128::from(stop_mib),
+                    ),
+                    WaitReason::DiskFloorStop { stop_mib, .. } => {
+                        needs.disk.push(i128::from(stop_mib));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for kept in self.rooms.values().filter_map(|r| r.kept.as_ref()) {
+            let beside: u64 = kept.beside.iter().map(|(_, c)| c.est_mib).sum();
+            needs.mem.push(i128::from(kept.claim.need_mib));
+            needs.mem.push(i128::from(kept.claim.need_mib + beside) + 1);
+        }
+        needs
     }
 
     /// A state that placement reads changed: the batch ends with a pass and a placement.

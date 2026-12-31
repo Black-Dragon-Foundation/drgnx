@@ -47,9 +47,10 @@ fn ready_with(
 }
 
 // [D] pure: while jobs run, a runner's free memory and its pull move with each look. With no job waiting, ten such states
-// ask for no plan; with one waiting, a move inside one step asks for none, and a move past it asks for one
+// ask for no plan; with one waiting, a move inside one step asks for none, and a move past it asks for one. A move inside
+// one step that reaches what a waiting job needs asks for a plan at once
 #[test]
-fn free_memory_that_moves_while_jobs_run_is_no_plan() {
+fn free_memory_that_moves_is_no_plan_until_a_step_or_a_waiting_jobs_need() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -82,6 +83,27 @@ fn free_memory_that_moves_while_jobs_run_is_no_plan() {
                 q.batch_end(107).is_some(),
                 "less memory for the waiting job"
             );
+            q.submit_on_owner(job("near", Priority::P2, 6000), 108);
+            q.tick(108);
+            let need = q.core(|st| {
+                let crate::runners::job::Phase::Ready {
+                    why: crate::runners::job::Why::Machines(each),
+                    ..
+                } = st.job("near").unwrap().phase.clone()
+                else {
+                    panic!("it waits");
+                };
+                each.iter()
+                    .find_map(|r| match r.reason {
+                        forseti::WaitReason::NoRoom { need_mib, .. } => Some(need_mib as i64),
+                        _ => None,
+                    })
+                    .expect("it waits for memory")
+            });
+            say(need - 1, 109);
+            q.batch_end(109);
+            say(need, 110);
+            assert!(q.batch_end(110).is_some(), "one MiB more reaches the need");
         })
     })
     .unwrap();
