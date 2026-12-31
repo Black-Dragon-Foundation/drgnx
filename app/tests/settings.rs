@@ -87,6 +87,8 @@ fn app_at(
     // as the program starts it: the chrome has the panes that the page of a tab shows in
     let mut app = crate::explorer::app_without_window(b, rt, dir, socket);
     app.add_window(W, (1024, 768), 120);
+    // with no size from the compositor no frame is drawn, and the page is never made
+    crate::common::configure(&mut app, W, (1024, 768));
     app
 }
 
@@ -229,6 +231,41 @@ fn the_page_shows_the_hubs_row_and_the_new_value_only_when_the_hub_wrote_it(b) {
     };
     assert_eq!(unset["params"]["key"], "editor.line-numbers");
     assert_eq!(unset["params"]["level"], "user");
+    (stub, app, rt)
+}
+
+fn the_model_of_the_ai_text_is_downloaded_only_after_a_yes_with_its_size(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut list = listed_switch();
+    list["settings"][0]["key"] = json!("completion.ai");
+    list["settings"][0]["value"] = json!(false);
+    list["settings"][0]["layers"] = json!([{"level": "default", "value": false}]);
+    stub.answer("settings/list", list);
+    stub.answer("search/text-model", json!({
+        "model": "m", "name": "Made Coder", "licence": "Apache-2.0", "source": "models.example",
+        "bytes": 1_650_000_000u64, "installed": false}));
+    stub.hold("search/model-download");
+    stub.hold("settings/set");
+    let mut app = open_page!(b, rt, stub, dir);
+    rt.block_on(until_says(b, &mut app, "Download 1.6 GB and turn on"));
+    assert!(app.window_text(W).contains("Made Coder"), "{}", app.window_text(W));
+    app.settings_row_press(W, "settings.ai-download", "completion.ai");
+    let (mut download, mut set) = (None, None);
+    while download.is_none() || set.is_none() {
+        let request = rt.block_on(next_call(&mut stub));
+        match request["method"].as_str() {
+            Some("search/model-download") => download = Some(request),
+            Some("settings/set") => set = Some(request),
+            _ => {}
+        }
+    }
+    let (download, set) = (download.unwrap(), set.unwrap());
+    assert_eq!(download["params"]["model"], "m");
+    assert_eq!(download["params"]["consent"]["bytes"], 1_650_000_000u64);
+    assert_eq!(set["params"]["key"], "completion.ai");
+    assert_eq!(set["params"]["value"], true);
     (stub, app, rt)
 }
 

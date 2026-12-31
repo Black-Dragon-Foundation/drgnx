@@ -826,7 +826,10 @@ impl Documents {
         };
         self.put(e, v, &sels, true);
         let version = self.text_version(v);
+        // the press is on text that shows, so the view stays: also on the row that stands partly above it
+        let head = self.main_head(v);
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
+            p.under.head = head;
             p.many.others = (version, others);
         }
         Some((v, Ok(grip)))

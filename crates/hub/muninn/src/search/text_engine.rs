@@ -5,7 +5,7 @@
 
 use super::engine::{self, EngineSpec, KeepWarm, LocalEngine, Serves};
 use super::engine_pick::{Plan, Visible, question_on_battery};
-use super::{Search, engine_hold, engine_limits, engine_setup, install, power};
+use super::{Search, engine_hold, engine_limits, engine_owner, engine_setup, install, power};
 use hrafn_embed::{TEXT_MODEL, default_gguf};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -127,7 +127,8 @@ impl Search {
                     TEXT_MODEL.id
                 )
             })?;
-        let machine = self.machine().await;
+        // read as the engine's owner reads it, so both plan for the same GPU
+        let machine = engine_owner::Resolver::read_machine(self.engine.resolver()).await;
         // one engine program for search and text: planned with the installed assets of the search when it has an engine,
         // and with its view of the power, so both get the same build on the same GPU
         let assets = self.engine_ready().await.map_or(row.assets, |r| r.assets);

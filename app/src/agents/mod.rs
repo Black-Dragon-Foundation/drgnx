@@ -220,7 +220,11 @@ enum Undo {
 /// The state of the panel in all windows. The UI thread is its one writer.
 #[derive(Default)]
 pub(crate) struct Team {
-    feed: Option<Feed>,
+    /// The rows of the agents of each open project, by its folder. A window reads the one of its project
+    /// ([`App::feed_at`]); an agent is found by its session in all of them.
+    feeds: BTreeMap<PathBuf, Feed>,
+    /// Follows the bus store `agents` while there is a feed.
+    watch: Option<saman::Task<()>>,
     views: BTreeMap<u64, view::View>,
     spare: view::Spare,
     chats: chat::Chats,
@@ -299,59 +303,75 @@ fn follow(link: &Link) -> saman::Task<()> {
 }
 
 impl App {
-    /// The agents of the project that is open now are followed; those of the one before it are not any more.
+    /// The agents of the open projects are followed; those of the ones before them are not any more.
     pub(crate) fn open_agents(&mut self) {
         self.close_chats();
         self.close_starts();
         self.close_shelves();
         self.close_drafts();
         self.team.expect.clear();
-        self.team.feed = None;
+        self.team.feeds.clear();
+        self.team.watch = None;
         self.team.sent.clear();
         self.team.gone.clear();
         self.team.raised.clear();
         self.team.told.clear();
         self.team.counted = None;
         self.team.revision += 1;
-        let Some(root) = self.open_projects.shown().map(|p| p.root().to_path_buf()) else {
-            return;
-        };
         let Some(link) = self.link.clone() else {
             return;
         };
-        let mut feed = Feed::new(root, link.connection_of_a_call());
-        feed.watch = Some(follow(&link));
-        self.team.feed = Some(feed);
+        let connection = link.connection_of_a_call();
+        for root in self.open_projects.roots() {
+            let root = root.to_path_buf();
+            self.team
+                .feeds
+                .insert(root.clone(), Feed::new(root, connection));
+        }
+        if self.team.feeds.is_empty() {
+            return;
+        }
+        self.team.watch = Some(follow(&link));
         self.ask_agents();
     }
 
-    /// The hub's id of the open project, once the rows of its agents came.
-    pub(crate) fn agents_project(&self) -> Option<String> {
-        self.team.feed.as_ref()?.project().map(str::to_owned)
+    /// The agents of the project of window OS.
+    pub(super) fn feed_at(&self, os: u64) -> Option<&Feed> {
+        self.team.feeds.get(self.root_at(os)?)
     }
 
-    /// The sessions of the agents of the open project that wait for the user.
+    /// The hub's id of the project at ROOT, once the rows of its agents came.
+    pub(crate) fn agents_project(&self, root: &std::path::Path) -> Option<String> {
+        self.team.feeds.get(root)?.project().map(str::to_owned)
+    }
+
+    /// Whether the hub's id of some open project is known.
+    pub(crate) fn agents_any_project(&self) -> bool {
+        self.team.feeds.values().any(|f| f.project().is_some())
+    }
+
+    /// The sessions of the agents of the open projects that wait for the user.
     pub(crate) fn agents_asking(&self) -> BTreeSet<String> {
-        let rows = self.team.feed.iter().flat_map(|f| f.rows());
-        rows.filter(|r| r.needs_you).map(|r| r.id.clone()).collect()
+        let rows = self.team.rows().filter(|r| r.needs_you);
+        rows.map(|r| r.id.clone()).collect()
     }
 
-    /// The folder of the project whose agents the panel shows.
-    pub(crate) fn agents_folder(&self) -> Option<String> {
-        let feed = self.team.feed.as_ref()?;
-        Some(feed.root().display().to_string())
+    /// The folder of the project whose agents the panel of window OS shows.
+    pub(crate) fn agents_folder(&self, os: u64) -> Option<String> {
+        Some(self.feed_at(os)?.root().display().to_string())
     }
 
     /// ROWS are the agents of the project at ROOT at the time NOW, and the hub is AWAY or not: a picture's own
     /// (`drgnx scene`), with no hub.
     pub(crate) fn hold_made_agents(&mut self, root: PathBuf, rows: Rows, now: f64, away: bool) {
         let before = self.team.questions();
-        let mut feed = Feed::new(root, 0);
+        let mut feed = Feed::new(root.clone(), 0);
         if let Some(ask) = feed.next(&mut self.team.last) {
             feed.answered(ask.number, &Ok(rows));
         }
         let team = &mut self.team;
-        (team.feed, team.clock, team.away) = (Some(feed), Some(now), away);
+        team.feeds = BTreeMap::from([(root, feed)]);
+        (team.clock, team.away) = (Some(now), away);
         team.lost = away.then_some(now);
         // another feed can have the revision of the one before it
         team.counted = None;
@@ -377,8 +397,10 @@ impl App {
             self.team.lost = None;
         }
         let now = self.link.as_ref().and_then(Link::connection);
-        if let (Some(now), Some(feed)) = (now, self.team.feed.as_mut()) {
-            feed.connected(now);
+        if let Some(now) = now {
+            for feed in self.team.feeds.values_mut() {
+                feed.connected(now);
+            }
         }
         if now.is_some() {
             self.send_unsure();
@@ -394,31 +416,30 @@ impl App {
             return;
         };
         let team = &mut self.team;
-        let Some(feed) = team.feed.as_mut() else {
-            return;
-        };
-        let Some(Ask { number, ids }) = feed.next(&mut team.last) else {
-            return;
-        };
-        let mut params = json!({ "project": feed.root().to_string_lossy() });
-        if let Some(ids) = ids {
-            params["ids"] = json!(ids);
+        for feed in team.feeds.values_mut() {
+            let Some(Ask { number, ids }) = feed.next(&mut team.last) else {
+                continue;
+            };
+            let mut params = json!({ "project": feed.root().to_string_lossy() });
+            if let Some(ids) = ids {
+                params["ids"] = json!(ids);
+            }
+            let call = link.hub().call::<_, Rows>("agents/rows", &params, DEADLINE);
+            let link = link.clone();
+            let pool = link.pool().clone();
+            pool.spawn("app:agents-rows", async move {
+                let answer = call.await.map_err(|e| e.to_string());
+                link.tell(Msg::Agents(Box::new(Told(Got::Rows { number, answer }))));
+            })
+            .detach("a read of the agents ends with the hub's answer");
         }
-        let call = link.hub().call::<_, Rows>("agents/rows", &params, DEADLINE);
-        let link = link.clone();
-        let pool = link.pool().clone();
-        pool.spawn("app:agents-rows", async move {
-            let answer = call.await.map_err(|e| e.to_string());
-            link.tell(Msg::Agents(Box::new(Told(Got::Rows { number, answer }))));
-        })
-        .detach("a read of the agents ends with the hub's answer");
     }
 
     /// What a task of the panel told; whether something that shows changed.
     pub(crate) fn agents_told(&mut self, b: &saman::Blocking, told: &Told) -> bool {
         match &told.0 {
             Got::Changed(ids) => {
-                if let Some(feed) = self.team.feed.as_mut() {
+                for feed in self.team.feeds.values_mut() {
                     feed.changed(ids.clone());
                 }
                 self.shelves_changed();
@@ -426,7 +447,7 @@ impl App {
                 false
             }
             Got::Resync => {
-                if let Some(feed) = self.team.feed.as_mut() {
+                for feed in self.team.feeds.values_mut() {
                     feed.all();
                 }
                 self.shelves_changed();
@@ -435,7 +456,12 @@ impl App {
             }
             Got::Rows { number, answer } => {
                 let before = self.team.questions();
-                let taken = self.team.feed.as_mut().map(|f| f.answered(*number, answer));
+                // the feed that asked takes it; the others say nothing
+                let mut feeds = self.team.feeds.values_mut();
+                let taken = feeds.find_map(|f| match f.answered(*number, answer) {
+                    Taken::Nothing => None,
+                    taken => Some(taken),
+                });
                 match taken.unwrap_or(Taken::Nothing) {
                     Taken::Nothing => {}
                     Taken::Rows => {
@@ -594,7 +620,7 @@ impl App {
     /// the panel. While the hub is away nobody knows the number, so there is none. Whether the number changed.
     fn agents_need(&mut self) -> bool {
         let away = self.agents_away();
-        let now = self.team.feed.as_ref().map(|f| (f.revision(), away));
+        let now = (!self.team.feeds.is_empty()).then(|| (self.team.revisions(), away));
         let mut changed = false;
         if self.team.counted != now {
             self.team.counted = now;
@@ -695,14 +721,34 @@ impl App {
 }
 
 impl Team {
+    /// The rows of the agents of all open projects.
+    fn rows(&self) -> impl Iterator<Item = &AgentRow> {
+        self.feeds.values().flat_map(|f| f.rows())
+    }
+
+    /// The row of the agent SESSION, of whichever open project.
+    fn row(&self, session: &str) -> Option<&AgentRow> {
+        self.feeds.values().find_map(|f| f.row(session))
+    }
+
+    /// Whether the rows of every open project were read; false with none.
+    fn read(&self) -> bool {
+        !self.feeds.is_empty() && self.feeds.values().all(Feed::read)
+    }
+
+    /// Another number after each change of the rows of any project.
+    fn revisions(&self) -> u64 {
+        self.feeds.values().map(Feed::revision).sum()
+    }
+
     /// The questions that each session has now, with the number of its turn.
     fn questions(&self) -> BTreeMap<String, (u64, Vec<AskKey>)> {
-        let rows = self.feed.iter().flat_map(|f| f.rows());
-        rows.map(|r| {
-            let keys = r.requests.iter().map(|q| key_of(r, q)).collect();
-            (r.id.clone(), (r.turn, keys))
-        })
-        .collect()
+        self.rows()
+            .map(|r| {
+                let keys = r.requests.iter().map(|q| key_of(r, q)).collect();
+                (r.id.clone(), (r.turn, keys))
+            })
+            .collect()
     }
 
     /// New rows are here, and BEFORE are the questions of the old ones: what was done here and shows in them is not
@@ -732,9 +778,7 @@ impl Team {
             row.is_some_and(|(_, keys)| keys.contains(key))
         });
         let limits: BTreeSet<(u64, u64)> = self
-            .feed
-            .iter()
-            .flat_map(|f| f.rows())
+            .rows()
             .filter_map(view::limit_of)
             .map(|l| (l.card, l.limit.to_bits()))
             .collect();
@@ -743,15 +787,16 @@ impl Team {
 
     /// How many agents have not ended.
     fn live(&self) -> u64 {
-        let rows = self.feed.iter().flat_map(|f| f.rows());
-        let live = rows.filter(|r| !matches!(r.life, RowLife::Ended { .. }));
+        let live = self
+            .rows()
+            .filter(|r| !matches!(r.life, RowLife::Ended { .. }));
         live.count() as u64
     }
 
     /// The agents that need the user, by session and question, with their names.
     fn who_needs(&self) -> BTreeMap<AskKey, String> {
         let mut out = BTreeMap::new();
-        for line in rows::in_order(self.feed.iter().flat_map(|f| f.rows())) {
+        for line in rows::in_order(self.rows()) {
             if line.group != rows::Group::NeedYou {
                 continue;
             }

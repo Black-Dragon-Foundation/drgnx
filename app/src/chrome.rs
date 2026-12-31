@@ -710,6 +710,18 @@ impl ChromeDocs {
         Ok(())
     }
 
+    /// [`Chrome::open_menu`] of a list beside the typing: the keys stay where they are.
+    pub(crate) fn open_list(&mut self, e: &mut Engine, w: u64, rect: LpRect) -> villa::Result<()> {
+        self.close_menu(e, w);
+        let at = Placement { window: w, rect };
+        let i = self.docs.open(e, crate::menus::NAME, Args::new(), at)?;
+        self.docs.open_list_overlay(w, i);
+        if let Some(o) = self.open.get_mut(&w) {
+            o.menu = Some((i, rect));
+        }
+        Ok(())
+    }
+
     /// The menu over window W closes, and the keys go back to where they were.
     pub(crate) fn close_menu(&mut self, e: &mut Engine, w: u64) {
         if let Some((i, _)) = self.open.get_mut(&w).and_then(|o| o.menu.take()) {

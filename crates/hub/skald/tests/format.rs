@@ -493,6 +493,32 @@ fn a_pack_folder_is_checked_whole() {
 }
 
 #[test]
+fn a_folder_with_no_grammar_needs_no_highlights_and_may_have_none() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            b,
+            d.path(),
+            "pack.toml",
+            "schema = 1\npack = \"tsv\"\nversion = \"1\"\nname = \"TSV\"\nsummary = \"TSV support\"\nlicense = \"MIT\"\nmaintainers = [\"someone\"]\n\n[files]\nextensions = [\"tsv\"]\n\n[mode]\ngeneric = true\n",
+        );
+        let r = check_dir(b, d.path(), Source::Builtin, &Claims::default());
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+
+        write(b, d.path(), "queries/highlights.scm", "; none\n");
+        let r = check_dir(b, d.path(), Source::Builtin, &Claims::default());
+        assert!(
+            r.problems
+                .iter()
+                .any(|p| p.path == "queries/highlights.scm" && p.message.contains("no grammar")),
+            "{:?}",
+            r.problems
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_symlink_leaving_the_pack_is_refused() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();

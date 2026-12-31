@@ -441,7 +441,7 @@ impl App {
 
     /// The Explorer's rows that say a file is not saved, for a test: a file's name, or `name/` of a closed folder.
     pub fn unsaved_rows(&mut self) -> Vec<String> {
-        match &self.explorer {
+        match self.explorers.values().next() {
             Some(x) => x.unsaved_rows(&mut self.engine),
             None => Vec::new(),
         }
@@ -449,7 +449,7 @@ impl App {
 
     /// The Explorer's rows whose file is gone from the disk, for a test: their names.
     pub fn gone_rows(&mut self) -> Vec<String> {
-        match &self.explorer {
+        match self.explorers.values().next() {
             Some(x) => x.gone_rows(&mut self.engine),
             None => Vec::new(),
         }

@@ -179,6 +179,13 @@ impl App {
         .detach("a download is asked for once");
     }
 
+    /// The pages and the status bar show TOLD as the hub's answer, for a picture.
+    pub(crate) fn scene_ai(&mut self, told: TextModelAnswer) {
+        self.ai_model.told = Some(told);
+        self.sync_settings();
+        self.sync_chrome();
+    }
+
     /// What the row of `completion.ai` shows under its switch.
     pub(crate) fn ai_block(&self) -> Block {
         let m = self.ai_model.told.as_ref();

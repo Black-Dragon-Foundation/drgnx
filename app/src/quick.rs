@@ -100,7 +100,7 @@ impl App {
         {
             return;
         }
-        let Some(root) = self.open_projects.shown().map(|p| p.root().to_path_buf()) else {
+        let Some(root) = self.palette_root() else {
             self.quick_held("No project is open.".to_owned());
             return;
         };
@@ -162,15 +162,20 @@ impl App {
     }
 
     /// The rows are the files the Explorer holds, with NOTE under them (made once, not for each key).
+    fn palette_root(&self) -> Option<PathBuf> {
+        let at = self.palette.at.and_then(|os| self.project_at(os));
+        at.map(|p| p.root().to_path_buf())
+    }
+
     fn quick_held(&mut self, note: String) {
         if self.quick.held.as_ref() == Some(&note) {
             return;
         }
         self.quick.held = Some(note.clone());
-        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
-        let files = self
-            .explorer
-            .as_ref()
+        let root = self.palette_root();
+        let shown = self.palette.at.and_then(|os| self.explorers.get(&os));
+        let files = shown
+            .or_else(|| self.explorers.values().next())
             .map(crate::explorer::Explorer::held_files)
             .unwrap_or_default();
         self.card_files(root.as_deref(), &files, note);
@@ -228,7 +233,7 @@ impl App {
         }
         // the answer for what is typed now, in this card and this project: no other runs
         let query = self.palette_query();
-        let Some(root) = self.open_projects.shown().map(|p| p.root().to_path_buf()) else {
+        let Some(root) = self.palette_root() else {
             return filled;
         };
         let Some(result) = self.quick.current(&root, &query) else {

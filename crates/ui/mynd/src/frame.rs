@@ -130,7 +130,7 @@ impl Documents {
         // (a given one stays while an `autofocus` block still puts it there). A chosen focus whose block is gone keeps its
         // entry: it is nowhere until a click or a key moves it
         let over = self
-            .top_overlay(window)
+            .key_overlay(window)
             .and_then(|i| self.instance(i))
             .map(|x| x.root);
         let under = |r: BlockId| over.is_none_or(|top| r == top);

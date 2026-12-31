@@ -525,7 +525,7 @@ impl Team {
 
     /// Whether the question OPEN is still one.
     fn still(&self, open: &Open) -> bool {
-        let row = |session: &str| self.feed.as_ref().and_then(|f| f.row(session));
+        let row = |session: &str| self.row(session);
         match open {
             Open::End { session, .. } => {
                 row(session).is_some_and(|r| !matches!(r.life, RowLife::Ended { .. }))
@@ -564,7 +564,7 @@ impl App {
     /// What the panel of window OS keeps for the project ROOT.
     pub(crate) fn agents_kept(&self, os: u64, root: &Path, drawer: bool) -> Kept {
         let v = self.team.views.get(&os);
-        let mine = self.team.feed.as_ref().is_some_and(|f| f.root() == root);
+        let mine = self.feed_at(os).is_some_and(|f| f.root() == root);
         let now = mine.then(|| Left {
             tops: self.tops_kept(os),
             drafts: self.drafts_kept(),
@@ -661,7 +661,7 @@ impl App {
     pub(crate) fn sync_agents(&mut self) -> Changed {
         let after: i64 = self.settings().get(GROUP_AFTER).unwrap_or(10);
         let after = after.max(1) as usize;
-        let mut lines = None;
+        let mut lines = BTreeMap::new();
         let mut changed = Changed::Nothing;
         let windows: Vec<u64> = self.team.views.keys().copied().collect();
         for os in windows {
@@ -697,10 +697,10 @@ impl App {
         os: u64,
         v: &mut View,
         after: usize,
-        lines: &mut Option<Rc<Vec<Line>>>,
+        lines: &mut BTreeMap<PathBuf, Rc<Vec<Line>>>,
     ) -> bool {
         let group = list::panel(os);
-        let root = self.team.feed.as_ref().map(|f| f.root().to_path_buf());
+        let root = self.feed_at(os).map(|f| f.root().to_path_buf());
         let root = root.unwrap_or_default();
         if v.root != root {
             v.root = root;
@@ -723,7 +723,7 @@ impl App {
         }
         let away = self.agents_away();
         let mut stamp = Stamp {
-            feed: self.team.feed.as_ref().map(|f| f.revision()),
+            feed: self.feed_at(os).map(|f| f.revision()),
             team: self.team.revision,
             tick: self.team.tick,
             away,
@@ -735,12 +735,12 @@ impl App {
         if !v.dirty && v.stamp.as_ref() == Some(&stamp) {
             return false;
         }
-        let lines = lines.get_or_insert_with(|| {
-            let feed = self.team.feed.as_ref();
+        let lines = lines.entry(v.root.clone()).or_insert_with(|| {
+            let feed = self.team.feeds.get(&v.root);
             Rc::new(rows::in_order(feed.into_iter().flat_map(|f| f.rows())))
         });
         let lines = Rc::clone(lines);
-        let read = self.team.feed.as_ref().is_some_and(|f| f.read());
+        let read = self.team.feeds.get(&v.root).is_some_and(|f| f.read());
         if read {
             v.take_back(&lines);
         }
@@ -908,8 +908,7 @@ impl App {
 
     /// The name of the agent that manages ROW, when it is in the list.
     fn manager_of(&self, row: &AgentRow) -> Option<&str> {
-        let feed = self.team.feed.as_ref()?;
-        Some(feed.row(row.parent.as_deref()?)?.name.as_str())
+        Some(self.team.row(row.parent.as_deref()?)?.name.as_str())
     }
 
     fn agent_model(&self, line: &Line, away: bool, now: f64) -> AgentLine {
@@ -968,8 +967,9 @@ impl App {
         }
         page.counts = rows::counts(lines, false);
         page.counts_narrow = rows::counts(lines, true);
-        page.empty = lines.is_empty() && team.feed.as_ref().is_some_and(|f| f.read());
-        let others = team.feed.as_ref().map(|f| f.others()).unwrap_or_default();
+        let feed = team.feeds.get(&v.root);
+        page.empty = lines.is_empty() && feed.is_some_and(|f| f.read());
+        let others = feed.map(|f| f.others()).unwrap_or_default();
         if let Some(o) = others.first() {
             let name = std::path::Path::new(&o.folder).file_name();
             let name = name.map_or(o.folder.clone().into(), |n| n.to_string_lossy());

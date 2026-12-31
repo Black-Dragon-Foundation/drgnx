@@ -97,7 +97,8 @@ fn renders_at_s1_and_s2(n: usize) {
                 // a narrow window has no room for the docks: the pictures say what its status bar shows
                 let narrow = ["unkept", "notsaved", "strip", "drawer", "pack", "rulespage"]
                     .iter()
-                    .any(|s| name.contains(&format!("-{s}-narrow")));
+                    .any(|s| name.contains(&format!("-{s}-narrow")))
+                    || name.starts_with("settings-page-narrow");
                 // the question about a forgotten text has a small window in its picture
                 let (wide, high) = if narrow {
                     (640, 900)

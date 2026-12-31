@@ -6,55 +6,154 @@ use serde_json::json;
 use std::path::Path;
 
 use crate::common;
+use crate::explorer::Wire;
 use crate::pane::until_app;
 use crate::pieces::stored;
 
 const PAGE: &str = "![in](pic.png)\n\n![out](../out.png)\n\n![web](https://x.test/b.png)\n";
+const ONE: &str = "![in](pic.png)\n";
 
-/// A PNG file of two pixels side by side.
-fn two_pixels(b: &saman::Blocking, at: &Path) {
+/// A PNG file of WIDE by HIGH pixels; with no PIXELS, its header only.
+fn png_file(wide: u32, high: u32, pixels: bool) -> Vec<u8> {
     let mut out = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut out, 2, 1);
+        let mut encoder = png::Encoder::new(&mut out, wide, high);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().unwrap();
-        writer.write_image_data(&[255, 0, 0, 0, 255, 0]).unwrap();
+        if pixels {
+            let data = vec![128; (wide * high * 3) as usize];
+            writer.write_image_data(&data).unwrap();
+        }
     }
-    eitri::fs::write(b, at, out).unwrap();
+    out
 }
 
-/// The page of [`PAGE`], with the hub's word WORD on each file, after its pictures say what IN and OUT they are.
-fn shows(word: &str, inside: &str) {
+fn put(b: &saman::Blocking, dir: &Path, name: &str, bytes: Vec<u8>) {
+    eitri::fs::write(b, dir.join(name), bytes).unwrap();
+}
+
+/// Runs TEST on an editor with the page TEXT in a project that has the picture `pic.png` of 2 by 1; the hub's word on
+/// each file is WORD. TEST gets the stub and the folder that holds the project `proj`.
+fn with_page(
+    text: &str,
+    word: &str,
+    test: impl FnOnce(&saman::Blocking, &saman::Executor, &Path, &mut Wire, &mut App),
+) {
     saman::entry(|b| {
         let rt = saman::Executor::new(2).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let (stub, mut app) = stored(b, &rt, dir.path(), ("a.md", PAGE));
+        let (mut stub, mut app) = stored(b, &rt, dir.path(), ("a.md", text));
         stub.answer("files/private", json!({ "files": [word, word] }));
-        two_pixels(b, &dir.path().join("proj").join("pic.png"));
-        two_pixels(b, &dir.path().join("out.png"));
-        app.press(1, "view.as-page", None);
-        let want = [
-            ("../out.png", "This picture is outside the project."),
-            ("pic.png", inside),
-        ]
-        .map(|(to, said)| (to.to_owned(), said.to_owned()));
-        until_app(b, &rt, &mut app, |app: &mut App| {
-            common::turn(app, b, 1);
-            common::draw(app, b, 1);
-            app.page_pictures(1) == want
-        });
+        put(b, &dir.path().join("proj"), "pic.png", png_file(2, 1, true));
+        test(b, &rt, dir.path(), &mut stub, &mut app);
         drop((stub, app, rt));
     })
     .unwrap();
 }
 
+/// Turns and draws until each picture of the page says WANT: its target, and its size or why not.
+fn until_pictures(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, want: &[(&str, &str)]) {
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(to, said)| ((*to).to_owned(), (*said).to_owned()))
+        .collect();
+    until_app(b, rt, app, |app: &mut App| {
+        common::turn(app, b, 1);
+        common::draw(app, b, 1);
+        app.page_pictures(1) == want
+    });
+}
+
+/// Whether a request that the stub got names TEXT.
+fn asked_about(stub: &mut Wire, text: &str) -> bool {
+    let mut found = false;
+    while let Some(request) = stub.try_next() {
+        found |= request.to_string().contains(text);
+    }
+    found
+}
+
 #[test]
-fn a_picture_of_the_project_is_drawn_and_one_outside_it_is_not_read() {
-    shows("normal", "2x1");
+fn a_picture_of_the_project_is_drawn_and_one_outside_it_or_on_the_web_is_not_read() {
+    with_page(PAGE, "normal", |b, rt, dir, stub, app| {
+        put(b, dir, "out.png", png_file(2, 1, true));
+        app.press(1, "view.as-page", None);
+        let want = [
+            ("../out.png", "This picture is outside the project."),
+            ("pic.png", "2x1"),
+        ];
+        until_pictures(b, rt, app, &want);
+        assert!(!asked_about(stub, "x.test"), "the web address");
+    });
 }
 
 #[test]
 fn a_private_picture_is_not_read() {
-    shows("ignored", "This file is private.");
+    with_page(ONE, "ignored", |b, rt, _, _, app| {
+        app.press(1, "view.as-page", None);
+        until_pictures(b, rt, app, &[("pic.png", "This file is private.")]);
+    });
+}
+
+#[test]
+fn a_file_over_a_limit_or_broken_says_why() {
+    let text = "![a](broken.png)\n\n![b](large.png)\n\n![c](wide.png)\n";
+    with_page(text, "normal", |b, rt, dir, _, app| {
+        let proj = dir.join("proj");
+        let mut broken = png_file(2, 1, false);
+        broken.truncate(12);
+        put(b, &proj, "broken.png", broken);
+        put(b, &proj, "large.png", vec![0; (32 << 20) + 1]);
+        put(b, &proj, "wide.png", png_file(8_000, 6_000, false));
+        app.press(1, "view.as-page", None);
+        let want = [
+            ("broken.png", "The file is broken."),
+            ("large.png", "The file is larger than 32 MB."),
+            ("wide.png", "The picture has too many pixels."),
+        ];
+        until_pictures(b, rt, app, &want);
+    });
+}
+
+#[test]
+fn a_picture_that_changes_is_shown_again() {
+    with_page(ONE, "normal", |b, rt, dir, _, app| {
+        app.press(1, "view.as-page", None);
+        until_pictures(b, rt, app, &[("pic.png", "2x1")]);
+        put(b, &dir.join("proj"), "pic.png", png_file(4, 2, true));
+        until_pictures(b, rt, app, &[("pic.png", "4x2")]);
+    });
+}
+
+#[test]
+fn a_picture_is_not_read_while_the_hub_is_away_and_is_asked_for_again() {
+    with_page(ONE, "normal", |b, rt, _, stub, app| {
+        stub.hold("files/private");
+        app.press(1, "view.as-page", None);
+        let seen = std::cell::RefCell::new(&mut *stub);
+        until_app(b, rt, app, |app: &mut App| {
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+            asked_about(&mut seen.borrow_mut(), "pic.png")
+        });
+        let unread = vec![("pic.png".to_owned(), String::new())];
+        assert_eq!(app.page_pictures(1), unread);
+        stub.drop_connection();
+        stub.answer("files/private", json!({ "files": ["normal", "normal"] }));
+        until_pictures(b, rt, app, &[("pic.png", "2x1")]);
+    });
+}
+
+#[test]
+fn the_pixels_of_a_picture_out_of_view_are_given_back() {
+    let text = format!("![in](pic.png)\n\n{}", "A line.\n\n".repeat(200));
+    with_page(&text, "normal", |b, rt, _, _, app| {
+        app.press(1, "view.as-page", None);
+        until_pictures(b, rt, app, &[("pic.png", "2x1")]);
+        common::wheel(app, b, 1, (720.0, 450.0), 100_000.0, 0);
+        until_pictures(b, rt, app, &[("pic.png", "")]);
+        common::wheel(app, b, 1, (720.0, 450.0), -100_000.0, 0);
+        until_pictures(b, rt, app, &[("pic.png", "2x1")]);
+    });
 }

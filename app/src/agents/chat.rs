@@ -498,7 +498,7 @@ impl App {
     /// The line at the top of each conversation in the panel of window OS, but for those whose agent is gone.
     pub(super) fn tops_kept(&self, os: u64) -> Vec<(String, String)> {
         let place = Place::Dock(os);
-        let (Some(c), Some(feed)) = (self.team.chats.get(place), &self.team.feed) else {
+        let (Some(c), Some(feed)) = (self.team.chats.get(place), self.feed_at(os)) else {
             return Vec::new();
         };
         let open = c.now().filter(|s| c.session.as_deref() == Some(*s));
@@ -703,7 +703,7 @@ impl App {
     /// The title of the conversation of SESSION in tab TAB: what its agent does, else the agent's name. None: the agent is not
     /// known, and the tab does not show.
     fn talk_title(&self, tab: TabId, session: &str) -> Option<String> {
-        if let Some(row) = self.team.feed.as_ref().and_then(|f| f.row(session)) {
+        if let Some(row) = self.team.row(session) {
             let task = rows::plain(row.task.as_deref().unwrap_or_default());
             return Some(if task.is_empty() {
                 row.name.clone()
@@ -748,7 +748,7 @@ impl App {
                 let Some(Pick::Agent(id)) = v.pick() else {
                     return None;
                 };
-                let row = self.team.feed.as_ref()?.row(id)?;
+                let row = self.feed_at(os)?.row(id)?;
                 (!row.outside).then(|| id.clone())
             }
         }
@@ -772,7 +772,7 @@ impl App {
         }
         let open = session.is_some() && (tab || c.session == session);
         let row = session.as_ref();
-        let row = row.and_then(|s| self.team.feed.as_ref()?.row(s)).cloned();
+        let row = row.and_then(|s| self.team.row(s)).cloned();
         self.read_talk(place, c, open);
         let mut changed = self.sync_lines(place, c, open, row.as_ref());
         if open && let Some(row) = &row {
@@ -1064,7 +1064,7 @@ impl App {
         };
         let away = self.agents_away();
         page.open = open;
-        let known = self.team.feed.as_ref().is_some_and(|f| f.read());
+        let known = self.team.read();
         let row = row.filter(|_| c.past.is_none());
         let Some(row) = row else {
             page.who = Keep(match &c.past {
@@ -1306,7 +1306,7 @@ impl App {
     /// The keys go to the field of PLACE, or to its lines when it has none.
     pub(super) fn keys_to_chat(&mut self, place: Place) {
         let session = self.session_at(place);
-        let row = session.and_then(|s| self.team.feed.as_ref()?.row(&s));
+        let row = session.and_then(|s| self.team.row(&s));
         // its text can still be on its way from the disk
         let writes = row.is_some_and(drafts::takes_text);
         let Some(c) = self.team.chats.all.get(&place) else {
@@ -1446,7 +1446,7 @@ impl App {
                 let BlockBody::Edit { path, .. } = body.as_ref() else {
                     return Ok(());
                 };
-                let row = self.team.feed.as_ref().and_then(|f| f.row(&talk.session));
+                let row = self.team.row(&talk.session);
                 let folder = row.map(|r| Path::new(&r.folder).to_path_buf());
                 let path = folder.unwrap_or_default().join(path);
                 self.open_for_user(c.os, &path, How::Pin)?;
@@ -1632,7 +1632,7 @@ impl App {
 
     /// The first message that waits in the queue of SESSION does not wait any more; EDIT: it goes back into the field.
     fn unqueue(&self, os: u64, session: &str, edit: bool) -> villa::Result<()> {
-        let row = self.team.feed.as_ref().and_then(|f| f.row(session));
+        let row = self.team.row(session);
         let Some(first) = row.and_then(|r| r.queue.first()) else {
             return Ok(());
         };

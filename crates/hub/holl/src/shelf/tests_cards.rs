@@ -95,6 +95,8 @@ fn a_changed_language_of_the_download_says_that_a_newer_one_exists() {
         for id in ["own", "two"] {
             write(b, &texts, id, "2", "[\"serve\"]");
         }
+        // the broken text of one stops no other, in whatever order the folders are listed
+        skald::adopt::compare(b, &data, &config, &release).unwrap();
         assert_eq!(newer(&start()), said(true));
     })
     .unwrap();

@@ -156,7 +156,7 @@ fn on_a_rust_file(
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
-        let (mut stub, mut app, file) = started(b, &rt, dir.path(), ("main.rs", b"\n", false));
+        let (mut stub, mut app, file) = started(b, &rt, dir.path(), ("main.rs", b"", false));
         answered_by_the_test(&stub);
         read_done(b, &rt, &mut app, &file);
         let view = views(&mut app)[0];
@@ -268,7 +268,8 @@ fn ai_text_is_asked_only_when_on_and_one_key_takes_it() {
 fn tab_takes_ai_text_after_text_and_indents_on_a_line_of_blanks() {
     on_a_rust_file(|b, rt, stub, app| {
         ai_on(app, b);
-        typed(app, b, "  ");
+        // one space: each typed character asks, and the answer is for the last question
+        typed(app, b, " ");
         offered((b, rt), stub, app, "done();");
         press(app, b, Named::Tab);
         assert_eq!(app.offer_words(1), None);

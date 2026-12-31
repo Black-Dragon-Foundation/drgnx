@@ -74,6 +74,8 @@ run!(
         assert_eq!(app.window_rows(1), ["", "alpha"]);
         // C-g drops the first key of a chord: C-s alone saves nothing
         keys(&mut app, b, &["C-x", "C-g", "C-s"]);
+        // C-s alone is the search of this profile: C-g closes its card
+        keys(&mut app, b, &["C-g"]);
         assert_eq!(on_disk(b, &file), "alpha\nbeta\n");
         keys(&mut app, b, &["C-x", "C-s"]);
         until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());

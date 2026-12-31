@@ -639,7 +639,7 @@ impl App {
             return self.press(os, &cmd.to_string(), arg);
         }
         // 6. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
-        let typed_before = self.explorer_query();
+        let typed_before = self.explorer_query(os);
         let palette_before = self.palette_query();
         let handled = self.docs.documents().key(b, &mut self.engine, os, ev);
         if handled == Handled::Yes {
@@ -721,7 +721,7 @@ impl App {
         if matches!(text, TextEv::Commit(_)) {
             self.quick.enter = false;
         }
-        let (typed_before, palette_before) = (self.explorer_query(), self.palette_query());
+        let (typed_before, palette_before) = (self.explorer_query(os), self.palette_query());
         self.docs
             .documents()
             .text_input(b, &mut self.engine, os, text);
@@ -893,7 +893,7 @@ impl App {
                 Ok(self.all_dirty())
             }
             "explorer.filter" | "explorer.toggle-changed" | "explorer.collapse-all" => {
-                if self.explorer.is_none() {
+                if self.explorers.is_empty() {
                     return Err(villa::Error::invalid(
                         "No project is open: there is no Explorer.",
                     ));

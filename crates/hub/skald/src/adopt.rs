@@ -223,8 +223,14 @@ fn parsers(
     let Some(mut entry) = record.get(id).cloned() else {
         return Ok(false);
     };
-    let manifest =
-        dir::manifest_of(b, &store::folder(data, id, &entry.hash)).map_err(|e| said(e.message))?;
+    // a text that the user broke stays as it is, and stops no other language
+    let manifest = match dir::manifest_of(b, &store::folder(data, id, &entry.hash)) {
+        Ok(manifest) => manifest,
+        Err(e) => {
+            tracing::warn!("extensions: {id}: {}", e.message);
+            return Ok(false);
+        }
+    };
     let mut took = false;
     for grammar in &manifest.grammars {
         let Some(commit) = grammar

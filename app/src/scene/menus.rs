@@ -127,7 +127,7 @@ fn project(app: &mut App, root: &Path, agents: &str) -> villa::Result<()> {
             vec![item("gateway.rs", false, ""), item("ledger.rs", false, "")],
         ),
     ];
-    if let Some(x) = app.explorer.as_mut() {
+    if let Some(x) = app.explorers.values_mut().next() {
         for (dir, entries) in folders {
             x.open_folder(dir.clone());
             let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);

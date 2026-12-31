@@ -123,6 +123,8 @@ pub(crate) struct Input {
 pub(crate) struct Overlay {
     pub instance: crate::block::InstanceId,
     pub back: Option<Focus>,
+    /// A list beside the typing: the keys stay where they are, and only the pointer and Tab are its own.
+    pub list: bool,
 }
 
 /// A window's focused block, and who put the focus there (docs/develop/ui.md, "given" and "chosen").

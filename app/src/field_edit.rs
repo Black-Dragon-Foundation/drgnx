@@ -227,7 +227,7 @@ impl App {
         os: u64,
         write: impl FnOnce(&mut mynd::Documents, &mut tafl::Engine),
     ) -> Changed {
-        let (typed_before, palette_before) = (self.explorer_query(), self.palette_query());
+        let (typed_before, palette_before) = (self.explorer_query(os), self.palette_query());
         self.quick.enter = false;
         write(self.docs.documents(), &mut self.engine);
         self.explorer_filtered(os, &typed_before);

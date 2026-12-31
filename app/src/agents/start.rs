@@ -6,7 +6,7 @@
 //! nobody knows the end is asked again with the same one. The message goes out of the form only when the agent is there.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -174,12 +174,19 @@ pub(super) struct Starts {
     runs: BTreeMap<PathBuf, Run>,
     /// The last start that failed: the agent, and its own words.
     failed: BTreeMap<PathBuf, (String, String)>,
-    known: Option<Known>,
-    /// A form opened since the agents were read: they are read again.
-    again: bool,
-    /// The number of the question for them that is on its way, and its connection.
-    flight: Option<(u64, u64)>,
+    /// What the hub said of each project that was asked, by its folder.
+    known: BTreeMap<PathBuf, Known>,
+    /// The projects whose form opened since the agents were read: they are read again.
+    again: BTreeSet<PathBuf>,
+    /// The question of each project that is on its way: its number and its connection.
+    flight: BTreeMap<PathBuf, (u64, u64)>,
     field: u64,
+}
+
+/// What the form of one window offers: what the hub said of the window's project, and what was chosen in the form.
+struct Offer<'a> {
+    known: Option<&'a Known>,
+    form: Option<&'a Form>,
 }
 
 impl Starts {
@@ -189,20 +196,31 @@ impl Starts {
         all.any(|f| f.core.field.get() == Some(view))
     }
 
-    /// Whether VIEW is the place of the first message of a form.
-    fn has_cell(&self, view: &Rc<Cell<Option<Obj<ViewModel>>>>) -> bool {
-        let mut all = self.forms.values();
-        all.any(|f| Rc::ptr_eq(&f.core.field, view))
+    /// The window of the form whose first message is in VIEW.
+    fn window_of(&self, view: &Rc<Cell<Option<Obj<ViewModel>>>>) -> Option<u64> {
+        let mut all = self.forms.iter();
+        all.find(|(_, f)| Rc::ptr_eq(&f.core.field, view))
+            .map(|(os, _)| *os)
     }
 
-    fn profiles(&self) -> &[ProfileRow] {
-        let known = self.known.as_ref().and_then(|k| k.list.as_ref().ok());
+    /// What the form of window OS offers in the project at ROOT; nothing with none.
+    fn offer(&self, os: u64, root: Option<&Path>) -> Offer<'_> {
+        Offer {
+            known: root.and_then(|r| self.known.get(r)),
+            form: self.forms.get(&os),
+        }
+    }
+}
+
+impl<'a> Offer<'a> {
+    fn profiles(&self) -> &'a [ProfileRow] {
+        let known = self.known.and_then(|k| k.list.as_ref().ok());
         known.map_or(&[], |p| &p.profiles)
     }
 
     /// Why the agent P cannot start, as the hub said it.
     fn lacks(&self, p: &ProfileRow) -> Option<Problem> {
-        let known = self.known.as_ref().and_then(|k| k.list.as_ref().ok())?;
+        let known = self.known.and_then(|k| k.list.as_ref().ok())?;
         let name = self.name(p);
         if p.installed
             && let Some(why) = &p.no_sign_in
@@ -225,37 +243,37 @@ impl Starts {
         }
     }
 
-    fn folders(&self) -> &[StartFolder] {
-        let known = self.known.as_ref().and_then(|k| k.list.as_ref().ok());
+    fn folders(&self) -> &'a [StartFolder] {
+        let known = self.known.and_then(|k| k.list.as_ref().ok());
         known.map_or(&[], |p| &p.folders)
     }
 
-    /// The agent that the form of window OS starts.
-    fn agent(&self, os: u64) -> Option<&ProfileRow> {
+    /// The agent that the form starts.
+    fn agent(&self) -> Option<&'a ProfileRow> {
         let all = self.profiles();
-        let chosen = self.forms.get(&os).and_then(|f| f.agent.as_ref());
+        let chosen = self.form.and_then(|f| f.agent.as_ref());
         let chosen = chosen.and_then(|c| all.iter().find(|p| p.name == *c));
         chosen
             .or_else(|| all.iter().find(|p| p.default))
             .or_else(|| all.first())
     }
 
-    /// The folder that the agent of the form of window OS works in.
-    fn folder(&self, os: u64) -> Option<&StartFolder> {
+    /// The folder that the agent of the form works in.
+    fn folder(&self) -> Option<&'a StartFolder> {
         let all = self.folders();
         // a folder that was chosen and is not of the project stands for no other one
-        if let Some(chosen) = self.chosen_folder(os) {
+        if let Some(chosen) = self.chosen_folder() {
             return all.iter().find(|f| f.path == chosen);
         }
         all.iter().find(|f| f.last).or_else(|| all.first())
     }
 
-    fn chosen_folder(&self, os: u64) -> Option<&str> {
-        self.forms.get(&os).and_then(|f| f.folder.as_deref())
+    fn chosen_folder(&self) -> Option<&'a str> {
+        self.form.and_then(|f| f.folder.as_deref())
     }
 
     /// The own name of the agent P, when another one starts the same program and the name says more than the program's.
-    fn own_name<'a>(&self, p: &'a ProfileRow) -> Option<&'a str> {
+    fn own_name<'p>(&self, p: &'p ProfileRow) -> Option<&'p str> {
         let same = self.profiles().iter().filter(|o| o.word == p.word).count();
         let more = same > 1 && !p.name.eq_ignore_ascii_case(&p.word);
         more.then_some(p.name.as_str())
@@ -615,7 +633,9 @@ impl App {
         }
         self.team.starts.forms = forms;
         let starts = &mut self.team.starts;
-        (starts.known, starts.flight) = (None, None);
+        starts.known.clear();
+        starts.flight.clear();
+        starts.again.clear();
     }
 
     /// The documents were made again: the views of the old ones are gone.
@@ -657,16 +677,19 @@ impl App {
         }
     }
 
-    /// The name of the draft of the open project's form.
-    fn start_key_of(&self) -> Option<String> {
-        let feed = self.team.feed.as_ref()?;
-        Some(format!("{NEW}{}", feed.root().display()))
+    /// The folder of the project whose agents the form of window OS starts.
+    fn start_root(&self, os: u64) -> Option<PathBuf> {
+        Some(self.feed_at(os)?.root().to_path_buf())
+    }
+
+    /// The name of the draft of the form of window OS.
+    fn start_key_of(&self, os: u64) -> Option<String> {
+        Some(format!("{NEW}{}", self.start_root(os)?.display()))
     }
 
     /// The draft of the form whose field is to be in VIEW.
     pub(super) fn start_draft(&self, view: &Rc<Cell<Option<Obj<ViewModel>>>>) -> Option<String> {
-        let key = self.start_key_of()?;
-        self.team.starts.has_cell(view).then_some(key)
+        self.start_key_of(self.team.starts.window_of(view)?)
     }
 
     /// "New agent" opens in window OS, with the keys in the message.
@@ -675,13 +698,15 @@ impl App {
         if self.team.chats.reads(os) {
             self.close_talk(os);
         }
-        self.team.starts.again = true;
+        let root = self.start_root(os);
         // a folder of before that is not one of the project's is not kept for a new form
-        let starts = &mut self.team.starts;
-        let lost = starts.chosen_folder(os).is_some_and(|c| {
-            let all = starts.folders();
+        let offer = self.team.starts.offer(os, root.as_deref());
+        let lost = offer.chosen_folder().is_some_and(|c| {
+            let all = offer.folders();
             !all.is_empty() && all.iter().all(|f| f.path != c)
         });
+        let starts = &mut self.team.starts;
+        starts.again.extend(root);
         if let Some(f) = starts.forms.get_mut(&os).filter(|_| lost) {
             f.folder = None;
         }
@@ -705,10 +730,12 @@ impl App {
         let Some(mut f) = self.team.starts.forms.remove(&os) else {
             return false;
         };
-        let key = self.start_key_of().filter(|_| open);
+        let key = self.start_key_of(os).filter(|_| open);
         let mut page = blank_page();
         if let Some(key) = key {
-            self.ask_profiles();
+            if let Some(root) = self.start_root(os) {
+                self.ask_profiles(&root);
+            }
             let doc = self.draft_doc(&key);
             let of = doc.map(|d| (key.clone(), d));
             let had = f.core.field.get().is_some()
@@ -745,19 +772,21 @@ impl App {
     fn start_page(&self, os: u64, page: &mut StartPage) {
         let away = self.agents_away();
         let starts = &self.team.starts;
-        let root = self.team.feed.as_ref().map(|f| f.root());
+        let root = self.start_root(os);
+        let root = root.as_deref();
         let run = root.and_then(|r| starts.runs.get(r));
         let failed = root.and_then(|r| starts.failed.get(r));
-        if let Some(Known { list: Err(why), .. }) = &starts.known {
+        let offer = starts.offer(os, root);
+        if let Some(Known { list: Err(why), .. }) = offer.known {
             page.problem = Keep(Some(Problem::Unread(why.clone())));
         }
-        let Some(p) = starts.agent(os) else {
+        let Some(p) = offer.agent() else {
             return;
         };
-        let name = starts.name(p);
-        page.agent = Keep(Some(starts.agent_words(p)));
-        let folder = starts.folder(os);
-        page.folder = Keep(folder.map(|f| starts.folder_words(f)));
+        let name = offer.name(p);
+        page.agent = Keep(Some(offer.agent_words(p)));
+        let folder = offer.folder();
+        page.folder = Keep(folder.map(|f| offer.folder_words(f)));
         let failed = failed.filter(|(of, _)| *of == p.name);
         page.problem = Keep(match (run, failed) {
             (Some(r), _) if r.unsure => Some(Problem::Unsure(name)),
@@ -766,15 +795,15 @@ impl App {
                 let signs = steps::asks_to_sign_in(words);
                 Some(Problem::Failed(name, words.clone(), signs))
             }
-            (None, None) => starts.lacks(p),
+            (None, None) => offer.lacks(p),
         });
-        let own = starts.folders().first();
+        let own = offer.folders().first();
         let own = own.zip(folder).is_some_and(|(o, f)| o.path == f.path);
         if own && page.problem.0.is_none() {
             page.hint = "It works in your folder. You see its changes at once.".to_owned();
         }
-        let lost = starts.chosen_folder(os).filter(|_| folder.is_none());
-        if let Some(lost) = lost.filter(|_| !starts.folders().is_empty()) {
+        let lost = offer.chosen_folder().filter(|_| folder.is_none());
+        if let Some(lost) = lost.filter(|_| !offer.folders().is_empty()) {
             page.hint = format!("{lost} is not a folder of this project. Choose a folder.");
         }
         let words = match (run, failed) {
@@ -785,33 +814,30 @@ impl App {
         page.start = Keep(StartButton {
             words: words.to_owned(),
             on: !away
-                && starts.lacks(p).is_none()
+                && offer.lacks(p).is_none()
                 && folder.is_some()
                 && page.field > 0
                 && run.is_none_or(|r| r.unsure),
         });
     }
 
-    /// The hub is asked which agents can start here, when that is not known on this connection.
-    fn ask_profiles(&mut self) {
+    /// The hub is asked which agents can start in the project at ROOT, when that is not known on this connection.
+    fn ask_profiles(&mut self, root: &Path) {
         let link = self.link.as_ref();
         let Some((link, now)) = link.and_then(|l| Some((l.clone(), l.connection()?))) else {
             return;
         };
         let starts = &mut self.team.starts;
-        let known = starts.known.as_ref().is_some_and(|k| k.connection == now);
-        let asked = starts.flight.is_some_and(|(_, on)| on == now);
-        let Some(feed) = self.team.feed.as_ref() else {
-            return;
-        };
-        if asked || known && !starts.again {
+        let known = starts.known.get(root).is_some_and(|k| k.connection == now);
+        let asked = starts.flight.get(root).is_some_and(|(_, on)| *on == now);
+        if asked || known && !starts.again.contains(root) {
             return;
         }
         self.team.last += 1;
         let number = self.team.last;
-        starts.again = false;
-        starts.flight = Some((number, now));
-        let params = json!({ "project": feed.root().to_string_lossy() });
+        starts.again.remove(root);
+        starts.flight.insert(root.to_path_buf(), (number, now));
+        let params = json!({ "project": root.to_string_lossy() });
         let call = link
             .hub()
             .call::<_, Profiles>("agents/profiles", &params, DEADLINE);
@@ -827,13 +853,15 @@ impl App {
     /// The ANSWER to the question NUMBER for the agents that can start.
     pub(super) fn profiles_told(&mut self, number: u64, answer: &Result<Profiles, String>) {
         let starts = &mut self.team.starts;
-        let Some((_, connection)) = starts.flight.take_if(|(n, _)| *n == number) else {
+        let mut all = starts.flight.iter();
+        let Some(root) = all.find(|(_, (n, _))| *n == number).map(|(r, _)| r.clone()) else {
             return;
         };
-        starts.known = Some(Known {
-            connection,
-            list: answer.clone(),
-        });
+        let Some((_, connection)) = starts.flight.remove(&root) else {
+            return;
+        };
+        let list = answer.clone();
+        starts.known.insert(root, Known { connection, list });
         for v in self.team.views.values_mut() {
             v.dirty = true;
         }
@@ -841,30 +869,34 @@ impl App {
 
     /// The agents that a picture can start, with no hub.
     pub(crate) fn hold_made_profiles(&mut self, list: Profiles) {
-        let connection = 0;
-        let list = Ok(list);
-        self.team.starts.known = Some(Known { connection, list });
+        for root in self.team.feeds.keys() {
+            let (connection, list) = (0, Ok(list.clone()));
+            let known = Known { connection, list };
+            self.team.starts.known.insert(root.clone(), known);
+        }
         self.sync_agents();
     }
 
     /// The start of a picture failed, and the agent said WORDS.
     pub(crate) fn hold_made_failure(&mut self, agent: &str, words: &str) {
-        if let Some(root) = self.team.feed.as_ref().map(|f| f.root().to_path_buf()) {
+        for root in self.team.feeds.keys() {
             let failed = (agent.to_owned(), words.to_owned());
-            self.team.starts.failed.insert(root, failed);
+            self.team.starts.failed.insert(root.clone(), failed);
         }
         self.sync_agents();
     }
 
     /// The agents are read again after a read that failed.
     pub(super) fn read_profiles_again(&mut self) {
-        self.team.starts.again = true;
+        let starts = &mut self.team.starts;
+        starts.again.extend(starts.known.keys().cloned());
     }
 
     /// What the field OF of the form of window OS can be; nothing while the form does not show.
     pub(crate) fn start_options(&self, os: u64, of: Chooses) -> Vec<(String, Chosen)> {
         if self.agents_side(os) == Some(Side::New) {
-            self.team.starts.options(of)
+            let root = self.start_root(os);
+            self.team.starts.offer(os, root.as_deref()).options(of)
         } else {
             Vec::new()
         }
@@ -901,26 +933,27 @@ impl App {
 
     /// The letters of the agent that the form of window OS has.
     pub(super) fn start_sign(&self, os: u64) -> Option<String> {
-        Some(self.team.starts.agent(os)?.sign.clone())
+        let root = self.start_root(os);
+        let offer = self.team.starts.offer(os, root.as_deref());
+        Some(offer.agent()?.sign.clone())
     }
 
     /// The agent of the form in window OS starts, once: while a start of this project is on its way, another press does
     /// nothing, and one of which nobody knows the end is asked again as it was.
     pub(super) fn start_agent(&mut self, os: u64) -> villa::Result<()> {
         let invalid = |why: &str| villa::Error::invalid(why);
-        let feed = self.team.feed.as_ref();
-        let root = feed.map(|f| f.root().to_path_buf());
+        let root = self.start_root(os);
         let root = root.ok_or_else(|| invalid("No project is open: there are no agents."))?;
         match self.team.starts.runs.get(&root) {
             Some(r) if !r.unsure => return Ok(()),
             Some(_) => return self.ask_start(&root),
             None => {}
         }
-        let starts = &self.team.starts;
-        let p = starts.agent(os);
+        let offer = self.team.starts.offer(os, Some(&root));
+        let p = offer.agent();
         let p = p.ok_or_else(|| invalid("The agents that can start are not read yet."))?;
-        if let Some(problem) = starts.lacks(p) {
-            let name = starts.name(p);
+        if let Some(problem) = offer.lacks(p) {
+            let name = offer.name(p);
             return Err(villa::Error::invalid(match problem {
                 Problem::NoKey(_, provider) => format!("drgnx has no key for {provider}."),
                 Problem::NoSignIn(..) => format!("{name} cannot sign in."),
@@ -928,7 +961,7 @@ impl App {
             }));
         }
         let profile = p.name.clone();
-        let folder = starts.folder(os).map(|f| f.path.clone());
+        let folder = offer.folder().map(|f| f.path.clone());
         let folder = folder.ok_or_else(|| invalid("There is no folder to work in."))?;
         let key = format!("{NEW}{}", root.display());
         let doc = self.team.drafts.doc(&key);
@@ -1024,7 +1057,7 @@ impl App {
         let Some(run) = runs.remove(root) else {
             return;
         };
-        let here = self.team.feed.as_ref().is_some_and(|f| f.root() == root);
+        let here = self.feed_at(run.os).is_some_and(|f| f.root() == root);
         let key = format!("{NEW}{}", root.display());
         match result {
             Ok(started) if here => {

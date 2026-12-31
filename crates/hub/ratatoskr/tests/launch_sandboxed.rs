@@ -359,12 +359,23 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     );
     let provider = json!({"a": {"kind": "anthropic", "url": format!("http://127.0.0.1:{port}"),
                                 "caps": ["chat"], "messages": true}});
-    c.call(
-        "config/settings",
-        json!({"overrides": [{"name": "ai.providers", "source": "row", "value": provider}]}),
-        within,
-    )
-    .expect("the provider table");
+    let set = c
+        .call(
+            "config/settings",
+            json!({"overrides": [{"name": "ai.providers", "source": "row", "value": provider}]}),
+            within,
+        )
+        .expect("the provider table");
+    // the providers are a trust key: the hub holds the change until the user allows it
+    let id = set["pending"][0]["id"].as_str().expect("held");
+    let allowed = c
+        .call(
+            "config/settings-confirm",
+            json!({"id": id, "allow": true}),
+            within,
+        )
+        .expect("the user's answer");
+    assert_eq!(allowed["applied"], true, "{allowed}");
     c.call(
         "mcp/session",
         json!({"agent": "s-0000000a", "sid": "S1", "cwd": fx.p("wt"), "owner": me}),

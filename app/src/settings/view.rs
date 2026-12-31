@@ -427,6 +427,10 @@ impl App {
         };
         self.setpages.open.insert(tab, view);
         self.read_settings(tab);
+        // the open command ran before the page was made: its search takes the keys now, when nothing else has them
+        if self.current_tab(os) == Some(TabId(tab)) && self.keys_free(os, false) {
+            self.keys_to_settings(os, TabId(tab));
+        }
     }
 
     /// Tab TAB is gone, and its page with it.
