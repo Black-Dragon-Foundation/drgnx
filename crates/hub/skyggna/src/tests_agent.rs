@@ -7,6 +7,73 @@ use super::agent::{Predicate, action_of, may_remove, offer, passes, predicate, s
 use super::fork::{RunEnd, Watch};
 use runstav::methods::matrix::Action;
 use serde_json::json;
+use std::collections::BTreeSet;
+
+#[test]
+fn a_debug_read_gives_no_source_value_or_name_of_a_private_file() {
+    let private = BTreeSet::from(["/p/.env".to_owned()]);
+    let kept = "MADE_UP";
+    let answers = [
+        (
+            "sessions",
+            json!({"sessions": [{"stop": {"locals": [{"value": kept}],
+                "frames": [{"source": {"path": "/p/.env", "name": ".env"}}]}}]}),
+        ),
+        (
+            "runs",
+            json!({"runs": [{"unsaved": ["/p/.env"], "probes": [{"path": "/p/.env"}]}]}),
+        ),
+        (
+            "run",
+            json!({"stops": [{"path": "/p/.env"}], "lanes": [{"path": "/p/.env", "hits": [{"value": kept}]}]}),
+        ),
+        (
+            "stop",
+            json!({"stop": {"path": "/p/.env"}, "capture": {"scopes": [kept], "description": kept},
+                "heaps": [kept], "source": {"path": "/p/.env", "text": kept}}),
+        ),
+        (
+            "fork",
+            json!({"at": {"path": "/p/.env"}, "lanes": [kept], "matched": {"first": kept},
+                "now": {"path": "/p/.env", "locals": [kept]}}),
+        ),
+    ];
+    for (what, mut v) in answers {
+        super::agent::hide(what, &mut v, &private, false);
+        let said = v.to_string();
+        assert!(
+            !said.contains(kept) && !said.contains(".env"),
+            "{what}: {said}"
+        );
+        assert!(said.contains(super::agent::PRIVATE_FILE), "{what}: {said}");
+    }
+    // a fork of a run that went into a private file gives no values, wherever it ends
+    let mut fork = json!({"now": {"value": kept}, "lanes": [kept], "matched": {"first": kept}});
+    super::agent::hide("fork", &mut fork, &BTreeSet::new(), true);
+    assert!(!fork.to_string().contains(kept), "{fork}");
+    // a normal file keeps all
+    let mut v = json!({"stop": {"path": "/p/a.py"}, "capture": {"scopes": [kept]}});
+    let was = v.clone();
+    super::agent::hide("stop", &mut v, &private, false);
+    assert_eq!(v, was);
+}
+
+#[test]
+fn a_deny_list_that_cannot_be_read_is_an_error_of_the_read() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        eitri::fs::write(b, config.join(norn::deny::DENY_FILE), "not a list [").unwrap();
+        let load = norn::deny::DenyList::load(b, &dir.path().join("home"), &config);
+        let deny = norn::deny::SharedDeny::new(load);
+        let got = saman::Executor::new(1)
+            .unwrap()
+            .drive(super::agent::private_list(Some(deny)));
+        assert!(got.is_err());
+    })
+    .unwrap();
+}
 
 #[test]
 fn each_tool_is_gated_by_its_row() {

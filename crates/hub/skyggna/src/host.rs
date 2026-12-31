@@ -119,6 +119,10 @@ pub trait Host: hattr::host::Base + 'static {
     }
     /// The folder's branch and its agent steps.
     fn history(&self) -> Arc<dyn History>;
+    /// The user's deny list, for what an agent reads; none while the hub has none to ask.
+    fn deny(&self) -> Option<norn::deny::SharedDeny>;
+    /// Whether the folder ROOT is of the project that session SID works in.
+    fn same_project<'a>(&'a self, sid: &'a str, root: &'a str) -> Boxed<'a, bool>;
     /// The buffer positions of the lines of the file at PATH.
     fn mirror_lines<'a>(&'a self, path: &'a str) -> Boxed<'a, Option<Lines>>;
     /// The projects ROOTS debug: their sessions get the debugger's tools.
@@ -131,6 +135,12 @@ pub trait Host: hattr::host::Base + 'static {
 impl<H: Host + ?Sized> Host for Arc<H> {
     fn debug(&self) -> &wire::Hub {
         (**self).debug()
+    }
+    fn deny(&self) -> Option<norn::deny::SharedDeny> {
+        (**self).deny()
+    }
+    fn same_project<'a>(&'a self, sid: &'a str, root: &'a str) -> Boxed<'a, bool> {
+        (**self).same_project(sid, root)
     }
     fn debug_job<'a>(
         &'a self,

@@ -1080,6 +1080,12 @@ impl skyggna::host::Host for Front {
     fn debug(&self) -> &skyggna::wire::Hub {
         &self.debug
     }
+    fn deny(&self) -> Option<norn::deny::SharedDeny> {
+        self.search.deny_shared()
+    }
+    fn same_project<'a>(&'a self, sid: &'a str, root: &'a str) -> Boxed<'a, bool> {
+        Box::pin(crate::debug_hub::same_project(self, sid, root))
+    }
     fn trusted<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool> {
         // the one answer of the trusted folders, as a language server's start gets it
         tulkr::host::Host::trusted(self, root)

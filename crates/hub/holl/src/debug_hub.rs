@@ -39,6 +39,27 @@ pub(crate) async fn who_of(f: &Front, sid: &str) -> villa::Result<(Who, ActionCt
     ))
 }
 
+/// Whether the folder ROOT is of session SID's project: the same repository, or in no repository the same folder. A
+/// session that the hub does not know has no project.
+pub(crate) async fn same_project(f: &Front, sid: &str, root: &str) -> bool {
+    let folder = if crate::outside::is_ext(sid) {
+        f.outside().get(sid).map(|a| a.home)
+    } else {
+        let session = f.core.agents.find_process(sid).ok();
+        session.map(|s| s.cwd().to_path_buf())
+    };
+    let (Some(folder), root) = (folder, std::path::Path::new(root)) else {
+        return false;
+    };
+    if folder == root {
+        return true;
+    }
+    let db = &stjorn::host::Host::writer(f).db;
+    let mine = norn::project::folder::repo_of(db, &folder).await;
+    let theirs = norn::project::folder::repo_of(db, root).await;
+    matches!((mine, theirs), (Ok(Some(a)), Ok(Some(b))) if a.id == b.id)
+}
+
 /// The matrix's answer to session SID's debugger tool OP, ACTION with ARGS: `Ok` only when it is allowed now.
 pub(crate) async fn gate(
     f: &Front,

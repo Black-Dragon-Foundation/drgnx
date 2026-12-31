@@ -262,6 +262,7 @@ async fn fixture_at(
             Some(eykt::snapshot::Checkpoints::unguarded(
                 base.as_path().join("checkpoints"),
             )),
+            norn::deny::SharedDeny::empty(),
         )),
         Arc::new(Sealed {
             env,

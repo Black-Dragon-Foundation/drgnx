@@ -71,6 +71,7 @@ vor = { path = "../vor", version = "0.1.0", features = ["mock"] }  # the mock ad
 saman = { workspace = true, features = ["test-util"] }  # block_on_paused
 tokio = { workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # a deny list of a test's own
 tempfile.workspace = true
 straumr = { path = "../straumr", version = "0.1.0" }  # the bus of the fake host (tests_host)
 zip.workspace = true  # the adapters' installs' archives
