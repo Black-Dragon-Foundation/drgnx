@@ -88,6 +88,43 @@ fn the_keys_of_the_question_give_keep_first() {
     .unwrap();
 }
 
+/// The user says yes to what the card says: in the narrow window each long value is there to its end.
+#[test]
+fn the_long_values_of_a_card_wrap_and_are_not_cut() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (640, 900), 120);
+        let ev = ConfigureEv {
+            w: 640,
+            h: 900,
+            states: 0,
+            serial: 1,
+        };
+        app.step(Record::new(ShellEvent::Configure(ev), W, 0))
+            .unwrap();
+        app.hold_extensions(W, "agentargs").unwrap();
+        drawn(b, &mut app);
+        let texts: Vec<_> = app
+            .window_boxes(W)
+            .into_iter()
+            .filter(|x| x.kind == "text")
+            .collect();
+        let one = texts.iter().find(|x| x.text == "Runs").expect("the label");
+        for part in ["--theme-follows-the-editor", "login.example.org:443"] {
+            let value = texts
+                .iter()
+                .find(|x| x.text.contains(part))
+                .unwrap_or_else(|| panic!("no value holds {part}"));
+            assert!(value.rect.x.0 + value.rect.w.0 <= 640.0, "{part}");
+            assert!(
+                value.rect.h.0 > 1.5 * one.rect.h.0,
+                "{part} stands on one line"
+            );
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_removal_asks_only_when_the_folder_holds_something() {
     saman::entry(|b| {

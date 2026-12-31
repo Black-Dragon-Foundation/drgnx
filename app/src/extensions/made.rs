@@ -140,7 +140,7 @@ fn agent_card(args: &str, refused: bool) -> Value {
     let reach = if refused {
         vec![line(
             "agent-refused",
-            "pack.toml: parts.agent has a key that drgnx does not know: unlock".to_owned(),
+            "its agent file has a setting that drgnx does not know: unlock".to_owned(),
         )]
     } else {
         vec![
@@ -154,10 +154,13 @@ fn agent_card(args: &str, refused: bool) -> Value {
             ),
         ]
     };
+    let why = refused.then_some(
+        "This extension cannot be added: its agent file has a setting that drgnx does not know: unlock",
+    );
     json!({
         "id": "echo", "name": "Echo Agent", "summary": "A made agent program that you can chat with.",
         "version": "1.0", "license": "MIT", "address": "example.org/someone/echo-agent", "commit": "4f1c2ab",
-        "hash": "made", "size": 20_000, "ours": false, "reach": reach,
+        "hash": "made", "size": 20_000, "ours": false, "reach": reach, "refused": why,
     })
 }
 
@@ -235,7 +238,9 @@ impl App {
             "first" => self.made_first()?,
             "progress" => self.made_progress()?,
             "offline" => self.made_offline()?,
-            "agent" | "agentargs" | "agentbad" | "agentask" => self.made_agent(state),
+            "agent" | "agenthosts" | "agentargs" | "agentbad" | "agentask" => {
+                self.made_agent(state)
+            }
             _ => self.made_list(os, state)?,
         }
         // the opening drew the page before there was a list

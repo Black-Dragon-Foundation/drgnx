@@ -81,8 +81,22 @@ struct Hosts {
     hosts: Vec<String>,
 }
 
+/// Why the agent part is refused, in words for the user.
 fn no(what: impl std::fmt::Display) -> villa::Error {
-    villa::Error::invalid(format!("agent.toml: {what}"))
+    villa::Error::invalid(format!("its agent file: {what}"))
+}
+
+/// The refusal of a file that the parser said SAID about: a setting that drgnx does not know is named as that.
+fn unread(said: &str) -> villa::Error {
+    match said
+        .strip_prefix("unknown field `")
+        .and_then(|rest| rest.split('`').next())
+    {
+        Some(name) => villa::Error::invalid(format!(
+            "its agent file has a setting that drgnx does not know: {name}"
+        )),
+        None => no(said),
+    }
 }
 
 fn text(what: &str, value: &str) -> villa::Result<()> {
@@ -95,7 +109,7 @@ pub fn read(id: &str, bytes: &[u8]) -> villa::Result<Agent> {
         return Err(no(format!("it holds more than {MAX_BYTES} bytes")));
     }
     let body = std::str::from_utf8(bytes).map_err(no)?;
-    let file: File = toml::from_str(body).map_err(|e| no(e.message().trim_end()))?;
+    let file: File = toml::from_str(body).map_err(|e| unread(e.message().trim_end()))?;
     if file.schema != crate::manifest::SCHEMA {
         return Err(no(format!("format {} needs a newer drgnx", file.schema)));
     }

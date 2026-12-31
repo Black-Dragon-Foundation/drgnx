@@ -142,14 +142,43 @@ fn reach_words(kind: &str, name: &str) -> String {
         "debugger" => "Debugger",
         "parser" => "Parser",
         "helper" => "Helper",
-        "agent" => "Runs the agent program of",
-        "environment" => "Sets for the agent of",
-        "install" => "To get it, its author says (drgnx does not run this) for",
-        "host" => "The agent can reach, for",
-        "agent-refused" => "The agent program is not used, for",
+        // what an agent program takes needs no name of it: the card is that program's
+        "agent" => return "Runs".to_owned(),
+        "environment" => return "Sets".to_owned(),
+        "install" => return "To install it".to_owned(),
+        "host" => return "Can reach".to_owned(),
+        "agent-refused" => return "Not used".to_owned(),
         _ => kind,
     };
     format!("{what} {name}").trim_end().to_owned()
+}
+
+/// A line for each thing of REACH, with `new` for what ADDED has; all hosts stand in one line, one below the other,
+/// and all settings of the environment too.
+fn reach_lines(reach: &[Reach], added: &[Reach]) -> Vec<ExtensionLine> {
+    let mut out: Vec<ExtensionLine> = Vec::new();
+    let mut last = "";
+    for r in reach {
+        let state = if added.contains(r) { "new" } else { "" };
+        let words = match r.kind.as_str() {
+            "install" => format!("{}\ndrgnx does not run this.", r.value),
+            "agent-refused" => format!("Its agent program: {}", r.value),
+            _ => r.value.clone(),
+        };
+        let joins = matches!(r.kind.as_str(), "host" | "environment") && last == r.kind;
+        match out.last_mut() {
+            Some(before) if joins => {
+                before.words.push('\n');
+                before.words.push_str(&words);
+                if !state.is_empty() {
+                    state.clone_into(&mut before.state);
+                }
+            }
+            _ => out.push(line(&reach_words(&r.kind, &r.name), &words, state)),
+        }
+        last = &r.kind;
+    }
+    out
 }
 
 fn line(name: &str, words: &str, state: &str) -> ExtensionLine {
@@ -200,14 +229,15 @@ pub(super) fn card_lines(c: &Card) -> Vec<ExtensionLine> {
         out.push(head("Parts"));
         out.extend(parts);
     }
+    // one that cannot be added asks for nothing: the reason stands above
+    if c.refused.is_some() {
+        return out;
+    }
     out.push(head("What it asks for"));
     if c.reach.is_empty() {
         out.push(line("Nothing", "It runs no program and reads nothing.", ""));
     }
-    out.extend(c.reach.iter().map(|r| {
-        let new = if c.added.contains(r) { "new" } else { "" };
-        line(&reach_words(&r.kind, &r.name), &r.value, new)
-    }));
+    out.extend(reach_lines(&c.reach, &c.added));
     if c.reach.iter().any(|r| r.kind == "agent") {
         let hosts: Vec<&str> = c
             .reach
@@ -248,11 +278,7 @@ pub(super) fn page_lines(of: &PageOf, on: bool) -> Vec<ExtensionLine> {
         }
         if !c.reach.is_empty() {
             out.push(head("What it can reach"));
-            out.extend(
-                c.reach
-                    .iter()
-                    .map(|r| line(&reach_words(&r.kind, &r.name), &r.value, "")),
-            );
+            out.extend(reach_lines(&c.reach, &[]));
             if c.reach.iter().any(|r| r.kind == "agent") {
                 out.push(line(
                     "Its folder",

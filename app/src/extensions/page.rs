@@ -227,12 +227,17 @@ impl mynd::Present for ExtensionLine {
                 }
                 let kept = kind == "kept";
                 ui.row(move |ui| {
+                    // the user says yes to these words: none is ever cut
                     ui.row(move |ui| {
-                        ui.text(move |r| line.get(r).name).cut();
+                        ui.text(move |r| line.get(r).name)
+                            .wrap()
+                            .width(Size::Fill(1.0));
                     })
                     .width(Lp(NAMES));
                     ui.column(move |ui| {
-                        ui.text(move |r| line.get(r).words).style(Style::Muted);
+                        ui.text(move |r| line.get(r).words)
+                            .style(Style::Muted)
+                            .wrap();
                     })
                     .width(Size::Fill(1.0));
                     ui.switch(

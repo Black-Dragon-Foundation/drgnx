@@ -55,6 +55,8 @@ pub(crate) struct Language {
     pub announced: bool,
     /// What an announced one says that it gives.
     pub gives: String,
+    /// It brings an agent program and no language.
+    pub agent: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -230,14 +232,19 @@ pub(crate) fn list(
         .filter(|l| tab.holds(l) && matches(l, &query))
         .collect();
     let sections: Vec<(&str, Takes)> = match tab {
-        Tab::Installed => vec![("Needs you", needs_you), ("Languages", |l| !needs_you(l))],
+        Tab::Installed => vec![
+            ("Needs you", needs_you),
+            ("Agents", |l| !needs_you(l) && l.agent),
+            ("Languages", |l| !needs_you(l) && !l.agent),
+        ],
         Tab::Updates => vec![
             ("Needs you", |l| l.stands == Stands::AsksMore),
             ("Ready", |l| l.stands == Stands::Update),
         ],
         Tab::Available => vec![
             ("For this project", |l| l.files > 0),
-            ("Languages", |l| l.files == 0 && !l.announced),
+            ("Agents", |l| l.files == 0 && !l.announced && l.agent),
+            ("Languages", |l| l.files == 0 && !l.announced && !l.agent),
             // under ours
             ("Not checked by drgnx", |l| l.announced),
         ],

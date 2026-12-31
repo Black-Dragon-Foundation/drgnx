@@ -558,6 +558,12 @@ impl App {
             // with no project there is nothing to turn off
             let off = root.as_ref().and_then(|_| x.off.get(&key));
             let mut rows = rows::list(&all, x.tab, &x.asked, &x.picked, &x.folded);
+            // one whose card says that it cannot be added offers no button in the list either
+            if let Some(c) = x.card.as_ref().filter(|c| c.refused.is_some()) {
+                for row in rows.iter_mut().filter(|r| r.key == c.id) {
+                    row.button.clear();
+                }
+            }
             // with the list gone, "all are installed" would be false
             if x.gone && x.asked.is_empty() {
                 for row in rows.iter_mut().filter(|r| r.kind == "none") {
