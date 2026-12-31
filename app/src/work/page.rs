@@ -197,13 +197,11 @@ fn body(ui: &mut Ui, core: Core, key: u64, wide: bool) {
                     if *board {
                         columns(ui, core, key);
                     } else {
-                        ui.list(core.lines, |ui, it| {
-                            ui.show(it);
-                        })
-                        .label("Tasks")
-                        .tag(&list(key))
-                        .width(Size::Fill(1.0))
-                        .height(Size::Fill(1.0));
+                        ui.list(core.lines, line)
+                            .label("Tasks")
+                            .tag(&list(key))
+                            .width(Size::Fill(1.0))
+                            .height(Size::Fill(1.0));
                     }
                     if *shown {
                         detail(ui, core, key, true);
@@ -283,13 +281,11 @@ fn columns(ui: &mut Ui, core: Core, key: u64) {
                             ui.label(words).style(Style::LabelStrong).cut();
                         },
                     );
-                    ui.list(list, |ui, it| {
-                        ui.show(it);
-                    })
-                    .label(state::COLUMNS[at].words())
-                    .tag(&format!("work:{key}:column:{at}"))
-                    .width(Size::Fill(1.0))
-                    .height(Size::Fill(1.0));
+                    ui.list(list, line)
+                        .label(state::COLUMNS[at].words())
+                        .tag(&format!("work:{key}:column:{at}"))
+                        .width(Size::Fill(1.0))
+                        .height(Size::Fill(1.0));
                 })
                 .width(Size::Fill(1.0))
                 .height(Size::Fill(1.0));

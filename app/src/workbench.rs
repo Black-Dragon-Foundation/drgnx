@@ -131,7 +131,7 @@ pub fn declarations() -> Vec<Decl> {
             kind: crate::settings::view::PAGE.into(),
             keyed: false,
             title: "Settings".into(),
-            icon: "gear".into(),
+            icon: "settings".into(),
             place: None,
             selects: None,
             view: None,
