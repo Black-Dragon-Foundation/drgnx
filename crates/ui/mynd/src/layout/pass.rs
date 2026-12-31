@@ -1046,7 +1046,8 @@ impl<'a> Pass<'a> {
             let n = self.tree.get(k);
             let placed = matches!(n.map(|n| &n.kind), Some(Kind::Place { .. }));
             let foot = n.is_some_and(|n| n.mods.foot);
-            let s = if placed || foot {
+            let popup = n.and_then(|n| n.mods.popup);
+            let s = if placed || foot || popup.is_some() {
                 self.lay(b2, k, Cons { w: None, h: None })
             } else if maps.contains(&k) {
                 let h = c.h.unwrap_or(tall);
@@ -1060,12 +1061,15 @@ impl<'a> Pass<'a> {
                 };
                 self.lay(b2, k, Cons { w, h })
             };
-            wide = wide.max(s.0);
-            tall = tall.max(s.1);
+            // a popup takes no room in its stack
+            if popup.is_none() {
+                wide = wide.max(s.0);
+                tall = tall.max(s.1);
+            }
             if foot {
                 feet.push((out.len(), s));
             }
-            out.push((k, Some((0.0, 0.0))));
+            out.push((k, Some((0.0, popup.unwrap_or(0.0)))));
         }
         let size = (c.w.unwrap_or(wide), c.h.unwrap_or(tall));
         for (i, s) in feet {

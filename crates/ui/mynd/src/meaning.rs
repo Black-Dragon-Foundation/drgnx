@@ -11,6 +11,7 @@ use greidi::accesskit::{
 use tafl::Engine;
 
 use crate::block::{Axis, BlockId, BlockName, InstanceId, Kind, Role};
+use crate::chooser::Part;
 use crate::control::Control;
 use crate::form::Form;
 use crate::host::Documents;
@@ -142,6 +143,8 @@ impl Documents {
                 }
                 _ => AkRole::Link,
             },
+            _ if matches!(n.mods.part_of, Some(Part::Drop(_))) => AkRole::ComboBox,
+            _ if matches!(n.mods.part_of, Some(Part::Row(..))) => AkRole::ListBoxOption,
             _ => match (n.mods.control, n.mods.role) {
                 (Some(Control::Choice), _) => AkRole::RadioGroup,
                 (Some(Control::Part(_) | Control::Radio(_)), _) => AkRole::RadioButton,
@@ -190,6 +193,11 @@ impl Documents {
         ) = n.mods.control
         {
             node.set_toggled(if on { Toggled::True } else { Toggled::False });
+        }
+        match &n.mods.part_of {
+            Some(Part::Drop(rule)) => node.set_expanded(e.peek(rule.open) != 0),
+            Some(Part::Row(rule, i)) => node.set_selected(e.peek(rule.open) == *i as u64 + 1),
+            Some(Part::Number(_)) | None => {}
         }
         if let Some(key) = &n.mods.keycap {
             node.set_keyboard_shortcut(key.as_str());

@@ -8,6 +8,7 @@
 
 mod agent;
 mod block;
+mod chooser;
 mod commands;
 mod control;
 mod damage;
@@ -44,6 +45,7 @@ mod why;
 
 pub use agent::{Address, Event, Grants, Mark, ObjRef, PaneInfo, Projection, SubId};
 pub use block::{Axis, BlockId, BlockName, Ink, InstanceId, Pad, Role, Size, Style};
+pub use chooser::{Bounds, Chosen, Given};
 pub use control::Dot;
 pub use drag::{Drag, ShapeDrag};
 pub use form::{Form, Level};

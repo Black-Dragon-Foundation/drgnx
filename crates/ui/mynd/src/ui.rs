@@ -442,6 +442,14 @@ impl BlockRef<'_> {
     pub fn flat(&mut self) -> &mut Self {
         self.mods(|m| m.flat = true)
     }
+    /// The block is PART of a drop-down or of a number field.
+    pub(crate) fn part_of(&mut self, part: crate::chooser::Part) -> &mut Self {
+        self.mods(|m| m.part_of = Some(part))
+    }
+    /// The block is the popup of its stack, ANCHOR below its top.
+    pub(crate) fn popup(&mut self, anchor: f32) -> &mut Self {
+        self.mods(|m| m.popup = Some(anchor))
+    }
     /// A click on the block, or on what it holds, runs CMD on ARG (as a button does).
     pub fn press(&mut self, cmd: &str, arg: Option<AnyObj>) -> &mut Self {
         let cmd = bod::CommandId::from(cmd);

@@ -93,6 +93,7 @@ impl Documents {
                 rect: x.at.rect,
             })
             .collect();
+        self.settle_controls(e, window, roots);
         for pass in 0..MAX_PASSES {
             self.sync(e);
             self.place_built_lists(window);
@@ -279,6 +280,11 @@ impl Documents {
             stands: Vec::new(),
             into: None,
             card: None,
+            window: mine
+                .iter()
+                .map(|r| r.rect.to_px(&scale))
+                .reduce(|a, b| a.bounds(&b))
+                .unwrap_or_default(),
             text: &mut self.text,
             views: &views,
             drag: self.inp.drag.as_ref().and_then(|d| d.shape),
@@ -406,6 +412,22 @@ impl Documents {
     /// child that holds the point at each level (a child drawn later lies over an earlier one).
     pub fn hit(&self, window: u64, at: (Lp, Lp)) -> Option<Hit> {
         let holds = |b: BlockId| self.placed(b).is_some_and(|p| p.rect.contains(at));
+        // an open list lies over the page: it is asked first
+        if let Some(popup) = self.popup_of(window)
+            && holds(popup)
+        {
+            let mut cur = popup;
+            while let Some(k) = self
+                .tree
+                .children(cur)
+                .into_iter()
+                .rev()
+                .find(|k| holds(*k))
+            {
+                cur = k;
+            }
+            return Some(self.hit_of(cur));
+        }
         for (i, x) in self.instances.iter().enumerate().rev() {
             let Some(x) = x else {
                 continue;

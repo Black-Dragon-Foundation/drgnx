@@ -423,6 +423,14 @@ impl Documents {
         if self.tree.get(b).is_some_and(|n| n.mods.press.is_some()) {
             return true;
         }
+        // the button of a drop-down is one stop of Tab; its rows are not
+        if self
+            .tree
+            .get(b)
+            .is_some_and(|n| matches!(n.mods.part_of, Some(crate::chooser::Part::Drop(_))))
+        {
+            return true;
+        }
         match self.tree.get(b).map(|n| &n.kind) {
             Some(
                 Kind::Input { .. }

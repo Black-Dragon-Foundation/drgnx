@@ -110,6 +110,12 @@ pub(crate) struct Input {
     /// The overlays over each window, the topmost last: a layer, and a menu over it. The window's pointer and focus stay
     /// inside the topmost one.
     pub overlay: HashMap<u64, Vec<Overlay>>,
+    /// The button of each window's open drop-down (`crate::chooser`).
+    pub open: HashMap<u64, BlockId>,
+    /// The number field that had each window's keys at the last frame.
+    pub number_held: HashMap<u64, BlockId>,
+    /// What the controls ended with, for the host, with the window.
+    pub given: Vec<(u64, crate::chooser::Given)>,
 }
 
 /// An open overlay: its instance, and the focus it took, which comes back when it closes.
@@ -275,6 +281,9 @@ impl Documents {
         if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
             self.choose_block(window, *f);
         }
+        if button == Button::Primary && self.choose_click(e, window, &target.blocks) {
+            return Handled::Yes;
+        }
         let Some(obj) = self
             .shape_at(b, at)
             .or_else(|| self.deco_at(b, at))
@@ -320,7 +329,12 @@ impl Documents {
             }
             h.blocks.iter().copied().find(|x| {
                 self.tree.get(*x).is_some_and(|n| {
-                    matches!(n.kind, Kind::Button { .. }) || n.mods.press.is_some()
+                    matches!(n.kind, Kind::Button { .. })
+                        || n.mods.press.is_some()
+                        || matches!(
+                            n.mods.part_of,
+                            Some(crate::chooser::Part::Drop(_) | crate::chooser::Part::Row(..))
+                        )
                 })
             })
         });
@@ -354,6 +368,9 @@ impl Documents {
                 _ => None,
             });
         self.inp.wanted.remove(&window);
+        if self.choose_click(e, window, &h.blocks) {
+            return true;
+        }
         let before = self.focused(window);
         // a click ends what is selected in the words of a list
         let words = self.inp.words.len();
