@@ -405,6 +405,44 @@ fn a_stopped_reader_is_dropped_after_16_mib_while_another_keeps_reading() {
     .unwrap();
 }
 
+/// An agent with no lock that drgnx holds is given no work, in Autonomous too: it can only chat.
+#[test]
+fn an_agent_with_no_lock_gets_no_work_in_autonomous() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let config = root.dir.path().join("h/c");
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let settings = config.join("settings.toml");
+        // no `--as`: nothing in the command names a maker, so drgnx has no lock for it
+        eitri::fs::write(
+            b,
+            &settings,
+            format!(
+                "agents.profiles.mock.command = [{:?}, \"acp\"]\nagents.matrix = {{ preset = \"autonomous\" }}\n",
+                mock_binary(b).display().to_string()
+            ),
+        )
+        .unwrap();
+        eitri::fs::set_permissions(b, &settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        c.send(json!({"id": 1, "method": "agents/start",
+        "params": {"profile": "mock", "cwd": root.dir.path().join("h"), "role": "worker"}}));
+        let (worker, _) = c.answer(1);
+        let why = worker["error"]["message"].as_str().unwrap_or_default();
+        assert!(why.contains("It can only chat"), "{worker}");
+        c.send(json!({"id": 2, "method": "agents/start",
+        "params": {"profile": "mock", "cwd": root.dir.path().join("h")}}));
+        let (chat, _) = c.answer(2);
+        assert!(chat["result"]["id"].is_string(), "{chat}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 #[cfg(feature = "test-hooks")]
 #[test]
 fn test_clock_emits_on_advance_only() {
