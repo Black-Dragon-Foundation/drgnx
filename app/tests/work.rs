@@ -56,6 +56,8 @@ fn restarts(t: Bench<'_>, opens: bool) -> Bench<'_> {
     } = t;
     app.end_places(b);
     drop(app);
+    // a call that the stub never answers keeps the old link's connection, and the stub serves one at a time
+    stub.drop_connection();
     let mut app = app_without_window(b, &rt, dir.path(), stub.socket());
     let start = app
         .start_places(b, &dir.path().join("windows"), None)

@@ -224,6 +224,10 @@ fn words_of_a_work_field_are_deleted_and_do_not_come_back() {
             |all: &[String]| all.iter().any(|r| r.contains("A message that is not sent"));
         let all = look_for_first_line(b, &rt, &mut at.app);
         assert!(of_words(&all), "{all:#?}");
+        // what goes only as a whole is not selected at first: its row is the first one
+        common::type_keys(&mut at.app, b, 1, " ");
+        let all = rows(b, &rt, &mut at.app);
+        assert!(all[0].starts_with("[x] A message"), "{all:#?}");
         keys(&mut at.app, b, &["ctrl+enter"]);
         let left = rows(b, &rt, &mut at.app);
         assert!(!of_words(&left), "{left:#?}");
@@ -257,8 +261,9 @@ fn words_of_a_work_field_are_deleted_and_do_not_come_back() {
         });
         common::draw(&mut app, b, 1);
         assert_eq!(app.work_draft_text(1).as_deref(), Some(""));
+        // no field came back (the file itself still has the text)
         let text = app.window_text(1);
-        assert!(!text.contains(GOES), "{text}");
+        assert!(!text.contains("Cancel"), "{text}");
         drop((stub, app, rt));
     })
     .unwrap();
