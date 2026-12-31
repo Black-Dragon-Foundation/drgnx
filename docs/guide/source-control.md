@@ -21,6 +21,10 @@ number of changed files beside the branch.
 | `−` | Unstage the file. |
 | the back arrow | Discard the changes that are not staged. The row asks first. |
 
+**Conflicts.** "Mark as resolved" and "stage all" ask first when a file still has git's conflict marks. A commit of
+everything is refused while a file has a conflict, and names the files. **Undo the last commit** is refused on a merge
+commit, because it would lose the merge.
+
 The section heads have the same actions for all their files. A file that git does not hold has no discard action.
 
 With nothing staged, the commit button commits every change, also new files. When a hook of the repository refuses the

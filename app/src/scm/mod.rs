@@ -79,6 +79,12 @@ pub enum ScmMsg {
         more: bool,
         got: Box<Result<Branches, Why>>,
     },
+    /// The files of the stage that ASK names were read: MARKED, one still has git's conflict marks.
+    Marks {
+        os: u64,
+        ask: (String, String),
+        marked: bool,
+    },
     /// The command ID ended. MESSAGE: of a commit.
     Done {
         id: &'static str,
@@ -428,6 +434,17 @@ impl App {
                 }
                 Err(e) => s.error.clone_from(&e.1),
             },
+            ScmMsg::Marks { os, ask, marked } => {
+                if *marked {
+                    s.data.marks = Some(ask.clone());
+                } else if self.scm_root(*os).as_deref() == Some(root) {
+                    let path = if ask.1.is_empty() { "." } else { &ask.1 };
+                    let params = json!({ "root": path_text::encode(root), "paths": [path] });
+                    if let Err(e) = self.scm_write(*os, "scm.stage", "git/stage", params, None) {
+                        self.command_failed_in(*os, "scm.stage", &e);
+                    }
+                }
+            }
             ScmMsg::Done {
                 id,
                 os,
@@ -565,6 +582,26 @@ impl App {
         self.go_to_view(os, DOC, true)
     }
 
+    /// Read FILES of the repository at ROOT off this thread: the stage that ASK names (a row, or a section with an
+    /// empty path) goes on, or asks first when one of them still has git's conflict marks.
+    fn scm_read_marks(&mut self, os: u64, root: &Path, ask: (String, String), files: Vec<String>) {
+        let files: Vec<PathBuf> = files
+            .iter()
+            .map(|f| root.join(path_text::decode(f)))
+            .collect();
+        let (post, root) = (self.post.clone(), root.to_path_buf());
+        self.io.run("app:scm-marks", move |b| {
+            let marked = files.iter().any(|f| {
+                eitri::fs::read(b, f).is_ok_and(|bytes| {
+                    !hlidskjalf::merge3::conflicts(&String::from_utf8_lossy(&bytes)).is_empty()
+                })
+            });
+            let told = ScmMsg::Marks { os, ask, marked };
+            post.send(Msg::Scm(Box::new((root, told))));
+            Ok(())
+        });
+    }
+
     /// A command that writes, one at a time.
     fn scm_write(
         &mut self,
@@ -652,16 +689,51 @@ impl App {
                 return self.open_for_user(os, &file, smidja::How::Preview);
             }
             "scm.stage" => {
-                let params = s.params(json!({ "paths": paths }));
-                self.scm_write(os, "scm.stage", "git/stage", params, None)?;
+                // "Mark as resolved": the file is read before git takes it as resolved
+                if side == "merge" {
+                    self.scm_read_marks(os, &root, (side, path.clone()), vec![path]);
+                } else {
+                    let params = s.params(json!({ "paths": paths }));
+                    self.scm_write(os, "scm.stage", "git/stage", params, None)?;
+                }
             }
+            "scm.stage-yes" => {
+                if s.data.marks.take() == Some((side, path)) {
+                    let params = s.params(json!({ "paths": paths }));
+                    self.scm_write(os, "scm.stage-yes", "git/stage", params, None)?;
+                }
+            }
+            "scm.stage-no" => s.data.marks = None,
             "scm.unstage" => {
                 let params = s.params(json!({ "paths": paths }));
                 self.scm_write(os, "scm.unstage", "git/unstage", params, None)?;
             }
             "scm.stage-all" => {
-                let params = s.params(json!({ "paths": ["."] }));
-                self.scm_write(os, "scm.stage-all", "git/stage", params, None)?;
+                let conflicts: Vec<String> = s
+                    .data
+                    .changes
+                    .iter()
+                    .filter(|c| c.conflict)
+                    .map(|c| c.path.clone())
+                    .collect();
+                // the section that shows the question
+                let at = if !conflicts.is_empty() {
+                    "merge"
+                } else if s.data.changes.iter().any(|c| c.unstaged.is_some()) {
+                    "changes"
+                } else {
+                    "staged"
+                };
+                let at = (at.to_owned(), String::new());
+                // a file that is not read here may have a conflict
+                if s.data.total > s.data.changes.len() as u64 {
+                    s.data.marks = Some(at);
+                } else if conflicts.is_empty() {
+                    let params = s.params(json!({ "paths": ["."] }));
+                    self.scm_write(os, "scm.stage-all", "git/stage", params, None)?;
+                } else {
+                    self.scm_read_marks(os, &root, at, conflicts);
+                }
             }
             "scm.unstage-all" => {
                 let params = s.params(json!({ "paths": ["."] }));
@@ -937,6 +1009,8 @@ scm_command!(
     "open"
 );
 scm_command!(row "scm.stage", "Stage", "Stage the file of the row.", "stage");
+scm_command!(row "scm.stage-yes", "Stage anyway", "Stage the text that the row asked about, with its conflict marks.", "stage-yes");
+scm_command!(row "scm.stage-no", "Cancel", "Stage nothing: the row asked about conflict marks.", "stage-no");
 scm_command!(row "scm.unstage", "Unstage", "Take the file of the row out of the index.", "unstage");
 scm_command!(
     row

@@ -24,6 +24,8 @@ tafl::model! {
         pub open: bool,
         /// The row waits for the user's word on a discard.
         pub asking: bool,
+        /// The row waits for the user's word on a stage of text that still has git's conflict marks.
+        pub marks: bool,
         /// The branch that is checked out.
         pub current: bool,
     }
@@ -46,6 +48,8 @@ pub struct Data {
     pub folded: BTreeSet<String>,
     /// The file (or the whole section) whose discard waits for the user's word: (side, path; path empty: all).
     pub asking: Option<(String, String)>,
+    /// The file (or all) whose stage waits for the user's word, as `asking` says it.
+    pub marks: Option<(String, String)>,
 }
 
 fn row(kind: &str, side: &str, path: &str) -> Row {
@@ -62,6 +66,7 @@ fn row(kind: &str, side: &str, path: &str) -> Row {
         end: String::new(),
         open: true,
         asking: false,
+        marks: false,
         current: false,
     }
 }
@@ -80,6 +85,10 @@ fn file(data: &Data, side: &str, change: &ChangeRow, letter: &str) -> Row {
         .asking
         .as_ref()
         .is_some_and(|(s, p)| s == side && *p == change.path);
+    r.marks = data
+        .marks
+        .as_ref()
+        .is_some_and(|(s, p)| s == side && *p == change.path);
     r
 }
 
@@ -94,6 +103,10 @@ fn section(data: &Data, out: &mut Vec<Row>, side: &str, title: &str, files: Vec<
     head.open = !data.folded.contains(side);
     head.asking = data
         .asking
+        .as_ref()
+        .is_some_and(|(s, p)| s == side && p.is_empty());
+    head.marks = data
+        .marks
         .as_ref()
         .is_some_and(|(s, p)| s == side && p.is_empty());
     let open = head.open;
