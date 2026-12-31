@@ -249,7 +249,10 @@ impl App {
 
     /// What the row of the object O of the Explorer stands for.
     fn explorer_thing(&mut self, o: AnyObj) -> Option<Target> {
-        let row = self.explorer.as_ref()?.row_of(&mut self.engine, o)?;
+        let row = self
+            .explorers
+            .values()
+            .find_map(|x| x.row_of(&mut self.engine, o))?;
         Some(match row.kind.as_str() {
             "file" => Target::File(path_of(&row.path)),
             "folder" => Target::Folder(path_of(&row.path)),

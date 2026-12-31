@@ -226,7 +226,9 @@ pub struct App {
     /// The task that follows the bus store `packs` ([`crate::packs`]).
     _packs_watch: Option<saman::Task<()>>,
     /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
-    pub(crate) explorer: Option<crate::explorer::Explorer>,
+    pub(crate) explorers: std::collections::BTreeMap<u64, crate::explorer::Explorer>,
+    /// What the Explorers' commands wrote and the app has not taken.
+    pub(crate) explorer_raised: crate::explorer::Outbox,
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
     /// The open project's Source Control ([`crate::scm`]).
     pub(crate) scm: Option<Box<crate::scm::Scm>>,
@@ -602,7 +604,8 @@ impl App {
             _hub_watch,
             _talk_watch,
             _packs_watch,
-            explorer: None,
+            explorers: Default::default(),
+            explorer_raised: Default::default(),
             scm: None,
             debugger: None,
             debug_code: Default::default(),
