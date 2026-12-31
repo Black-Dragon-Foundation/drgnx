@@ -440,6 +440,11 @@ keys = "ctrl+shift+m"
 when = "fileText"
 
 [[bind]]
+command = "completion.signature"
+keys = "ctrl+shift+space"
+when = "fileText"
+
+[[bind]]
 command = "cursor.undo"
 keys = "ctrl+u"
 when = "fileText"

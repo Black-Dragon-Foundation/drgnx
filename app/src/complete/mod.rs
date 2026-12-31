@@ -5,6 +5,8 @@
 //! the language server of the file is asked (`server`); each letter then filters both in the frame of its key.
 
 mod server;
+mod signature;
+mod snippet;
 mod words;
 
 use std::collections::{HashMap, HashSet};
@@ -15,6 +17,7 @@ use lykill::{KeyCode, KeyEvent, Named};
 use mynd::kit::MenuRow;
 use mynd::view::{Before, Besides, ViewModel};
 use mynd::{LpRect, Obj};
+use runstav::methods::lsp::SnippetPlace;
 use serde_json::json;
 
 use crate::frame::{App, Changed};
@@ -77,6 +80,15 @@ bod::command! {
     handler: |_cx, _args| Ok(json!({ "completion": "close" })),
 }
 
+bod::command! {
+    id: "completion.signature",
+    title: "Show the signature of the call",
+    doc: "Show the parameters of the call that the cursor is in, over the line, as the language server says them.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "completion": "signature" })),
+}
+
 /// A row of the list: a word of the open texts, or what the server says.
 #[derive(Clone, Debug, Default)]
 struct Row {
@@ -90,6 +102,8 @@ struct Row {
     from: Option<usize>,
     /// What it changes besides, an import.
     besides: Vec<Besides>,
+    /// The places of a snippet in `insert`.
+    places: Vec<SnippetPlace>,
 }
 
 /// The rows of SERVER that go with TYPED, as the server ordered them, then the words that none of them says.
@@ -166,6 +180,9 @@ pub(crate) struct Completion {
     last: u64,
     /// The serial of the last list.
     lists: u64,
+    /// The signature over the line (`signature`), and the places of the last snippet (`snippet`).
+    signature: Option<signature::Signature>,
+    snippet: Option<snippet::Snippet>,
 }
 
 /// The column that the word of BEFORE starts at.
@@ -206,6 +223,10 @@ impl App {
             return Err(villa::Error::invalid("No file is open."));
         }
         match id {
+            "completion.signature" => {
+                self.signature_ask(os, view);
+                Ok(self.all_dirty())
+            }
             "completion.open" => {
                 let before = self.docs.docs().before_cursor(view);
                 let before = before.ok_or_else(|| villa::Error::invalid("A text is selected."))?;
@@ -256,6 +277,7 @@ impl App {
         text: &str,
     ) {
         self.pick_close(os);
+        self.signature_typed(os, view, text);
         let before = self.docs.docs().before_cursor(view);
         let Some(before) = before.filter(|_| text.chars().count() == 1) else {
             self.complete_close(os);
@@ -283,6 +305,7 @@ impl App {
 
     /// A letter was erased in VIEW of window OS: the list follows it, or ends.
     pub(crate) fn complete_erased(&mut self, b: &saman::Blocking, os: u64, view: Obj<ViewModel>) {
+        self.signature_typed(os, view, "");
         let before = self.docs.docs().before_cursor(view);
         let kept = before.is_some_and(|before| {
             !before.word.is_empty() && self.complete_refilter(b, os, view, &before)
@@ -587,6 +610,7 @@ impl App {
                 ..row(why)
             });
         }
+        rows.extend(self.signature_row(os));
         rows.push(MenuRow {
             off: true,
             part: true,
@@ -640,9 +664,18 @@ impl App {
         }
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         docs.end_step(view);
-        if let Err(e) = docs.accept_word(b, e, view, &typed, &row.insert, &row.besides) {
-            let path = self.file_of_view(view).unwrap_or_default();
-            self.say_not_typed(&path, &e);
+        let by = docs.user_writer();
+        let one = docs.cursors_of(view, by).is_ok_and(|c| c.len() == 1);
+        match docs.accept_word(b, e, view, &typed, &row.insert, &row.besides) {
+            // with several cursors a snippet is its plain text
+            Ok(()) if one && !row.places.is_empty() => {
+                self.snippet_starts(os, view, &row.insert, &row.places);
+            }
+            Ok(()) => {}
+            Err(e) => {
+                let path = self.file_of_view(view).unwrap_or_default();
+                self.say_not_typed(&path, &e);
+            }
         }
         self.edited(os, view)
     }
@@ -669,7 +702,11 @@ impl App {
         // a list that came after the press takes nothing from it
         let seen = pressed.is_none_or(|n| n == s.serial);
         match ev.key {
-            KeyCode::Named(Named::Escape) => Some(self.complete_close(os)),
+            KeyCode::Named(Named::Escape) => {
+                let closed = self.complete_close(os);
+                self.signature_show(b, os);
+                Some(closed)
+            }
             KeyCode::Named(k @ (Named::Up | Named::Down)) => {
                 Some(self.complete_move(b, k == Named::Up))
             }
@@ -691,11 +728,12 @@ impl App {
 
     /// A press at AT in window OS: beside the list it ends it, and does there what it always does.
     pub(crate) fn complete_pressed(&mut self, os: u64, at: WindowPos) {
-        if !self.completing(os) {
+        if !self.completing(os) && !self.signing(os) {
             return;
         }
         let at = self.lp_at(os, at);
         if self.docs.docs().hit(os, at).is_none() {
+            self.signature_close(os);
             self.complete_close(os);
         }
     }

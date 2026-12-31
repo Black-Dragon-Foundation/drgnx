@@ -322,7 +322,7 @@ impl App {
         let rect = place::place(at, size, self.palette_area(os), &reds);
         let press = match at {
             At::Pointer(at) => Some(at),
-            At::Row(_) | At::Thing(_) => None,
+            At::Row(_) | At::Thing(_) | At::Over(_) => None,
         };
         let under = press.filter(|p| rect.contains(*p)).and_then(|p| {
             let y = p.1.0 - rect.y.0;

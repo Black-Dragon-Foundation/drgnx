@@ -9,7 +9,7 @@ use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, ShellEvent};
 
 use crate::common;
 use crate::explorer::pool;
-use crate::pane::until_app;
+use crate::pane::{read_done, started, until_app};
 use crate::thumb::{button, file_of, motion, pointer, press_at, views};
 
 /// Runs TEST on an editor whose file has the two lines of TEXT, with the cursor in an empty third line.
@@ -126,6 +126,66 @@ fn the_rows_of_the_server_stand_before_the_words_and_bring_their_import() {
         drop((stub, app, rt, file));
     })
     .unwrap();
+}
+
+/// Runs TEST on an editor with an empty line in a Rust file, the cursor in it.
+fn on_a_rust_file(
+    test: impl Fn(&saman::Blocking, &saman::Executor, &mut erindi::stub::Stub, &mut App),
+) {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app, file) = started(b, &rt, dir.path(), ("main.rs", b"\n", false));
+        read_done(b, &rt, &mut app, &file);
+        let view = views(&mut app)[0];
+        let at = (view.x.0 + 200.0, view.y.0 + 300.0);
+        motion(&mut app, 1, at);
+        press_at(&mut app, 1, at);
+        button(&mut app, 1, at, false);
+        common::draw(&mut app, b, 1);
+        test(b, &rt, &mut stub, &mut app);
+        drop((stub, app, file));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_call_shows_its_signature_and_escape_takes_it() {
+    on_a_rust_file(|b, rt, stub, app| {
+        typed(app, b, "f(");
+        let asked = rt.drive(crate::code::requested(stub, "lsp/signature"));
+        stub.push(
+            &json!({"id": asked["id"], "result": {"server": "s", "view": 1,
+            "signatures": ["fn f(a: u8, b: u8)"], "signature": 0, "argument": "a: u8"}}),
+        );
+        until_app(b, rt, app, |app| app.signature_words(1).is_some());
+        let shown = ("fn f(a: u8, b: u8)".to_owned(), "a: u8".to_owned());
+        assert_eq!(app.signature_words(1), Some(shown));
+        press(app, b, Named::Escape);
+        assert_eq!(app.signature_words(1), None);
+    });
+}
+
+#[test]
+fn tab_goes_through_the_places_of_a_snippet() {
+    on_a_rust_file(|b, rt, stub, app| {
+        typed(app, b, "fi");
+        let asked = rt.drive(crate::code::requested(stub, "lsp/completion"));
+        let item = json!({"label": "fill", "detail": null, "insert": "fill(x, y)", "kind": "function",
+            "resolve": {}, "places": [{"stop": 1, "at": 5, "len": 1}, {"stop": 2, "at": 8, "len": 1},
+                {"stop": 0, "at": 10, "len": 0}]});
+        stub.push(&json!({"id": asked["id"], "result":
+            {"server": "s", "view": 1, "items": [item]}}));
+        until_app(b, rt, app, |app| words(app) == ["fill"]);
+        press(app, b, Named::Tab);
+        assert_eq!(app.window_rows(1)[0], "fill(x, y)");
+        typed(app, b, "a");
+        press(app, b, Named::Tab);
+        typed(app, b, "b");
+        press(app, b, Named::Tab);
+        typed(app, b, ";");
+        assert_eq!(app.window_rows(1)[0], "fill(a, b);");
+    });
 }
 
 fn words(app: &App) -> Vec<String> {

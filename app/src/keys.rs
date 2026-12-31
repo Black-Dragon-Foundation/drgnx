@@ -490,6 +490,10 @@ impl App {
         if let Some(did) = self.pick_key(b, os, ev) {
             return did;
         }
+        // a snippet's places come before the list; a signature goes at keys that leave its line
+        if let Some(did) = self.snippet_key(os, ev) {
+            return did;
+        }
         // the list of completions takes the keys that move in it and take from it
         if let Some(did) = self.complete_key(b, os, ev) {
             return did;

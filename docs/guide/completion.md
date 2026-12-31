@@ -21,6 +21,19 @@ Where a language server reads the file, its rows come first, with their kind at 
 say follow. Its row can bring an import: taking the row puts that in too, in the same undo step. The list does not wait
 for a server that starts.
 
+## The signature of a call
+
+After `(` and `,` the line above the cursor shows the signature that the language server says, with the parameter
+that you are at. `ctrl+shift+space` asks for it. `escape`, a move to another line or a `)` closes it. While the list
+of completions is open, the signature is a row of the list.
+
+## Snippets
+
+A row of a server can bring a snippet: a text with places to fill. Taking the row marks the first place. `tab` goes
+to the next place and `shift+tab` to the one before, before the list takes anything. Places that must have the same
+letters are marked together. `escape`, the last place or a cursor outside the snippet ends it. With several cursors,
+and for a snippet that drgnx cannot read, the row puts in plain text.
+
 Words near the cursor come first. Words of another file show when the hub said that the file is not private; the words
 of a private file show only in that file.
 

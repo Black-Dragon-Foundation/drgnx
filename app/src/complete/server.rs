@@ -52,6 +52,7 @@ fn row_of(item: Item, path: &str, line: usize) -> Row {
         detail: item.kind.or(item.detail).unwrap_or_default(),
         from,
         besides: besides.unwrap_or_default(),
+        places: item.places,
     }
 }
 
