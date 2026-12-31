@@ -1319,7 +1319,7 @@ impl App {
                 None => s.root = None,
             },
             "work.enter" => {
-                if key == PANEL {
+                if is_panel(key) {
                     open_tab = target.is_some();
                 } else {
                     s.detail = target.is_some();
@@ -1347,7 +1347,7 @@ impl App {
                     s.open
                         .extend(tree.above(task).into_iter().map(str::to_owned));
                     (s.root, s.selected) = (None, Some(task.clone()));
-                    s.detail = key != PANEL;
+                    s.detail = !is_panel(key);
                 }
             }
             "work.filter" => {
