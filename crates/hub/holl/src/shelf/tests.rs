@@ -1,4 +1,5 @@
 use super::*;
+use runstav::methods::shelf::ShelfRow;
 use skald::signature::testkey;
 
 /// A signed list in AT with nine made-up languages, each with its own ending; no repository of them is there.
@@ -29,6 +30,125 @@ fn shelf(b: &saman::Blocking, root: &Path) -> Arc<Shelf> {
     ];
     shelf.open(b, Env::new(&folders, 1));
     shelf
+}
+
+const PARSER: &str = "0123456789012345678901234567890123456789";
+const LIBRARY: &[u8] = b"not really a library";
+
+/// The download of a release with the text of `made-up`, and the signed list that names it with a ready parser for
+/// PLATFORM; the older install's lock and library are on this computer. HASH: the list's, or the text's own.
+fn download(b: &saman::Blocking, root: &Path, platform: &str, hash: Option<&str>) -> Arc<Shelf> {
+    let release = root.join("release");
+    let text = skald::builtin::download_texts(&release).join("made-up");
+    eitri::fs::create_dir_all(b, &text).unwrap();
+    let write = |name: &str, what: &str| eitri::fs::write(b, text.join(name), what).unwrap();
+    write(
+        "extension.toml",
+        "schema = 1\nid = \"made-up\"\nname = \"Made up\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+         maintainers = [\"test\"]\n[parts]\nlanguage = \"pack.toml\"\n",
+    );
+    write(
+        "pack.toml",
+        &format!(
+            "schema = 1\nsummary = \"made up\"\n[[grammars]]\nname = \"made-up\"\n\
+             repo = \"https://example.org/grammar\"\ncommit = \"{PARSER}\"\n"
+        ),
+    );
+    let hash = hash.map_or_else(|| skald::job::tree_hash(b, &text).unwrap(), str::to_owned);
+    let list = format!(
+        "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\nversion = \"1\"\n\
+         address = \"https://example.org/made-up\"\nhash = \"{hash}\"\nendings = [\"mu\"]\nkinds = [\"later\", \"definitions\"]\n\
+         [[extension.ready.{platform}]]\ngrammar = \"made-up\"\ncommit = \"x\"\nsha256 = \"0\"\n"
+    );
+    eitri::fs::write(b, release.join(store::LIST), &list).unwrap();
+    let signature = testkey::sign(list.as_bytes());
+    eitri::fs::write(b, release.join(store::SIGNATURE), signature).unwrap();
+    let (data, config) = (root.join("data"), root.join("config"));
+    let lib = skald::registry::lib_path(&data.join("grammars"), "made-up", PARSER);
+    eitri::fs::create_dir_all(b, lib.parent().unwrap()).unwrap();
+    eitri::fs::write(b, &lib, LIBRARY).unwrap();
+    eitri::fs::create_dir_all(b, &config).unwrap();
+    let old = format!(
+        "schema = 1\n[[grammars]]\nname = \"made-up\"\ncommit = \"{PARSER}\"\nlib_sha256 = \"{}\"\n",
+        skald::job::sha256(LIBRARY)
+    );
+    eitri::fs::write(b, config.join("drgnx.lock.toml"), old).unwrap();
+    let shelf = Shelf::new(&[testkey::key()], Some(release), Box::new(|_| {}));
+    let folders = [
+        ("DRGNX_DATA_DIR", data.to_str().unwrap()),
+        ("DRGNX_CONFIG_DIR", config.to_str().unwrap()),
+    ];
+    shelf.open(b, Env::new(&folders, 1));
+    shelf
+}
+
+fn only(rows: Rows) -> ShelfRow {
+    assert_eq!(rows.rows.len(), 1);
+    rows.rows.into_iter().next().unwrap()
+}
+
+#[test]
+fn a_removed_language_comes_back_with_no_network() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = download(b, root.path(), store::platform().unwrap(), None);
+        let row = only(shelf.shelf(b).unwrap());
+        assert_eq!(row.state, ShelfState::Installed);
+        // an installed one says what its own files give
+        assert_eq!(row.kinds, ["colours"]);
+        let row = only(shelf.remove(b, "made-up").unwrap());
+        // one that is not installed says what the list names, as far as it is known here
+        assert_eq!(row.kinds, ["definitions"]);
+        assert_eq!(
+            (row.state, row.listed.as_deref(), row.needs_compiler),
+            (ShelfState::Absent, Some("1"), false)
+        );
+        // the address of the list answers nobody: all comes from this computer
+        let mut started = shelf.start(b, &["made-up".to_owned()], None).unwrap();
+        let (row, op) = started.remove(0);
+        shelf.place(b, &row, op, None).unwrap();
+        // the parser that an older install built stays, though the list names other bytes: nothing builds it again
+        let record = shelf.record(b).unwrap();
+        let parsers = &record.get("made-up").unwrap().parsers;
+        assert_eq!(parsers.len(), 1);
+        assert_eq!(parsers[0].lib_sha256, skald::job::sha256(LIBRARY));
+    })
+    .unwrap();
+}
+
+#[test]
+fn with_no_parser_for_this_computer_nothing_is_fetched() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = download(b, root.path(), "other-platform", None);
+        // its parser is on this computer: it can come back
+        assert!(!only(shelf.remove(b, "made-up").unwrap()).needs_compiler);
+        let data = root.path().join("data");
+        let lib = skald::registry::lib_path(&data.join("grammars"), "made-up", PARSER);
+        eitri::fs::remove_file(b, lib).unwrap();
+        assert!(only(shelf.shelf(b).unwrap()).needs_compiler);
+        let files = ["a.mu".to_owned()];
+        assert!(shelf.missing(b, &files).unwrap().languages.is_empty());
+        let ids = ["made-up".to_owned()];
+        assert!(shelf.start(b, &ids, None).unwrap().is_empty());
+        let row = only(shelf.shelf(b).unwrap());
+        assert_eq!(
+            (row.state, row.reason.as_deref()),
+            (ShelfState::Failed, Some(NOT_HERE))
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_list_of_a_release_offers_no_update_to_its_own_text() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = download(b, root.path(), store::platform().unwrap(), Some("0"));
+        let row = only(shelf.shelf(b).unwrap());
+        assert_eq!((row.state, row.update), (ShelfState::Installed, None));
+    })
+    .unwrap();
 }
 
 #[test]

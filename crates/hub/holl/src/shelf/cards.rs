@@ -94,6 +94,7 @@ fn named_row(address: String, commit: String) -> Row {
         size: 0,
         endings: Vec::new(),
         names: Vec::new(),
+        kinds: Vec::new(),
         needs: None,
         ready: BTreeMap::new(),
         uses: Vec::new(),
@@ -157,7 +158,11 @@ impl Shelf {
     }
 
     /// The manifest of the installed extension ENTRY.
-    fn manifest_of(&self, b: &saman::Blocking, entry: &Entry) -> Result<Manifest, Error> {
+    pub(super) fn manifest_of(
+        &self,
+        b: &saman::Blocking,
+        entry: &Entry,
+    ) -> Result<Manifest, Error> {
         let at = store::folder(&self.dirs()?.data, &entry.id, &entry.hash);
         skald::dir::manifest_of(b, &at).map_err(|e| internal(e.message))
     }

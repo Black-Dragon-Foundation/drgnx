@@ -5,6 +5,7 @@
 mod builtin;
 mod format;
 mod job;
+mod shelf;
 mod sources;
 mod state;
 

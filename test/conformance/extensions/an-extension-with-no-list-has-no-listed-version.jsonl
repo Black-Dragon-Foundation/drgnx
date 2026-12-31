@@ -1,0 +1,9 @@
+{"scenario": "extensions/an-extension-with-no-list-has-no-listed-version", "requires": ["v1", "test-hooks"], "doc": "A fresh hub of a build with no list: the shelf has no list and no row, so no row can carry a listed version; a page of an unknown id is refused. The rows of a signed list are covered by the unit tests of holl, since only our own keys sign a list that this hub takes."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "extensions/shelf", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"rows": []}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "extensions/page", "params": {"id": "made-up"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params"}}}
+{"do": "kill", "hub": "h", "signal": "TERM"}

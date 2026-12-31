@@ -2,6 +2,10 @@
 # The repositories of our extensions as local git folders, and their list, made from packs/ (docs/develop/packs.md,
 # "The signed list"): OUT/drgnx-ext-NAME for each folder and OUT/drgnx-extensions with list.toml. Nothing is pushed.
 #   bash etc/extensions-repos.sh OUT [--previous DIR] [--key KEY] [--number N] [--withdrawn NAME=REASON]...
+#                                [--ready PLATFORM=DIR]...
+# --ready     the ready parsers for PLATFORM (linux-x64, linux-arm64, macos-arm64): DIR/NAME/COMMIT/libtree-sitter-NAME.so
+#             for each grammar that a folder of packs/ has itself. Each goes as a commit with this one file on a ref
+#             ready/... of its repository, and the row of the list names the commit and the file's sha256.
 # --previous  the clones of the last publication: the histories go on from them. A folder with no change keeps its
 #             commit; a changed one gets one commit on top, and needs a new `version`; a run with no change makes no
 #             new list.
@@ -20,7 +24,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:?OUT}
 shift
 previous='' key='' number=''
-declare -A withdrawn=()
+declare -A withdrawn=() ready=()
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || fail "$1 needs a value"
   case "$1" in
@@ -30,6 +34,11 @@ while [ $# -gt 0 ]; do
     --withdrawn)
       [[ $2 == ?*=?* && $2 != *[\"\\]* && $2 != *$'\n'* ]] || fail "--withdrawn NAME=REASON, without quotes: $2"
       withdrawn[${2%%=*}]=${2#*=}
+      ;;
+    --ready)
+      case ${2%%=*} in linux-x64 | linux-arm64 | macos-arm64) ;; *) fail "--ready PLATFORM=DIR, not $2" ;; esac
+      [ -d "${2#*=}" ] || fail "no folder ${2#*=}"
+      ready[${2%%=*}]=$(cd "${2#*=}" && pwd)
       ;;
     *) fail "unknown argument: $1" ;;
   esac
@@ -81,6 +90,99 @@ value() { awk -F'"' -v key="$1" 'index($0, key " = \"") == 1 { print $2; exit }'
 # An extension of the list that we publish: its address is our repository of that name. Every other row stays as it is.
 ours() { # ID ROW
   [ "$(value address <<<"$2")" = "https://github.com/black-dragon-foundation/drgnx-ext-$1" ]
+}
+
+# The grammars that the pack.toml FILE builds itself, one NAME COMMIT on each line.
+own_grammars() { # FILE
+  awk '
+    function row() { if (part && from == "" && name != "" && commit != "") print name, commit; name = commit = from = "" }
+    /^\[/ { row(); part = ($0 == "[[grammars]]"); next }
+    part && /^(name|commit|from_pack) = "/ {
+      split($0, q, "\"")
+      if ($1 == "name") name = q[2]
+      if ($1 == "commit") commit = q[2]
+      if ($1 == "from_pack") from = q[2]
+    }
+    END { row() }
+  ' "$1"
+}
+
+# The ready part of the grammar NAME for PLATFORM in the row on stdin.
+ready_part() { # PLATFORM NAME
+  awk -v head="[[extension.ready.$1]]" -v line="grammar = \"$2\"" '
+    function done_() { if (on && hit) printf "%s", text; text = ""; hit = 0 }
+    /^\[/ { done_(); on = ($0 == head) }
+    on && NF { text = text $0 "\n" }
+    on && $0 == line { hit = 1 }
+    END { done_() }
+  '
+}
+
+# The kinds of the parts that the pack.toml FILE gives, one on each line, as `card::kinds` says them (a test holds the
+# two equal). The list holds no free text of a part.
+kinds() { # FILE
+  awk '
+    /^\[/ { format = ($0 == "[format]") }
+    /^\[\[grammars\]\]/ { colours = 1 }
+    /^\[+hrafn[].]/ { definitions = 1 }
+    /^\[\[servers\]\]/ { server = 1 }
+    format && /^formatter = "/ { formatter = 1 }
+    /^\[\[adapters\]\]/ { debugger = 1 }
+    END {
+      if (colours) print "colours"
+      if (definitions) print "definitions"
+      if (server) print "server"
+      if (formatter) print "formatter"
+      if (debugger) print "debugger"
+    }
+  ' "$1"
+}
+
+# ROW of an extension of ours with the kinds of the pack.toml FILE, after its id.
+with_kinds() { # ROW FILE
+  awk -v line="kinds = $(kinds "$2" | array)" '
+    /^\[/ { top = ($0 == "[[extension]]") }
+    top && /^kinds = / { next }
+    { print }
+    top && /^id = "/ { print line }
+  ' <<<"$1"
+}
+
+# ROW of the extension ID with its ready parsers, on stdout. For a platform of --ready they are made new: each file is a
+# commit of one file on a ref of the repository REPO; a ref is named after the file's bytes, so none is ever moved. For
+# a platform that only the last list has, the parts of OLD stay when each grammar has the NAME and COMMIT that BEFORE
+# (the grammars of the last publication) has; else the run stops.
+with_ready() { # ID ROW REPO OLD BEFORE
+  local id=$1 row=$2 repo=$3 old=$4 before=$5 platform name commit file blob tree sum ref made parts='' part had
+  [ ! -f "$root/packs/$id/pack.toml" ] || parts=$(own_grammars "$root/packs/$id/pack.toml")
+  had=$(sed -n 's/^\[\[extension\.ready\.\([a-z0-9-]*\)\]\]$/\1/p' <<<"$old")
+  row=$(awk '/^\[/ { skip = ($0 ~ /^\[\[extension\.ready\./) } !skip' <<<"$row")
+  for platform in $(printf '%s\n' "${!ready[@]}" $had | LC_ALL=C sort -u); do
+    while read -r name commit; do
+      [ -n "$name" ] || continue
+      [[ $name =~ ^[a-z0-9_-]+$ && $commit =~ ^[0-9a-f]{40}$ ]] || fail "$id: the grammar $name has no plain name and commit"
+      if [ -z "${ready[$platform]:-}" ]; then
+        part=$(ready_part "$platform" "$name" <<<"$old")
+        [ -n "$part" ] && grep -qxF "$name $commit" <<<"$before" ||
+          fail "$id: the last list has parsers for $platform and that of $name is not the same: give --ready $platform=DIR"
+        row+=$'\n'$part
+        continue
+      fi
+      file=${ready[$platform]}/$name/$commit/libtree-sitter-$name.so
+      [ -f "$file" ] || fail "$id: no ready parser of $name for $platform: $file"
+      sum=$(sha256sum <"$file")
+      sum=${sum%% *}
+      blob=$(git -C "$repo" hash-object -w --no-filters "$file")
+      tree=$(printf '100644 blob %s\tlibtree-sitter-%s.so\n' "$blob" "$name" | git -C "$repo" mktree)
+      ref=refs/heads/ready/$name-${commit:0:7}-$platform-${sum:0:8}
+      if ! made=$(git -C "$repo" rev-parse -q --verify "$ref"); then
+        made=$(git -C "$repo" commit-tree -m "ready $name ${commit:0:7} $platform" "$tree")
+        git -C "$repo" update-ref "$ref" "$made"
+      fi
+      row+=$(printf '\n[[extension.ready.%s]]\ngrammar = "%s"\ncommit = "%s"\nsha256 = "%s"' "$platform" "$name" "$made" "$sum")
+    done <<<"$parts"
+  done
+  printf '%s' "$row"
 }
 
 last=0
@@ -159,11 +261,16 @@ for id in $ids; do
   git -C "$repo" add -A -f
   count=$((count + 1))
   if [ -n "$old" ] && git -C "$repo" diff --cached --quiet; then
-    printf '\n%s\n' "$old" >>"$rows"
+    row=$(with_ready "$id" "$old" "$repo" "$old" "$(own_grammars "$repo/pack.toml")")
+    row=$(with_kinds "$row" "$repo/pack.toml")
+    [ "$row" = "$old" ] || changes=$((changes + 1))
+    printf '\n%s\n' "$row" >>"$rows"
     continue
   fi
   version=$(strings "$repo/extension.toml" '' version)
+  grammars_before=''
   if [ -n "$old" ]; then
+    grammars_before=$(git -C "$repo" show HEAD:pack.toml | own_grammars /dev/stdin)
     before=$(git -C "$repo" show HEAD:extension.toml | strings /dev/stdin '' version)
     [ "$version" != "$before" ] || fail "$id: its files changed and its version is still $version"
   fi
@@ -171,8 +278,8 @@ for id in $ids; do
   changes=$((changes + 1))
   hash=$(bash "$root/test/packs/extensions-fetch.sh" --tree "$repo")
   size=$(find "$repo" -path "$repo/.git" -prune -o -type f -printf '%s\n' | awk '{ n += $1 } END { print n + 0 }')
-  {
-    printf '\n[[extension]]\nid = "%s"\n' "$id"
+  row=$({
+    printf '[[extension]]\nid = "%s"\n' "$id"
     printf 'name = "%s"\n' "$(strings "$repo/extension.toml" '' name)"
     printf 'version = "%s"\n' "$version"
     printf 'address = "https://github.com/black-dragon-foundation/drgnx-ext-%s"\n' "$id"
@@ -180,7 +287,10 @@ for id in $ids; do
     printf 'endings = %s\n' "$(strings "$repo/pack.toml" files extensions | array)"
     printf 'names = %s\n' "$(strings "$repo/pack.toml" files names | array)"
     printf 'uses = %s\n' "$(strings "$repo/pack.toml" grammars from_pack | sort -u | array)"
-  } >>"$rows"
+  })
+  row=$(with_ready "$id" "$row" "$repo" "$old" "$grammars_before")
+  row=$(with_kinds "$row" "$repo/pack.toml")
+  printf '\n%s\n' "$row" >>"$rows"
 done
 
 repo=$out/drgnx-extensions

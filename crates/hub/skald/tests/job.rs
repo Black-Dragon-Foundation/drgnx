@@ -164,6 +164,43 @@ fn the_repositories_of_our_extensions_keep_their_history() {
     .unwrap();
 }
 
+/// The script that makes the list names for each folder of packs/ the kinds that `card::kinds` names.
+#[test]
+fn the_list_names_the_kinds_that_the_card_names() {
+    saman::entry(|b| {
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let d = tempfile::tempdir().unwrap();
+        let made = d.path().join("made");
+        let out = draugr::run(
+            b,
+            draugr::Spec {
+                program: "bash".into(),
+                args: vec![
+                    tree.join("etc/extensions-repos.sh").into(),
+                    made.clone().into(),
+                ],
+                env: draugr::env::build(&["PATH", "TMPDIR"], &[], &[]),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: Vec::new(),
+                new_session: false,
+            },
+            std::time::Duration::from_secs(120),
+        )
+        .unwrap();
+        assert!(out.status.success(), "{}", out.stderr_text());
+        let text = eitri::fs::read(b, made.join("drgnx-extensions/list.toml")).unwrap();
+        let list = skald::list::read(&text).unwrap();
+        let manifests = skald::builtin::manifests_in(b, &tree.join("packs")).unwrap();
+        assert_eq!(list.rows.len(), manifests.len());
+        for m in &manifests {
+            let row = list.rows.iter().find(|r| r.id == m.pack).unwrap();
+            assert_eq!(row.kinds, skald::card::kinds(m), "{}", m.pack);
+        }
+    })
+    .unwrap();
+}
+
 /// The jobs' fetch of parser sources (test/packs/extensions-fetch.sh) makes the same hash, also for an executable file
 /// and a name with a space.
 #[test]

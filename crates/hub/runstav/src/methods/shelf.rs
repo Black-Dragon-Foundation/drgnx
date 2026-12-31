@@ -54,9 +54,16 @@ pub struct ShelfRow {
     /// A newer version of the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<String>,
+    /// The version that the list has, installed or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed: Option<String>,
+    /// What it gives, as the kinds of its parts ([`Part::kind`]): of the installed one, else of the list. Empty: not
+    /// known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
     /// What a download brings, in bytes.
     pub size: u64,
-    /// The list has no ready parser for this computer: an install builds it with a C compiler.
+    /// It cannot be installed here yet: the list has ready parsers, none for this computer, and none is on its disk.
     pub needs_compiler: bool,
     /// Why it is `failed` or `withdrawn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

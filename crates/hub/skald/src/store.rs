@@ -204,6 +204,11 @@ fn said(why: impl std::fmt::Display) -> villa::Error {
 
 /// Where the files of an extension come from: the network, or a folder on this computer.
 pub trait Source {
+    /// The hash that the library of GRAMMAR at COMMIT on this computer must have to be taken as it is.
+    fn trusted(&self, _grammar: &str, _commit: &str) -> Option<String> {
+        None
+    }
+
     /// The repository of ROW into the folder AT, which is not there yet. The answer is the folder of the extension in
     /// it, before [`Row::folder`], and the commit that was read.
     fn repository(
@@ -220,6 +225,111 @@ pub trait Source {
         ready: &Ready,
         at: &Path,
     ) -> villa::Result<PathBuf>;
+}
+
+/// What this computer has, before what another source gives: the text of the download when it has the hash of the row,
+/// and each parser on the disk that the older install's lock names with its hash. So a removed language comes back
+/// with no network.
+pub struct Kept<'a> {
+    texts: Option<PathBuf>,
+    grammars: PathBuf,
+    lock: crate::lock::Lock,
+    or: &'a dyn Source,
+}
+
+impl<'a> Kept<'a> {
+    /// TEXTS: the download's texts; DATA and CONFIG: this user's. A lock that does not read names nothing.
+    pub fn new(
+        b: &saman::Blocking,
+        texts: Option<PathBuf>,
+        data: &Path,
+        config: &Path,
+        or: &'a dyn Source,
+    ) -> Kept<'a> {
+        let lock = eitri::fs::read_capped(b, config.join(crate::lock::FILE), MAX_TEXT)
+            .ok()
+            .and_then(|bytes| crate::lock::read(&bytes).ok())
+            .unwrap_or_default();
+        Kept {
+            texts,
+            grammars: data.join("grammars"),
+            lock,
+            or,
+        }
+    }
+
+    /// The download's text of ROW, when it is the one that the list names.
+    fn text(&self, b: &saman::Blocking, row: &Row) -> Option<PathBuf> {
+        let at = self.texts.as_ref()?.join(&row.id);
+        (row.folder.is_none() && job::tree_hash(b, &at).is_ok_and(|hash| hash == row.hash))
+            .then_some(at)
+    }
+
+    /// Whether all of ROW is on this computer.
+    pub fn holds(&self, b: &saman::Blocking, row: &Row) -> bool {
+        let Some(manifest) = self
+            .text(b, row)
+            .and_then(|at| dir::manifest_of(b, &at).ok())
+        else {
+            return false;
+        };
+        let ready = platform().and_then(|p| row.ready.get(p));
+        own(&manifest).all(|(name, commit)| {
+            let listed = ready.and_then(|r| r.iter().find(|r| r.grammar == name));
+            on_disk(b, &self.grammars, name, commit).is_some_and(|sha256| {
+                listed.is_some_and(|r| r.sha256 == sha256)
+                    || self.trusted(name, commit) == Some(sha256)
+            })
+        })
+    }
+}
+
+impl Source for Kept<'_> {
+    fn trusted(&self, grammar: &str, commit: &str) -> Option<String> {
+        self.lock
+            .grammars
+            .iter()
+            .find(|r| r.name == grammar && r.commit == commit)
+            .map(|r| r.lib_sha256.clone())
+    }
+
+    fn repository(
+        &self,
+        b: &saman::Blocking,
+        row: &Row,
+        at: &Path,
+    ) -> villa::Result<(PathBuf, String)> {
+        match self.text(b, row) {
+            Some(text) => Ok((text, row.commit.clone())),
+            None => self.or.repository(b, row, at),
+        }
+    }
+
+    fn library(
+        &self,
+        b: &saman::Blocking,
+        row: &Row,
+        ready: &Ready,
+        at: &Path,
+    ) -> villa::Result<PathBuf> {
+        self.or.library(b, row, ready, at)
+    }
+}
+
+/// The grammars that MANIFEST builds itself, by name and commit.
+fn own(manifest: &Manifest) -> impl Iterator<Item = (&str, &str)> {
+    manifest
+        .grammars
+        .iter()
+        .filter(|g| g.from_pack.is_none())
+        .filter_map(|g| Some((g.name.as_str(), g.commit.as_deref()?)))
+}
+
+/// The hash of the library of NAME at COMMIT under GRAMMARS, when there is one.
+fn on_disk(b: &saman::Blocking, grammars: &Path, name: &str, commit: &str) -> Option<String> {
+    let lib = registry::lib_path(grammars, name, commit);
+    let bytes = eitri::fs::read_capped(b, &lib, MAX_LIBRARY).ok()?;
+    Some(job::sha256(&bytes))
 }
 
 /// A copy of our repositories in one folder ("Install from a folder"): each repository under the last part of its
@@ -359,7 +469,7 @@ pub fn installed(b: &saman::Blocking, data: &Path, store: &Store) -> Vec<Install
 #[derive(Debug)]
 pub struct Placed {
     pub entry: Entry,
-    /// The grammars that the list has no ready library for: they are built here, which needs a C compiler.
+    /// The grammars that neither the list nor this computer has a ready library for.
     pub unbuilt: Vec<Grammar>,
 }
 
@@ -500,7 +610,21 @@ fn libraries(
                 grammar.name
             )));
         }
-        let Some(ready) = ready.iter().find(|r| r.grammar == grammar.name) else {
+        let listed = ready.iter().find(|r| r.grammar == grammar.name);
+        // the parser that is here already, when the list or the older lock names its bytes
+        let here = on_disk(b, &data.join("grammars"), &grammar.name, commit).filter(|sha256| {
+            listed.is_some_and(|r| r.sha256 == *sha256)
+                || source.trusted(&grammar.name, commit).as_ref() == Some(sha256)
+        });
+        if let Some(lib_sha256) = here {
+            parsers.push(Parser {
+                name: grammar.name.clone(),
+                commit: commit.to_owned(),
+                lib_sha256,
+            });
+            continue;
+        }
+        let Some(ready) = listed else {
             unbuilt.push(grammar.clone());
             continue;
         };

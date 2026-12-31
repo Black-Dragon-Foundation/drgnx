@@ -215,6 +215,25 @@ pub fn added(old: &Manifest, new: &Manifest) -> Vec<Reach> {
         .collect()
 }
 
+/// The kinds of parts that this drgnx names, in the order of [`parts`].
+pub const KINDS: [&str; 5] = ["colours", "definitions", "server", "formatter", "debugger"];
+
+/// What MANIFEST gives: the kinds of its parts, each one time, in the order of [`KINDS`].
+pub fn kinds(manifest: &Manifest) -> Vec<String> {
+    let parts = parts(manifest);
+    known(parts.iter().map(|p| p.kind))
+}
+
+/// The kinds of KINDS that GIVEN names, in the order of [`KINDS`]: a later list may name one that is not known here.
+pub fn known<'a>(given: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let given: BTreeSet<&str> = given.collect();
+    KINDS
+        .iter()
+        .filter(|k| given.contains(**k))
+        .map(|k| (*k).to_owned())
+        .collect()
+}
+
 /// The parts of MANIFEST, for its page.
 pub fn parts(manifest: &Manifest) -> Vec<Part> {
     let mut out = Vec::new();

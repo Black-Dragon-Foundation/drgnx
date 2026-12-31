@@ -127,7 +127,7 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
         format!("{} runs \u{b7} {} waits", l.version, l.next)
     };
     head.about = l.about.clone();
-    head.meta = meta_of(&l.license, &l.commit, l.files);
+    head.meta = meta_of("", "", l.files);
     head.address = l.address.clone();
     if let Some((_, page)) = x.page.as_ref().filter(|(id, _)| *id == l.id)
         && let Some(c) = &page.card
@@ -149,6 +149,8 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
     };
     head.trust = trust_words(l.signed);
     head.stands = match l.stands {
+        // no state that has a button
+        Stands::Available | Stands::Failed if l.not_here => "",
         Stands::Available => "available",
         Stands::Installed => "installed",
         Stands::Update => "update",
@@ -310,11 +312,18 @@ impl App {
                         l.stands = Stands::AsksMore;
                     }
                 }
+                // by name, as the user reads them; the hub's order is by id
+                x.all
+                    .sort_by_cached_key(|l| (l.name.to_lowercase(), l.id.clone()));
                 x.source = match &shelf.list {
                     Some(l) if l.from_release => {
-                        format!("List of {}, came with drgnx", l.date)
+                        let day = live::list_day(&l.date, crate::edit::now_ms());
+                        format!("List of {day}, came with drgnx")
                     }
-                    Some(l) => format!("List of {}, signed by drgnx", l.date),
+                    Some(l) => {
+                        let day = live::list_day(&l.date, crate::edit::now_ms());
+                        format!("List of {day}, signed by drgnx")
+                    }
                     None => "This drgnx has no list of extensions.".to_owned(),
                 };
                 // the question of an installation follows the states
@@ -323,7 +332,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|o| ["progress", "offline"].contains(&o.kind));
                 if asks {
-                    x.offer = live::progress(&x.all, &x.installing);
+                    x.offer = live::progress(&x.all, &x.installing, x.offered_of.as_deref());
                 }
             }
             ExtMsg::Missing(root, Ok(missing)) => {
@@ -513,15 +522,13 @@ impl App {
             let rows: Vec<(u64, ExtensionRow)> = rows.into_iter().map(|r| (r.id, r)).collect();
             let lines = match &x.card {
                 Some(c) => Some(card::card_lines(c)),
-                None => all.iter().find(|l| l.id == x.picked).map(|l| {
-                    match x.page.as_ref().filter(|(id, _)| *id == l.id) {
-                        Some((_, page)) => {
-                            let off = off.is_some_and(|off| off.contains(&l.id));
-                            card::page_lines(page, !off)
-                        }
-                        None => rows::lines(l),
-                    }
-                }),
+                None => x
+                    .page
+                    .as_ref()
+                    .filter(|(id, _)| *id == x.picked)
+                    .map(|(id, page)| {
+                        card::page_lines(page, !off.is_some_and(|off| off.contains(id)))
+                    }),
             };
             let lines: Vec<(u64, ExtensionLine)> =
                 (0u64..).zip(lines.unwrap_or_default()).collect();
@@ -591,7 +598,7 @@ impl App {
             let x = &mut self.extensions;
             // a question that was taken away while an installation runs comes back as it stands now
             if x.offer.is_none() {
-                x.offer = live::progress(&x.all, &x.installing);
+                x.offer = live::progress(&x.all, &x.installing, x.offered_of.as_deref());
             }
             if x.offer.is_none()
                 && let Some(root) = root

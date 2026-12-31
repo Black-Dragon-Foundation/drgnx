@@ -111,6 +111,42 @@ ext far 1
 check "stop: our folder with the name of theirs" stops "far is in packs/ and the last list has it from another address" --previous "$T/f"
 rm -r "$T/tree/packs/far"
 
+# ready parsers: one commit with one file for each, on a ref of its repository
+rm -rf "$T/tree/packs/far"
+c0=$(printf '%040d' 7)
+printf '[files]\nextensions = [\n  "o",\n  "oo",\n]\n[[grammars]]\nname = "one"\ncommit = "%s"\n' "$c0" >"$T/tree/packs/one/pack.toml"
+ext one 4
+mkdir -p "$T/ready/one/$c0"
+printf 'a library' >"$T/ready/one/$c0/libtree-sitter-one.so"
+check "ready rows" run "$T/r" --ready "linux-x64=$T/ready" --key "$T/key"
+made=$(grep -A2 -F '[[extension.ready.linux-x64]]' "$T/r/drgnx-extensions/list.toml" | awk -F'"' '/^commit/ { print $2 }')
+check "the commit has the one file" test "$(git -C "$T/r/drgnx-ext-one" ls-tree --name-only "$made")" = libtree-sitter-one.so
+check "and is on a ref" test "$(git -C "$T/r/drgnx-ext-one" for-each-ref --points-at="$made" --format=x refs/heads/ready)" = x
+check "with the sha256 of the file" grep -qF "sha256 = \"$(sha256sum <"$T/ready/one/$c0/libtree-sitter-one.so" | cut -d' ' -f1)\"" "$T/r/drgnx-extensions/list.toml"
+check "none for a parser of another folder" test "$(grep -cF '[[extension.ready.' "$T/r/drgnx-extensions/list.toml")" = 1
+check "the same files: no change" run "$T/r2" --previous "$T/r" --ready "linux-x64=$T/ready"
+check "said" says "no change: the list stays 1"
+rm "$T/ready/one/$c0/libtree-sitter-one.so"
+check "stop: a parser is missing" stops "one: no ready parser of one for linux-x64" --ready "linux-x64=$T/ready"
+echo five >"$T/tree/packs/one/queries/a.scm"
+ext one 5
+check "a new version with the same parser" run "$T/k" --previous "$T/r"
+check "keeps its ready row" grep -qF "commit = \"$made\"" "$T/k/drgnx-extensions/list.toml"
+sed -i "s/$c0/$(printf '%040d' 8)/" "$T/tree/packs/one/pack.toml"
+ext one 6
+check "stop: a new parser and no --ready" stops "give --ready linux-x64=DIR" --previous "$T/k"
+
+# the user's script signs a list with one of the two keys beside it, and with no other
+mkdir "$T/sign"
+cp "$T/r/drgnx-extensions/list.toml" "$T/sign/"
+ssh-keygen -q -t ed25519 -N '' -C other -f "$T/other"
+cp "$T/key.pub" "$T/sign/keys.pub"
+sign() { bash "$root/etc/extensions-sign.sh" "$1" "$T/sign/list.toml" >"$T/log" 2>&1; }
+check "signed with one of the keys" sign "$T/key"
+check "the signature is there" test -f "$T/sign/list.toml.sig"
+refused() { ! sign "$T/other" && says "is not one of" && [ ! -e "$T/sign/list.toml.sig" ]; }
+check "another key: refused, no signature stays" refused
+
 # hooks in the copied folders
 fresh
 for repo in drgnx-ext-one drgnx-extensions; do
