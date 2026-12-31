@@ -384,7 +384,8 @@ At each start the hub compares the texts of the download and the lock of an olde
   lock, to see what changed);
 - a text that came with a download and that the user did not change (its folder has the hash that was taken then)
   takes the newer text of the release. Where its parser pin moved, the old text and parser stay until the lock has a
-  library at the new commit. A text that the user changed stays.
+  library at the new commit. A text that the user changed stays. In both cases the row of the Extensions view says
+  that a newer one comes with the download (`newer` of `extensions/shelf`).
 
 The record is written last, in one step. Nothing is downloaded. The old lock and its libraries are not changed, so
 the older release still works.
