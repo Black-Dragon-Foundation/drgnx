@@ -1022,9 +1022,6 @@ impl<'a> Ui<'a> {
     }
 }
 
-/// The caret's blink with no host that sets it: on for this long, then off for as long.
-pub(crate) const BLINK: Duration = Duration::from_millis(530);
-
 /// Whether the caret of a view with FOCUS is on: on for TIME, then off for as long.
 fn blink_of(e: &mut Engine, slab: SlabId, focus: State<bool>, time: Duration) -> Formula<bool> {
     let clock = e.clock(time);
