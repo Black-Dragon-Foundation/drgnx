@@ -411,9 +411,16 @@ pub(super) async fn problems<P: Prover + ?Sized>(
             continue;
         }
         let abs = seat.root.join(&c.path);
-        if f.here(&seat.root, &abs).await.is_err() {
-            continue;
-        }
+        let server = match f.here(&seat.root, &abs).await {
+            Ok(server) => server,
+            // silence is no pass: the line says which server, and what turns it on
+            Err(why) => {
+                if !why.is_empty() {
+                    verdict.no_types.push((c.path.clone(), why));
+                }
+                continue;
+            }
+        };
         let asked = f
             .said(ServerAsk {
                 root: seat.root.clone(),
@@ -437,9 +444,10 @@ pub(super) async fn problems<P: Prover + ?Sized>(
                     text: p.text,
                 }));
             }
-            Err(e) => verdict
-                .no_types
-                .push((c.path.clone(), e.message().to_owned())),
+            Err(e) => {
+                let why = format!("the language server {server}: {}", e.message());
+                verdict.no_types.push((c.path.clone(), why));
+            }
         }
     }
     Ok(())

@@ -49,10 +49,11 @@ fn service(f: &Front) -> villa::Result<Arc<Service<Front>>> {
 pub(crate) async fn here(f: &Front, root: &Path, path: &Path) -> Result<String, String> {
     let server = tulkr::service::language_of(path)
         .and_then(tulkr::service::server_for)
-        .ok_or_else(|| "no pack names a language server for this file".to_owned())?;
-    let service = service(f).map_err(|e| e.message().to_owned())?;
+        .ok_or_else(String::new)?;
+    let not = |why: &str| format!("the language server {} does not run: {why}", server.id);
+    let service = service(f).map_err(|e| not(e.message()))?;
     match service.cannot_run(root, path).await {
-        Some(why) => Err(why),
+        Some(why) => Err(not(&why)),
         None => Ok(server.id.clone()),
     }
 }

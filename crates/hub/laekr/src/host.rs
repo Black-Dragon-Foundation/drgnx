@@ -106,15 +106,16 @@ pub trait Host: einherjar::host::Host + Shown {
         &'a self,
         root: &'a Path,
     ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>>;
-    /// The language server of the file PATH of ROOT (with its root before it): its id, or why none can run here (off,
-    /// not installed, no pack, the folder not trusted). A server that can run and does not answer is an error of
-    /// [`Host::server_ask`], never a reason here.
+    /// The language server of the file PATH of ROOT (with its root before it): its id, or why it cannot run here (off,
+    /// not installed, the folder not trusted), with its id and what turns it on; an empty text where no pack names a
+    /// server for the file. A server that can run and does not answer is an error of [`Host::server_ask`], never a
+    /// reason here.
     fn server_here<'a>(
         &'a self,
         _root: &'a Path,
         _path: &'a Path,
     ) -> Boxed<'a, Result<String, String>> {
-        Box::pin(async { Err("this hub runs no language server".to_owned()) })
+        Box::pin(async { Err(String::new()) })
     }
     /// The answer of the server of ASK's file, over ASK's texts. An error when it gives no whole answer: it is not
     /// ready within `servers.wait`, it ended, or the list was cut.
