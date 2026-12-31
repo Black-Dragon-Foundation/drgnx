@@ -82,7 +82,7 @@ impl Queue {
     }
 
     /// The runners whose room the hub keeps: each that has said a `state` and may be given jobs now.
-    fn seats(&self, st: &Core) -> BTreeMap<String, Seat> {
+    fn seats(&self, st: &Core, now: u64) -> BTreeMap<String, Seat> {
         st.runners
             .iter()
             .filter_map(|(name, r)| {
@@ -95,10 +95,16 @@ impl Queue {
                 if !takes || r.upgrade.is_some() || self.paused_here(st, name).is_some() {
                     return None;
                 }
+                let running = st.ours_on(name);
+                let ends = running
+                    .iter()
+                    .map(|j| Self::usual_end(st, j, now))
+                    .collect();
                 let seat = Seat {
                     frame: rd.state.clone(),
                     pull_mib: r.pull,
-                    running: st.ours_on(name),
+                    running,
+                    ends,
                     // a server has no planned end and no room of its own: its memory counts as another program's
                     in_place: name == LOCAL
                         && st
@@ -112,9 +118,22 @@ impl Queue {
             .collect()
     }
 
+    /// When running job ID usually ends, and the memory it took: none for one that is over its usual time or does not
+    /// run (a held one ends when a person or the machine says so).
+    fn usual_end(st: &Core, id: &JobId, now: u64) -> (Option<u64>, u64) {
+        let Some(on) = st.on.get(&id.0) else {
+            return (None, 0);
+        };
+        let runs = st
+            .job(&id.0)
+            .is_some_and(|j| matches!(j.phase, Phase::Running { .. }));
+        let end = on.since.saturating_add(on.expected_s.max(0.0) as u64);
+        ((runs && end > now).then_some(end), on.need_mib)
+    }
+
     /// The rooms after a look at the runners and at WAITERS.
     pub(super) fn look_at_rooms(&self, st: &mut Core, waiters: &[Waiter], now: u64) {
-        let seats = self.seats(st);
+        let seats = self.seats(st, now);
         let event = Event::Look {
             seats: &seats,
             waiters,
@@ -169,6 +188,15 @@ impl Queue {
             "{first}. Room is kept for it on {name} since {}.",
             jb::render::clock(kept.since_s)
         );
+        match kept.opens_s {
+            Some(at) => text.push_str(&format!(
+                " A job that usually ends before {} can run there in the meantime.",
+                jb::render::clock(at)
+            )),
+            None => text.push_str(
+                " When its memory comes free is not known, so no other job takes that memory.",
+            ),
+        }
         // a job that a person paused goes on only when a person says so: no time limit of it bounds this wait
         let (mut running, mut by_hand) = (Vec::new(), Vec::new());
         for j in st.ours_on(name).iter().filter_map(|j| st.job(&j.0)) {

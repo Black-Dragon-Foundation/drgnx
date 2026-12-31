@@ -574,7 +574,7 @@ impl Queue {
     fn pull_refusal(
         st: &Core,
         (name, r): (&str, &Remote),
-        (job, eff): (&Job, Priority),
+        (job, eff, now): (&Job, Priority, u64),
         q: &QJob,
     ) -> Option<WaitReason> {
         let min = job.spec.mem_mib.min;
@@ -614,6 +614,7 @@ impl Queue {
                 frame: &state,
                 free_mib: free,
                 running: &running,
+                now_s: now,
             },
         );
         // a job started past its soft holds is held by no limit of the disk
@@ -645,7 +646,7 @@ impl Queue {
         st: &Core,
         job: &Job,
         q: &QJob,
-        effs: &HashMap<JobId, Priority>,
+        (effs, now): (&HashMap<JobId, Priority>, u64),
     ) -> Result<Grant, WaitReason> {
         let spec = &job.spec;
         if let Admission::Fixed(n) = self.local.admission() {
@@ -685,6 +686,7 @@ impl Queue {
             rd.state.beside_a_job()
         };
         let room = (st.rooms.get(LOCAL), running.as_slice());
+        let pulling = (pulling, now);
         crate::runners::local::in_place((&job.id, eff), spec, &est, &state, room, pulling, cores)
     }
 
@@ -857,7 +859,13 @@ impl Queue {
                     state,
                     RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
                 )
-                && let Some(why) = Self::pull_refusal(st, (name, r), (job, eff), q)
+                && let Some(why) = Self::pull_refusal(
+                    st,
+                    (name, r),
+                    // with no time of a placing, no job is short enough for a kept room
+                    (job, eff, at.map_or(u64::MAX, |(now, _)| now)),
+                    q,
+                )
             {
                 off.push(refusal(name, why, Class::Transient, None));
                 continue;
@@ -1354,7 +1362,7 @@ impl Queue {
                 Pick::Local => {
                     let c = cands.iter().find(|c| c.local).expect("this machine");
                     let e = expect(c);
-                    match self.in_place_admit(st, job, &q, effs) {
+                    match self.in_place_admit(st, job, &q, (effs, now)) {
                         Ok(g) => break Placed::Here(g, e),
                         Err(r) => {
                             // what it waits for is this machine's serve's next `state` or pull: an event

@@ -338,6 +338,7 @@ impl World {
                         pull_mib,
                         running: n.running.iter().map(|j| j.id.clone()).collect(),
                         in_place: n.in_place.iter().any(|p| !p.server),
+                        ends: vec![],
                     },
                 ))
             })
@@ -554,6 +555,7 @@ impl World {
                                 frame: &frame,
                                 free_mib: free,
                                 running: &seat.running,
+                                now_s: self.now / 1000,
                             },
                         )
                         .is_ok()
@@ -1078,6 +1080,7 @@ fn asks(frame: &StateFrame, prio: u8, x_runs: bool) -> bool {
             priority: Priority::P3,
             claim: claim(&est_of(10_000), 0, frame),
             since_s: 1,
+            opens_s: None,
             beside: vec![(x.clone(), claim(&est_of(20_000), 0, frame))],
         }),
         passed: BTreeMap::new(),
@@ -1092,6 +1095,7 @@ fn asks(frame: &StateFrame, prio: u8, x_runs: bool) -> bool {
         frame,
         free_mib: frame.free_for_jobs_mib,
         running: &running,
+        now_s: 0,
     };
     room::may_start(Some(&room), ask).is_ok()
 }
@@ -1154,6 +1158,7 @@ fn rooms_after(
                 pull_mib: None,
                 running: vec![],
                 in_place: false,
+                ends: vec![],
             };
             (name(i), seat)
         })
@@ -1249,6 +1254,7 @@ fn a_job_that_can_start_somewhere_keeps_no_room() {
                 pull_mib: None,
                 running: vec![],
                 in_place: false,
+                ends: vec![],
             };
             (name(i), seat)
         })
@@ -1283,6 +1289,65 @@ fn a_restart_of_the_hub_keeps_the_room_for_the_same_job() {
     })());
 }
 
+/// A kept job of 21,000 MiB at time 100, on a runner of 25,000 MiB with 15,000 free while one job that usually ends at
+/// END holds 10,000. Whether a job of MIB with a p95 time of WALL_S may start now.
+fn in_the_gap(end: Option<u64>, mib: u64, wall_s: f64) -> bool {
+    let frame = frame_of(15_000, 25_000, 25_000);
+    let x = JobId("x".into());
+    let large = Waiter {
+        job: JobId("large".into()),
+        priority: Priority::P3,
+        offers: vec![Offer {
+            runner: "r0".into(),
+            est: est_of(21_000),
+            min_mib: 0,
+            disk_short: None,
+            end_s: 500.0,
+        }],
+    };
+    let seat = Seat {
+        frame: frame.clone(),
+        pull_mib: Some(15_000),
+        running: vec![x.clone()],
+        in_place: false,
+        ends: vec![(end, 10_000)],
+    };
+    let seats: BTreeMap<String, Seat> = [(name(0), seat)].into_iter().collect();
+    let event = room::Event::Look {
+        seats: &seats,
+        waiters: std::slice::from_ref(&large),
+    };
+    let (rooms, _) = room::step(&BTreeMap::new(), event, 100);
+    assert_eq!(kept_on(&rooms, "r0"), Some("large"));
+    let mut est = est_of(mib);
+    est.wall_p95_s = Some(wall_s);
+    let ask = Ask {
+        job: &JobId("short".into()),
+        priority: Priority::P3,
+        est: &est,
+        min_mib: 0,
+        frame: &frame,
+        free_mib: 15_000,
+        running: std::slice::from_ref(&x),
+        now_s: 100,
+    };
+    room::may_start(rooms.get("r0"), ask).is_ok()
+}
+
+/// [D] A job that ends before the kept job can have its memory runs in the meantime; one that is too long or too large
+/// does not, and with no known end of the running job none does.
+#[test]
+fn a_short_job_runs_until_the_kept_job_can_start() {
+    assert!(in_the_gap(Some(200), 5000, 76.0));
+    assert!(
+        in_the_gap(Some(200), 5000, 100.0),
+        "it ends as the room opens"
+    );
+    assert!(!in_the_gap(Some(200), 5000, 101.0), "too long");
+    assert!(!in_the_gap(Some(200), 16_000, 10.0), "too large");
+    assert!(!in_the_gap(None, 5000, 10.0), "no known end");
+}
+
 /// The order that [`room::kept_first`] leaves of QUEUE (job and priority), with the rooms of the runners r0.. kept for
 /// KEPT, one each.
 fn ordered(kept: &[(&str, u8)], queue: &[(&str, u8)]) -> Vec<String> {
@@ -1298,6 +1363,7 @@ fn ordered(kept: &[(&str, u8)], queue: &[(&str, u8)]) -> Vec<String> {
                     est_mib: 1,
                 },
                 since_s: 0,
+                opens_s: None,
                 beside: vec![],
             };
             let room = Room {

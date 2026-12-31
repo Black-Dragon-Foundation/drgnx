@@ -517,6 +517,12 @@ them again.
 - `may_start` is the one answer to a pull and to a job that acts in place: the job fits now, and, when the room is kept
   for another job that is not less urgent, the kept job, the jobs beside it and this job still fit the empty runner and
   its ceiling.
+- A short job fills the gap. A look says in `opens_s` when the kept job can have its memory: the time at which enough
+  of the running jobs end, each at its usual time. A job that fits now, and whose own time (p95) ends before that, may
+  start in the kept memory, and `jobs why` of the kept job names that time. With a running job that is over its usual
+  time, is held, or has no known end, the time is not known and no job fills the gap; the same when the kept job waits
+  for something else than memory. The bound holds as far as the running jobs do not end before their usual time: an
+  early end makes the kept job wait for the rest of the short job, at most its p95.
 
 Tests: `tests/room_props.rs` (the invariants over random traces and the two nights of 28 December), `tests/evening.rs`
 (the replay of one evening).
