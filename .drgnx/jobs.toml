@@ -756,13 +756,13 @@ eval "$vars"
 export DRGNX_TEST_SANDBOX_LANE=1
 ns="unshare --user --map-root-user --mount"
 view="-p gleipnir --test view_mounted --run-ignored all"
-$ns cargo nextest run --locked --build-jobs "$1" $view -E "not test(speed)" || rc=1
-$ns cargo nextest run --locked --build-jobs "$1" --release $view -E "test(speed)" || rc=1
+$ns cargo nextest run --locked --build-jobs "$1" --no-fail-fast $view -E "not test(speed)" || rc=1
+$ns cargo nextest run --locked --build-jobs "$1" --release --no-fail-fast $view -E "test(speed)" || rc=1
 # the probe of the browser layer lies beside drgnx
 cargo build --locked -j "$1" -p gleipnir-escape --bin gleipnir-probe || rc=1
 # nextest: each test is a process of its own, which the fd and /proc counts of the sandbox files need
 # (a module name that matches nothing is red)
-sandbox() { cargo nextest run --locked --build-jobs "$1" --test-threads 1 --no-tests=fail "${@:2}"; }
+sandbox() { cargo nextest run --locked --build-jobs "$1" --test-threads 1 --no-tests=fail --no-fail-fast "${@:2}"; }
 hub="-p ratatoskr --features ratatoskr/test-hooks --test it"
 alone="--run-ignored only"
 sandbox "$1" $hub launch_sandboxed:: $alone -- --skip a_chat_searches_the_whole_project_and_gets_no_private_text || rc=1
