@@ -691,7 +691,7 @@ impl<H: Host> Service<H> {
                 .await
                 .ok_or_else(|| unavailable("the server ended".into()))?;
             let answered = self
-                .in_turn(&key, &handle, &client, &ask, &turn, wait, stop)
+                .in_turn(&key, (&handle, &client), &ask, &turn, wait, stop)
                 .await;
             handle.tell(Event::TurnEnded);
             // an agent's turn that a person stopped starts again
@@ -706,8 +706,7 @@ impl<H: Host> Service<H> {
     async fn in_turn(
         &self,
         key: &ServerAt,
-        handle: &Handle,
-        client: &Arc<Client>,
+        (handle, client): (&Handle, &Arc<Client>),
         ask: &Ask,
         turn: &Turn,
         wait: Duration,

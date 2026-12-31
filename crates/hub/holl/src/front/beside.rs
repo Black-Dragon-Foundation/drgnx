@@ -10,8 +10,10 @@ impl Front {
 
     /// Answers CALL, which LINE holds: here, or beside the line when its method is a slow one.
     pub(super) async fn run(&self, s: &mut Session, out: &Arc<Outbox>, line: &str, call: Call) {
-        // a front with no owner that shares it runs every call here
+        // a front with no owner that shares it runs every call here. So does a hub under the test sequencer: it serves
+        // one call at a time, and writes an answer only as part of the step that asked.
         let me = self.me.get().and_then(std::sync::Weak::upgrade);
+        let me = me.filter(|_| crate::sequencer::current().is_none());
         let beside = me.zip(crate::turns::lane_of(call.method.name, line));
         let Some((me, lane)) = beside else {
             return self.answer(s, out, call).await;

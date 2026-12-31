@@ -92,6 +92,7 @@ impl Session {
             proto: self.proto,
             hello_done: self.hello_done,
             peer_pid: self.peer_pid,
+            peer: self.peer.clone(),
             cwd: self.cwd.clone(),
             attach: None,
             replaced: None,
