@@ -67,6 +67,7 @@ pub mod scene;
 pub(crate) mod scm;
 pub mod self_check;
 pub mod settings;
+pub(crate) mod side;
 pub mod single;
 pub mod start;
 pub(crate) mod strip;

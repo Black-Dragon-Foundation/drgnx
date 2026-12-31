@@ -202,7 +202,8 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
                 .as_deref()
                 .and_then(|p| kinds.place(p))
                 .or_else(|| kinds.places.first())
-                .and_then(|p| p.view.clone())
+                .and_then(|p| p.view.as_deref())
+                .map(|v| crate::side::named(v, w))
                 .unwrap_or_default()
         },
         left_gen: 0,
