@@ -9,7 +9,9 @@ use drgnx::frame::App;
 use serde_json::{Value, json};
 
 use crate::common;
+use crate::cursor::start_of as caret_at;
 use crate::explorer::{Wire, pool, until, woken};
+use crate::moved::views_of;
 use crate::pane::{read_done, started, until_app};
 use crate::typing::on_disk;
 
@@ -34,6 +36,13 @@ fn second_project(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, dir:
     until_app(b, rt, app, |app| app.pane_state(&file) == Some("ready"));
     common::draw(app, b, 2);
     file
+}
+
+/// The user clicks at the start of the text of window OS, which gives the view the keys, and types TEXT.
+fn type_in(app: &mut App, b: &saman::Blocking, os: u64, text: &str) {
+    let view = views_of(app, os)[0];
+    common::click(app, b, os, caret_at(view, 0));
+    common::type_keys(app, b, os, text);
 }
 
 fn run(app: &mut App, b: &saman::Blocking, os: u64, id: &str) {
@@ -74,9 +83,10 @@ fn a_save_and_an_undo_never_reach_the_other_project() {
         let (stub, mut app, one) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
         stub.answer("files/private", json!({ "files": ["normal"] }));
         read_done(b, &rt, &mut app, &one);
-        common::type_keys(&mut app, b, 1, "x");
+        type_in(&mut app, b, 1, "x");
+        assert_eq!(app.window_rows(1), ["xone"], "the typed text went in");
         let two = second_project(b, &rt, &mut app, dir.path());
-        common::type_keys(&mut app, b, 2, "y");
+        type_in(&mut app, b, 2, "y");
         assert_eq!(app.window_rows(1), ["xone"]);
         assert_eq!(app.window_rows(2), ["ytwo"]);
 
