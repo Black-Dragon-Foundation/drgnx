@@ -537,7 +537,8 @@ The native page is lane V's V13.
 
 The editor's view (`app/src/debug`) holds one Run and Debug for each open project, by its root. Each window shows the
 one of its project, in its own document (`side.rs`). Its commands, keys and Start act on that project alone. A
-breakpoint of a file belongs to the project that the file is in. An event of the hub names no project: each held
+breakpoint of a file belongs to the project that the file is in; for a file outside every open project, to the project
+of the window that shows it. An event of the hub names no project: each held
 project reads its state again, and a stopped line opens in a window of the session's project.
 
 - **Header (debugging.html `.ph`, `.cfg`):** the view is named "Run and Debug", with Open launch.json and ⋯, and a

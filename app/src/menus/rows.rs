@@ -273,7 +273,8 @@ const ACTS: &[Act] = &[
                 return Err(gone());
             };
             let (path, line, _) = app.line_breakpoint(*view, at).ok_or_else(gone)?;
-            app.toggle_breakpoint(&path, line);
+            let os = app.window_of_view(*view);
+            app.toggle_breakpoint(os, &path, line);
             Ok(app.all_dirty())
         },
     },

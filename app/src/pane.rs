@@ -825,6 +825,12 @@ impl App {
             .or_else(|| self.tab_of_field(view))
     }
 
+    /// The window whose tab shows view VIEW.
+    pub(crate) fn window_of_view(&self, view: Obj<ViewModel>) -> Option<u64> {
+        let tab = self.tab_of_view(view)?;
+        self.panes.tabs.get(&tab.0).map(|t| t.os)
+    }
+
     /// The file that view VIEW shows, now or as it was.
     pub(crate) fn file_of_view(&self, view: Obj<ViewModel>) -> Option<PathBuf> {
         let mut tabs = self.panes.tabs.values();

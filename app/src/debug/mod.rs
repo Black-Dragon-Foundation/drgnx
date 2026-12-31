@@ -319,13 +319,14 @@ impl App {
         self.debugger.contains_key(root).then(|| root.to_path_buf())
     }
 
-    /// The held project that FILE is in, when it has a Run and Debug; for a file outside every one, the project that is
-    /// shown.
-    fn debug_root_of(&self, file: &Path) -> Option<PathBuf> {
+    /// The held project that FILE is in, when it has a Run and Debug. For a file outside every one, the project of window
+    /// OS, which shows the file; with no window, the one that was asked for last.
+    fn debug_root_of(&self, file: &Path, os: Option<u64>) -> Option<PathBuf> {
         let inside = self.debugger.keys().filter(|r| file.starts_with(r));
         let root = inside.max_by_key(|r| r.as_os_str().len());
-        let shown = self.open_projects.shown().map(Project::root);
-        let root = root.map(PathBuf::as_path).or(shown)?;
+        let of_window = os.and_then(|os| self.root_at(os));
+        let other = of_window.or_else(|| self.open_projects.shown().map(Project::root));
+        let root = root.map(PathBuf::as_path).or(other)?;
         self.debugger.contains_key(root).then(|| root.to_path_buf())
     }
 
@@ -648,7 +649,7 @@ impl App {
                     let line = u32::try_from(line).unwrap_or(1);
                     let root = self
                         .debug_root_of_session(data)
-                        .or_else(|| self.debug_root_of(&file));
+                        .or_else(|| self.debug_root_of(&file, None));
                     if let Some(os) = self.debug_window(root.as_deref())
                         && let Err(e) = self.debug_go(os, &file, line)
                     {
@@ -972,7 +973,7 @@ impl App {
             "debug.restart" => self.debug_control(os, "restart")?,
             "debug.toggle-breakpoint" => {
                 let (path, line) = self.debug_caret(os)?;
-                self.toggle_breakpoint(Path::new(&path_text::decode(&path)), line);
+                self.toggle_breakpoint(Some(os), Path::new(&path_text::decode(&path)), line);
             }
             "debug.run-to-cursor" => {
                 let session = self.debug_session(os)?;

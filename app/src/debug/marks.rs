@@ -112,7 +112,7 @@ impl App {
     ) -> Option<(PathBuf, u32, bool)> {
         let tab = self.tab_of_view(view)?;
         let path = self.path_of_tab(tab)?;
-        let root = self.debug_root_of(&path)?;
+        let root = self.debug_root_of(&path, self.window_of_view(view))?;
         let language = skald::builtin::language_of(&path)?;
         let mut adapters = skald::builtin::manifests().iter().flat_map(|m| &m.adapters);
         adapters
@@ -131,9 +131,9 @@ impl App {
         Some((path, line, held))
     }
 
-    /// A press on the column of marks at LINE of FILE: its breakpoint goes, or one comes.
-    pub(crate) fn toggle_breakpoint(&mut self, file: &Path, line: u32) {
-        let Some(root) = self.debug_root_of(file) else {
+    /// A press on the column of marks at LINE of FILE in window OS: its breakpoint goes, or one comes.
+    pub(crate) fn toggle_breakpoint(&mut self, os: Option<u64>, file: &Path, line: u32) {
+        let Some(root) = self.debug_root_of(file, os) else {
             return;
         };
         let path = path_text::encode(file);

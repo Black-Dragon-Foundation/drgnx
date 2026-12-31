@@ -102,6 +102,38 @@ fn a_save_and_an_undo_never_reach_the_other_project() {
     .unwrap();
 }
 
+// Proves: a breakpoint in a file that is outside every open project goes to the project of the window that shows the
+// file, not to the one that was opened last.
+#[test]
+fn a_breakpoint_outside_the_projects_is_of_the_window_that_shows_the_file() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app, one) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+        read_done(b, &rt, &mut app, &one);
+        rt.block_on(until(&mut stub, "explorer/list"));
+        let two = second_project(b, &rt, &mut app, dir.path());
+        let library = dir.path().join("library");
+        eitri::fs::create_dir_all(b, &library).unwrap();
+        let file = eitri::fs::canonicalize(b, library).unwrap().join("c.rs");
+        eitri::fs::write(b, &file, "fn c() {}\n").unwrap();
+        for (os, project) in [(1, &one), (2, &two)] {
+            app.pin_file_tab(os, &file).unwrap();
+            common::draw(&mut app, b, os);
+            until_app(b, &rt, &mut app, |app| {
+                app.pane_state(&file) == Some("ready")
+            });
+            common::draw(&mut app, b, os);
+            run(&mut app, b, os, "debug.toggle-breakpoint");
+            let sent = rt.block_on(until(&mut stub, "debug/breakpoints"));
+            let root = project.parent().unwrap().to_str().unwrap();
+            assert_eq!(sent["params"]["root"], root, "window {os}");
+        }
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 // Proves: a new terminal starts in the folder of its window's project.
 #[test]
 fn a_new_terminal_starts_in_the_folder_of_its_window() {
