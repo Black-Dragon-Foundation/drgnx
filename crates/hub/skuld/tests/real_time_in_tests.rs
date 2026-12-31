@@ -634,7 +634,9 @@ fn no_real_time_in_test_code() {
 ///
 /// 37, 2026-12-27: the rows `large_file_blame_times` and `a_lone_write_waits_max_wait_for_company` named tests that are
 /// gone, and `judge_one_answer_over_5000_tied_records`, a performance budget, came.
-const TIMING_ROWS_AT_MOST: usize = 37;
+///
+/// 38, 2027-01-01: `measure_deny_over_many_paths`, a performance budget of what the deny list costs, came.
+const TIMING_ROWS_AT_MOST: usize = 38;
 
 #[test]
 fn the_timing_lane_list_only_shrinks() {

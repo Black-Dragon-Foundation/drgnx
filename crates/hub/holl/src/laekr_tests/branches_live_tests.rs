@@ -39,6 +39,52 @@ fn an_agent_with_no_lock_writes_nothing_in_autonomous() {
     })
 }
 
+/// A worker's session in a repository, and after its start a deny file that cannot be read.
+async fn under_a_broken_list() -> (Fx, String) {
+    let fx = Fx::open().await;
+    repo(&fx).await;
+    let sid = start_in(&fx, "mock-claude", Some("worker")).await;
+    let list = fx.dir.path().join("config").join(norn::deny::DENY_FILE);
+    eitri::fs::write_async(list, "{").await.unwrap();
+    (fx, sid)
+}
+
+/// Catches: a write that goes through while the deny list cannot be read, and a refusal that does not say what the
+/// search says.
+#[test]
+fn a_write_is_refused_with_the_searchs_words_while_the_deny_list_cannot_be_read() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (fx, sid) = under_a_broken_list().await;
+        turn(&fx.front, &sid, "fs:write b.txt one\\n").await;
+        let made = fx.work().join("b.txt");
+        let at = made.clone();
+        let text = crate::clock::blocking(move |b| eitri::fs::read_to_string(b, &at).ok()).await;
+        assert_eq!(text.unwrap(), None, "the write went through");
+        let refused = einherjar::host::Host::why_private(&*fx.front, made).await;
+        let said = refused.unwrap_err().to_string();
+        assert!(said.contains("the search is stopped"), "{said}");
+        assert!(said.contains("drgnx search bypass-deny"), "{said}");
+        fx.front.end_now().await;
+    })
+}
+
+/// Catches: a user's bypass of a broken list that holds for the search and not for a write.
+#[test]
+fn the_users_bypass_of_a_broken_deny_list_holds_for_a_write() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (fx, sid) = under_a_broken_list().await;
+        turn(&fx.front, &sid, "fs:write b.txt one\\n").await;
+        let list = einherjar::host::Host::deny_shared(&*fx.front).expect("the hub's list");
+        let norn::deny::DenyState::Stopped(broken, _) = list.state() else {
+            panic!("{:?}", list.state());
+        };
+        assert!(list.bypass(broken.mark()));
+        turn(&fx.front, &sid, "fs:write b.txt one\\n").await;
+        assert_eq!(fx.read("b.txt").await, "one\n");
+        fx.front.end_now().await;
+    })
+}
+
 async fn start_as(fx: &Fx, profile: &str) -> String {
     start_in(fx, profile, None).await
 }

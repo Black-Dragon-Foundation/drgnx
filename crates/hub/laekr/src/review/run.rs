@@ -269,14 +269,15 @@ async fn one_file(ops: &Ops, sid: &str, operation: u64) -> villa::Result<bool> {
         return Ok(false);
     }
     let Some(file) = job.files.get(job.done as usize).cloned() else {
-        job.finished = true;
-        ops.save(operation, &job).await?;
-        // a take-back that wrote a file: the undo counts no more
+        // a take-back that wrote a file: the undo counts no more.  Said before the run says that it is done, so who sees
+        // the end sees the undo's turn free too.
         if let Some(of) = job.takes_back
             && job.refused.len() < job.files.len()
         {
             ops.taken_back(of).await?;
         }
+        job.finished = true;
+        ops.save(operation, &job).await?;
         return Ok(false);
     };
     let want = Want {

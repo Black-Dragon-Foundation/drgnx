@@ -566,10 +566,10 @@ const INSIDE: usize = 5;
 const LISTED: usize = 16;
 
 /// What the deny list costs: the first index pass, a count of a word that stands in each file, and a list of names, over
-/// the same files with an empty list, with three entries, and with twenty. It asserts nothing about the times; it writes
-/// them.
+/// the same files with an empty list, with three entries, and with twenty. It writes the times, and holds the list of
+/// twenty to its budget against the empty list of the same run.
 #[test]
-#[ignore = "timing: what the deny list costs an index pass and a search over many paths, report only"]
+#[ignore = "timing: what the deny list costs an index pass and a search over many paths, a budget"]
 fn measure_deny_over_many_paths() {
     saman::entry(|b| {
         for many in [MANY, 19_800] {
@@ -598,9 +598,9 @@ fn measure_deny_over_many_paths() {
 /// The three lists over a project with MANY files that no entry is near.
 fn measure_size(b: &saman::Blocking, many: usize) {
     let files = many + CANDIDATES + LISTED;
-    measure(b, many, false, "empty list", files, |_| Vec::new());
+    let empty = measure(b, many, false, "empty list", files, |_| Vec::new());
     measure(b, many, false, "3 entries", files - 3, few_entries);
-    measure(b, many, false, "20 entries", files - LISTED, |proj| {
+    let full = measure(b, many, false, "20 entries", files - LISTED, |proj| {
         let mut entries = few_entries(proj);
         for glob in [".env*", ".private*", "dump*.sql", "cache*"] {
             entries.push(json!({"kind": "glob", "path": proj.join(glob)}));
@@ -616,6 +616,26 @@ fn measure_size(b: &saman::Blocking, many: usize) {
         assert_eq!(entries.len(), 20);
         entries
     });
+    // the budget of 20 entries: names at most 2.5 times the empty list, the first pass at most 1.5 times
+    assert!(
+        full.names * 2 <= empty.names * 5,
+        "{many} files, names: {:?} with 20 entries, {:?} with none",
+        full.names,
+        empty.names
+    );
+    assert!(
+        full.pass * 2 <= empty.pass * 3,
+        "{many} files, first pass: {:?} with 20 entries, {:?} with none",
+        full.pass,
+        empty.pass
+    );
+}
+
+/// What one case of the measurement took.
+struct Cost {
+    pass: std::time::Duration,
+    /// The median of the list of names.
+    names: std::time::Duration,
 }
 
 /// A file, a folder and a glob entry of the project.
@@ -691,7 +711,7 @@ fn measure(
     case: &str,
     seen: usize,
     entries: impl FnOnce(&Path) -> Vec<Value>,
-) {
+) -> Cost {
     let mut root = Root::new(b);
     // a case of the measurement holds its hub longer than a test of behaviour does
     root.hung_after = std::time::Duration::from_secs(900);
@@ -744,7 +764,11 @@ fn measure(
         *last = ask("search", each.clone());
         all.iter().all(|line| last.contains(line)).then_some(())
     });
-    annall::out_line(&format!("deny: {case}: first pass {:?}", from.elapsed()));
+    let mut cost = Cost {
+        pass: from.elapsed(),
+        names: std::time::Duration::ZERO,
+    };
+    annall::out_line(&format!("deny: {case}: first pass {:?}", cost.pass));
     for (what, op, args) in [
         ("count of a word", "search", count.clone()),
         ("names", "files", json!({"query": "word"})),
@@ -761,8 +785,12 @@ fn measure(
             "deny: {case}: {what}: median {:?}, most {:?}",
             times[10], times[19]
         ));
+        if what == "names" {
+            cost.names = times[10];
+        }
     }
     hub.end(b);
+    cost
 }
 
 fn ask_hub(c: &mut Client, id: u64, method: &str, params: Value) -> Value {

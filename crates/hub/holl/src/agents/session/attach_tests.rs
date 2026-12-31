@@ -94,11 +94,12 @@ impl Fx {
         let cap = runstav::proof::Cap::generate().unwrap();
         let sock = dir.path().join("hub-x.sock");
         let coord = norn::store::CoordDb::spawn(b, db.clone());
+        let deny = norn::deny::SharedDeny::load(b, &p("home"), &p("config"));
         let front = std::sync::Arc::new(if lists {
             let graph = verk::GraphStore {
                 writer: coord.graph_writer().unwrap().clone(),
                 pool: urdr::graph::ReadPool::open(&db, 2),
-                deny: norn::deny::SharedDeny::load(b, &p("home"), &p("config")),
+                deny: deny.clone(),
             };
             let tree = saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder);
             // first in the tree: the writer ends last, joined
@@ -111,6 +112,15 @@ impl Fx {
             Front::new(cap, sock, work, coord)
         });
         front.tool_hub.bind(&front);
+        // the deny list is there before anything runs, as the server's start has it: the hub's own file tools ask it
+        let env = runstav::paths::Env::new(
+            &[(stig::HOME_VAR, p("home").to_str().unwrap())],
+            rustix::process::geteuid().as_raw(),
+        );
+        let parsers = std::sync::Arc::new(hrafn::chunk::Parsers::text_only());
+        front
+            .search
+            .open(&env, deny, parsers, urdr::disk::Disks::default());
         let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
         front.settings.open(p("config"), runtime.clone());
         annall::done(
