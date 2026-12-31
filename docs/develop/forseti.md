@@ -260,6 +260,10 @@ a timer or a count of runs.
   figure binds: the grant reserves it. While the key has too few runs for a usual need (below), its memory p95 is
   the one of the nearest sibling when that is larger: one small run on the new tree hides nothing. The other figures
   are the key's own from its first row.
+- **The first estimate of a new key**: a key with no run of its own or of its stage takes the largest memory p95 of the
+  keys whose runs did the same work (`forseti::history::work_of`: the project, the stage's preset and its toolchain), at
+  most what the machine admits when it is empty. `jobs why` names that source. With no such run, the key has no estimate
+  and the rule for a key with no rows holds. `rq_history.work` keeps the work of each run (`jobs.db` step 20).
 - **The usual need** (`mem_usual_mib`, allocator design 5.2.1): the nearest-rank p75 of the same peaks, for a start on a machine
   that can pause a job. A bound (a censored peak, or the peak of a `disturbed` run, which a pause touched) joins the values
   only when it is over the p75 of the clean ones. A key with fewer than 8 values reads the runs of the same stage, selection

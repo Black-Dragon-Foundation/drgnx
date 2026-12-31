@@ -377,6 +377,10 @@ pub struct Derived {
     /// is in the keys that name the toolchain, the env stamp and the slot family; none: the job names no toolchain.
     #[serde(default)]
     pub toolchain: Option<String>,
+    /// The preset of the stage that the job runs (`plain` when the stage names none); none: the job is of no stage. With
+    /// the toolchain it says what work the job does, for the first estimate of a key with no run ([`crate::history::work_of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     /// The caches the job uses ([`crate::caches::CacheSpec`]).
     #[serde(default)]
     pub caches: Vec<crate::caches::CacheSpec>,

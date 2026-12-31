@@ -30,6 +30,8 @@ pub(super) struct StoredRun {
     pub(super) tokens_max: i64,
     /// The run was paused while it ran: its peak counts, its times do not.
     pub(super) disturbed: bool,
+    /// What work the run did (`forseti::history::work_of`); empty: not said.
+    pub(super) work: String,
 }
 
 impl StoredRun {
@@ -61,6 +63,7 @@ impl StoredRun {
                 units: serde_json::from_str(&self.units).unwrap_or_default(),
                 peak_par: self.peak_par.max(0) as u32,
                 tokens: self.tokens_max.max(0) as u32,
+                work: self.work,
             },
         })
     }

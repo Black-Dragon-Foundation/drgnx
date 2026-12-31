@@ -174,6 +174,73 @@ fn the_need_line_and_the_grant_read_the_same_estimate() {
     .unwrap();
 }
 
+/// The stage SUITE of the preset PRESET with the toolchain TOOLS in PROJECT.
+fn stage_of(suite: &str, preset: &str, tools: &str, project: &str) -> JobSpec {
+    let mut spec = blank_spec(suite);
+    spec.kind = Kind::Build;
+    spec.suite = Some(suite.into());
+    spec.derived.preset = Some(preset.into());
+    spec.derived.toolchain = Some(tools.into());
+    spec.project.0 = project.into();
+    spec
+}
+
+/// What the hub estimates for SPEC's memory on this machine.
+fn p95_of(q: &Queue, spec: &JobSpec) -> Option<u64> {
+    let spec = spec.clone();
+    q.core(move |st| st.estimate_on(&spec, None, LOCAL, 0, false).mem_p95_mib)
+}
+
+/// [D] pure (2026-12-31: a new stage planned 512 MiB and grew to 13 GB beside a build of 19 GB): a key with no run takes
+/// the largest memory p95 of the keys that do the same work (the preset and toolchain in the project), `jobs why` names
+/// that source, and the work is kept with the run.
+#[test]
+fn a_new_stage_starts_from_the_stages_of_its_preset_and_toolchain() {
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            for (suite, peak) in [("compile", 13_312), ("lint", 2_000)] {
+                let spec = stage_of(suite, "cargo", "sha256:t1", "p1");
+                let ran = json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": peak});
+                q.hand(move |_, q, st| q.record_run(st, &spec, LOCAL, &ran, 100));
+            }
+            let new = stage_of("timings", "cargo", "sha256:t1", "p1");
+            assert_eq!(p95_of(&q, &new), Some(13_312));
+            for other in [
+                stage_of("timings", "plain", "sha256:t1", "p1"),
+                stage_of("timings", "cargo", "sha256:t2", "p1"),
+                stage_of("timings", "cargo", "sha256:t1", "p2"),
+            ] {
+                assert_eq!(p95_of(&q, &other), None, "{other:?}");
+            }
+            let mut queued = stage_of("timings", "cargo", "sha256:t1", "p1");
+            queued.name = "x1".into();
+            let mut x1 = job("x1", Priority::P3, 512);
+            x1.spec = queued;
+            q.submit_on_owner(x1, 200);
+            let lines = q.wait_lines_on_owner("x1", 200);
+            for line in [
+                "estimate: no run of this key yet; memory 13312 MiB, the largest p95 of the stages of its preset and toolchain in this project",
+                "need: 13312 MiB (that estimate)",
+            ] {
+                assert!(lines.contains(&line.to_string()), "{lines:?}");
+            }
+            super::hand::block(q.flush());
+            let kept = super::hand::block(kept(&q, None));
+            let work = forseti::history::work_of(&new);
+            assert_eq!(
+                kept.history.iter().filter(|r| r.sz.work == work).count(),
+                2,
+                "{:?}",
+                kept.history
+            );
+        })
+        .unwrap();
+    })
+    .unwrap();
+}
+
 /// Ten runs of SPEC on r1, eight of 10,000 MiB and two of 16,000.
 fn ten_runs(q: &Queue, spec: &JobSpec) {
     let spec = spec.clone();
