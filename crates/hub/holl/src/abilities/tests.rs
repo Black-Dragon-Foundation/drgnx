@@ -46,6 +46,7 @@ async fn rig(b2: &saman::Blocking, names: &[&str]) -> Rig {
     .await
     .unwrap();
     f.start_owners();
+    crate::session_has_lock(&f, "s1");
     f.settings.open(dir.path().to_path_buf(), db.clone());
     f.settings.keep_overrides(kept.clone());
     f.settings.refresh().await;

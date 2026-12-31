@@ -179,6 +179,7 @@ async fn front(dir: &Path) -> Front {
         .write(&user, "coord/open", |_| Ok(()))
         .await
         .unwrap();
+    crate::session_has_lock(&f, "s1");
     f
 }
 
