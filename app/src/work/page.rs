@@ -14,6 +14,8 @@ use crate::models::Keep;
 const BESIDE_FROM: f32 = 760.0;
 /// The width of the task beside the list.
 const BESIDE: f32 = 360.0;
+/// The height of the list of choices.
+const CHOICES_HIGH: f32 = 160.0;
 
 /// One line of the list, or one card of the board.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -44,6 +46,8 @@ pub(super) struct HeadData {
     pub input: String,
     /// The hub's words about the last act that did not go.
     pub refused: String,
+    /// The field has a list to choose from.
+    pub choosing: bool,
     /// The heads of the columns of the board.
     pub columns: [String; 5],
     /// The tasks that wait for others, as one line.
@@ -101,6 +105,8 @@ pub(super) struct Core {
     pub columns: [List<Line>; 5],
     /// The words of the task that is read: a line with the level 1 is a heading.
     pub read: List<Line>,
+    /// What the field that asks can be answered with.
+    pub choices: List<Line>,
     /// The words of the filter.
     pub words: Cell<String>,
     /// The words of the field that asks.
@@ -178,6 +184,13 @@ fn body(ui: &mut Ui, core: Core, key: u64, wide: bool) {
                         .wrap();
                 }
                 ask(ui, core, key, &head.input);
+                if head.choosing {
+                    ui.list(core.choices, choice)
+                        .label("Choices")
+                        .tag(&format!("work:{key}:choices"))
+                        .width(Size::Fill(1.0))
+                        .height(Size::Fixed(Lp(CHOICES_HIGH)));
+                }
             },
         );
         ui.switch(
@@ -267,6 +280,22 @@ fn ask(ui: &mut Ui, core: Core, key: u64, label: &str) {
     .gap(Lp(size::S2))
     .centre()
     .width(Size::Fill(1.0));
+}
+
+fn choice(ui: &mut Ui, it: Obj<Line>) {
+    ui.switch(
+        move |r| it.card(r),
+        move |ui, Keep(card)| {
+            ui.row(|ui| {
+                ui.label(&card.title).cut();
+            })
+            .pad(Pad::xy(size::S3, size::S1))
+            .width(Size::Fill(1.0))
+            .press("work.choose", Some(it.erase()))
+            .role(Role::Button)
+            .label(&card.title);
+        },
+    );
 }
 
 fn columns(ui: &mut Ui, core: Core, key: u64) {
@@ -413,10 +442,12 @@ fn detail(ui: &mut Ui, core: Core, key: u64, wide: bool) {
 }
 
 fn acts(ui: &mut Ui, key: u64, held: bool) {
-    const ACTS: [(&str, &str); 9] = [
+    const ACTS: [(&str, &str); 11] = [
         ("work.part", "Add part"),
         ("work.type", "Type"),
         ("work.title", "Title"),
+        ("work.state", "State"),
+        ("work.label", "Labels"),
         ("work.ready", "Ready"),
         ("work.review", "Review"),
         ("work.done", "Done"),

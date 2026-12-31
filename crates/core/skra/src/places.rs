@@ -15,11 +15,11 @@ pub use record::{
     Agent, Agents, Away, Basis, BottomSide, Change, Clipboard, Closed, Ended, Explorer, Frame,
     History, Id, Inside, Kept, Layout, LeftSide, Node, Panel, Path, Piece, Place, RANGES_MOST,
     Review, RightSide, Shape, Shows, Side, Size, Spot, Step, Tab, TabNo, VALUES_MOST, Value, What,
-    Whole, Window, WindowNo,
+    Whole, Window, WindowNo, WorkView,
 };
 
 /// The number of the format that this program writes. It reads the one before it too.
-pub const FORMAT: u64 = 2;
+pub const FORMAT: u64 = 3;
 /// So many projects are remembered.
 pub const PROJECTS_AWAY: usize = 50;
 /// The most projects whose places are kept, whatever the owner sets.

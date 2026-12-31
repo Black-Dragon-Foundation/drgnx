@@ -50,6 +50,10 @@ code that says what a change does, for the writer and for the reader.
 - **Another version.** The editor reads its own format and the one before. A file of a newer format is not read and not
   changed. The last file of the format before stays until the first normal end, so an update that goes back finds the places.
 
+The Work view keeps the board, the open branches and the chosen task, as ids of tasks: in the view of its tab, and
+for the left panel in the window (`Inside::work`). Format 3 added it: a byte that no kind of view has stands before the
+Explorer when the panel has something, so that a file of format 2 is read.
+
 The store has names of files, ids and numbers. It never has the text of a file, a search or a message. What an extension
 keeps is a number, a yes or no, an id or a file; an id has 64 letters at most and no spaces.
 

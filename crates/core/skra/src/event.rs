@@ -647,6 +647,13 @@ impl<'a> Reader<'a> {
         Some(v)
     }
 
+    /// Take the next byte when it is BYTE.
+    pub(crate) fn eat(&mut self, byte: u8) -> bool {
+        let is = self.b.get(self.i) == Some(&byte);
+        self.i += usize::from(is);
+        is
+    }
+
     pub(crate) fn var(&mut self) -> Option<u64> {
         let mut v = 0u64;
         let mut shift = 0;

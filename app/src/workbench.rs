@@ -64,7 +64,7 @@ pub fn declarations() -> Vec<Decl> {
             "Work",
             "work.focus",
             crate::work::PLACE,
-            Keeps::Nothing("It reads the tasks of the project again."),
+            Keeps::State(kept::WORK),
         ),
         Decl::PageKind {
             kind: crate::cards::PAGE.into(),
@@ -84,7 +84,7 @@ pub fn declarations() -> Vec<Decl> {
             place: None,
             selects: None,
             view: None,
-            keeps: Keeps::Nothing("It reads the tasks of the project again."),
+            keeps: Keeps::State(kept::WORK),
         },
         // each window has its own, in a tab ([`crate::clipboard`])
         Decl::PageKind {

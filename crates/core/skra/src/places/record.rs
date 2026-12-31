@@ -344,14 +344,52 @@ pub struct Inside {
     pub closed: Vec<Tab>,
     pub explorer: Kept,
     pub agents: Kept,
+    /// The Work view of the left panel.
+    pub work: Kept,
 }
-fields!(Inside {
-    root,
-    layout,
-    closed,
-    explorer,
-    agents,
-});
+
+/// It stands before the Explorer when [`Inside::work`] has something. No kind of [`Kept`] has this byte, so a file of the
+/// format before is read with none.
+const WITH_WORK: u8 = 0xff;
+
+impl Field for Inside {
+    fn put(&self, out: &mut Vec<u8>) {
+        let Inside {
+            root,
+            layout,
+            closed,
+            explorer,
+            agents,
+            work,
+        } = self;
+        root.put(out);
+        layout.put(out);
+        closed.put(out);
+        if *work != Kept::Nothing {
+            out.push(WITH_WORK);
+            work.put(out);
+        }
+        explorer.put(out);
+        agents.put(out);
+    }
+    fn take(r: &mut Reader<'_>) -> Option<Self> {
+        let root = Field::take(r)?;
+        let layout = Field::take(r)?;
+        let closed = Field::take(r)?;
+        let work = match r.eat(WITH_WORK) {
+            true => Field::take(r)?,
+            false => Kept::Nothing,
+        };
+        Some(Inside {
+            root,
+            layout,
+            closed,
+            explorer: Field::take(r)?,
+            agents: Field::take(r)?,
+            work,
+        })
+    }
+}
 
 impl Inside {
     /// Its tabs: those of the tiles in reading order, those of the bottom panel, then the closed ones.
@@ -606,7 +644,29 @@ pub enum Kept {
         values: Vec<(String, Value)>,
     },
     Review(Review),
+    Work(WorkView),
 }
+
+/// What a Work view had. Its texts are ids of tasks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkView {
+    pub board: bool,
+    /// The chosen task shows.
+    pub detail: bool,
+    pub chosen: Option<String>,
+    /// The task that the list stands in.
+    pub root: Option<String>,
+    /// The open branches.
+    pub open: Vec<String>,
+}
+fields!(WorkView {
+    board,
+    detail,
+    chosen,
+    root,
+    open,
+});
+
 kinds!(Kept {
     0 Nothing,
     1 Text(place),
@@ -616,6 +676,7 @@ kinds!(Kept {
     5 History(view),
     6 Extension { id, version, values },
     7 Review(view),
+    8 Work(view),
 });
 
 /// A value of a view of an extension. It has no free text and no free bytes.
@@ -863,7 +924,7 @@ pub enum Change {
         tab: TabNo,
         view: Kept,
     },
-    /// The Explorer or the Agents panel of a window.
+    /// The Explorer, the Agents panel or the Work view of a window.
     Panel {
         window: WindowNo,
         panel: Panel,
@@ -907,8 +968,9 @@ kinds!(Change {
 pub enum Panel {
     Explorer,
     Agents,
+    Work,
 }
-kinds!(Panel { 1 Explorer, 2 Agents });
+kinds!(Panel { 1 Explorer, 2 Agents, 3 Work });
 
 impl Whole {
     pub fn window(&self, no: WindowNo) -> Option<&Window> {
@@ -971,6 +1033,7 @@ impl Whole {
                 match panel {
                     Panel::Explorer => inside.explorer = view.clone(),
                     Panel::Agents => inside.agents = view.clone(),
+                    Panel::Work => inside.work = view.clone(),
                 }
             }
             Change::Gone(window) => {

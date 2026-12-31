@@ -28,7 +28,7 @@ use skel::event::{
 };
 use skra::places::{
     Agents, Basis, Change, Ended, Explorer, Found, Frame, History, Inside, Kept, Place, PlacesLog,
-    Shape, Side, Size, Whole, Window, WindowNo,
+    Shape, Side, Size, Whole, Window, WindowNo, WorkView,
 };
 use skra::{DocId, Trouble};
 use smidja::{Origin, Region, SideFold, TabId, Vis, WorkbenchRead as _};
@@ -56,6 +56,7 @@ pub(crate) mod kept {
     pub(crate) const CLIPBOARD: KeptKind = KeptKind("clipboard");
     pub(crate) const HISTORY: KeptKind = KeptKind("history");
     pub(crate) const REVIEW: KeptKind = KeptKind("review");
+    pub(crate) const WORK: KeptKind = KeptKind("work");
 }
 
 /// What a [`Token`] proves when its last copy is dropped.
@@ -167,6 +168,8 @@ pub(crate) struct Restore {
     /// By the window: what its Explorer and its Agents panel had, until they are there. None: the Explorer had nothing.
     explorers: BTreeMap<u64, Option<Explorer>>,
     agents: BTreeMap<u64, Agents>,
+    /// By the window: what the Work view of its left panel had, and the project, until the project is read.
+    works: BTreeMap<u64, (Option<PathBuf>, WorkView)>,
     /// The tabs whose file is not read before the user opens it; true: the user did.
     held: BTreeMap<u64, bool>,
     reading: BTreeMap<u64, Reading>,
@@ -241,6 +244,10 @@ impl Restore {
         if let Kept::Agents(kept) = &inside.agents {
             self.agents.insert(os, kept.clone());
         }
+        self.works.remove(&os);
+        if let Kept::Work(kept) = &inside.work {
+            self.works.insert(os, (inside.root.clone(), kept.clone()));
+        }
         for t in inside.tabs() {
             if t.view != Kept::Nothing || t.held {
                 let (path, kept) = (layout::path_in(t, root), t.view.clone());
@@ -259,6 +266,14 @@ impl Restore {
                 self.reading.insert(t.no.0, Reading { token, after: None });
             }
         }
+    }
+
+    /// What the Work view of the left panel of a window of the project ROOT had; it waits no more.
+    pub(crate) fn work_for(&mut self, root: &Path) -> Option<WorkView> {
+        let of = |w: &(Option<PathBuf>, WorkView)| w.0.as_deref() == Some(root);
+        let found = self.works.values().find(|w| of(w)).map(|w| w.1.clone())?;
+        self.works.retain(|_, w| !of(w));
+        Some(found)
     }
 
     /// The place that waits for tab TAB, which shows PATH.
@@ -466,6 +481,7 @@ impl App {
         let page = self.past_kept(tab, root, place.clone());
         let page = page.or_else(|| self.clipboard_kept(tab));
         let page = page.or_else(|| self.review_kept(tab));
+        let page = page.or_else(|| self.work_kept(tab));
         if let Some(page) = page.or_else(|| self.talk_kept(tab)) {
             return page;
         }
@@ -652,6 +668,10 @@ impl App {
             (Some(waits), _) => Kept::Agents(waits.clone()),
             (None, Some(root)) => self.agents_kept(os, root, drawer),
             (None, None) => Kept::Nothing,
+        };
+        inside.work = match self.restore.works.get(&os) {
+            Some((_, waits)) => Kept::Work(waits.clone()),
+            None => self.work_panel_kept(root.as_deref()),
         };
         let no = WindowNo(w.0);
         let win = self.windows.get(&os)?;

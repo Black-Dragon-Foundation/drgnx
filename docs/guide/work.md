@@ -31,6 +31,11 @@ In a tab the task stands beside the list; in a narrow tab it stands in the place
 text, acceptance, parts, links and notes, with the buttons to add a part, set its type or title, move it, set it to
 ready, review, done or dropped, and write a note. A task from a plan file is changed in that file, not here.
 
+For the type, the state, the labels and the new parent, a list shows under the field. Typed words narrow it; a click
+takes a line. A label that the task has shows as "Take off"; new words make a new label.
+
+The board or the list, the open branches and the chosen task come back after a restart, in a tab and in the left panel.
+
 ## The board
 
 A card is a task with no open part. The columns are true states: needs you, review, running, ready and done. The tasks

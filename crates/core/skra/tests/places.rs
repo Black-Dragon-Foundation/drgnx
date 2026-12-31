@@ -12,7 +12,7 @@ use skra::places::{
     Agent, Agents, Away, Basis, BottomSide, Change, Clipboard, Closed, Ended, Explorer, FORMAT,
     Found, Frame, History, Id, Inside, Kept, Layout, LeftSide, Node, PROJECTS_AWAY, PROJECTS_MOST,
     Panel, Path as At, Piece, Place, PlacesLog, Review, RightSide, Shape, Shows, Side, Size, Spot,
-    Step, Tab, TabNo, Value, WINDOWS_AWAY, What, Whole, Window, WindowNo,
+    Step, Tab, TabNo, Value, WINDOWS_AWAY, What, Whole, Window, WindowNo, WorkView,
 };
 use skra::{DocId, EventId, WriterId, pieces::PieceId, refuse_writes_under};
 
@@ -216,6 +216,13 @@ fn inside(root: &str, first: u64) -> Inside {
             drawer: true,
             tops: vec![("s-1".into(), "e-7".into())],
             drafts: vec![("s-1".into(), DocId(77))],
+        }),
+        work: Kept::Work(WorkView {
+            board: true,
+            detail: true,
+            chosen: Some("task:bl-a".into()),
+            root: Some("task:bl-r".into()),
+            open: vec!["task:bl-r".into(), "task:bl-a".into()],
         }),
     }
 }

@@ -10,11 +10,12 @@ mod state;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use lykill::{KeyCode, KeyEvent, Named};
-use runstav::methods::tasks::{OutlineAnswer, OutlineKind};
+use runstav::methods::tasks::{OutlineAnswer, OutlineKind, TypeCount};
 use serde_json::{Value, json};
+use skra::places::{Kept, RANGES_MOST, WorkView};
 use smidja::{How, OpenOpts, Ref, TabId};
 use straumr::Delivery;
 use tafl::{AnyObj, Obj};
@@ -70,6 +71,8 @@ enum Asking {
     Title { id: String },
     Note { id: String },
     Move { id: String },
+    State { id: String },
+    Label { id: String },
 }
 
 impl Asking {
@@ -81,8 +84,83 @@ impl Asking {
             Asking::Title { .. } => "Title",
             Asking::Note { .. } => "Note",
             Asking::Move { .. } => "Move under (title or id; empty: the top)",
+            Asking::State { .. } => "State",
+            Asking::Label { .. } => "Label (one that it has is taken off)",
         }
     }
+}
+
+/// The states that the user can set, with their words.
+const STATES: [(&str, &str); 4] = [
+    ("open", "Ready"),
+    ("in-review", "Review"),
+    ("done", "Done"),
+    ("dropped", "Dropped"),
+];
+
+/// So many choices show at most; typed words narrow them.
+const CHOICES: usize = 30;
+
+/// What the field has when it opens for ASKING.
+fn start_words(tree: &Tree, asking: &Asking) -> String {
+    let words = match asking {
+        Asking::Type { id } => tree.get(id).and_then(|r| r.word.clone()),
+        Asking::Title { id } => tree.get(id).map(|r| r.title.clone()),
+        _ => None,
+    };
+    words.unwrap_or_default()
+}
+
+/// The list to choose from for ASKING, narrowed by the words FILTER: of each line, the id is what it writes and the title
+/// is what it says.
+fn choices(tree: &Tree, types: &[TypeCount], asking: &Asking, filter: &str) -> Vec<Card> {
+    let line = |value: &str, words: String| Card {
+        id: value.to_owned(),
+        title: words,
+        ..Card::default()
+    };
+    let all: Vec<Card> = match asking {
+        Asking::Type { .. } => std::iter::once(line("", "(no type)".to_owned()))
+            .chain(types.iter().map(|t| line(&t.word, t.word.clone())))
+            .collect(),
+        Asking::Move { id } => std::iter::once(line("", "(the top)".to_owned()))
+            .chain(
+                tree.rows
+                    .values()
+                    .map(|(_, r)| r)
+                    .filter(|r| r.kind == OutlineKind::Task && !r.from_file && r.id != *id)
+                    .filter(|r| !tree.above(&r.id).contains(&id.as_str()))
+                    .map(|r| line(&r.id, r.title.clone())),
+            )
+            .collect(),
+        Asking::State { .. } => STATES
+            .iter()
+            .map(|(state, words)| line(state, (*words).to_owned()))
+            .collect(),
+        Asking::Label { id } => {
+            let held = tree.get(id).into_iter().flat_map(|r| r.labels.iter());
+            let held: BTreeSet<&String> = held.collect();
+            let known = tree.rows.values().flat_map(|(_, r)| r.labels.iter());
+            let known: BTreeSet<&String> = known.collect();
+            known
+                .into_iter()
+                .map(|l| {
+                    let words = if held.contains(l) {
+                        format!("Take off {l}")
+                    } else {
+                        l.clone()
+                    };
+                    line(l, words)
+                })
+                .collect()
+        }
+        Asking::New { .. } | Asking::Title { .. } | Asking::Note { .. } => Vec::new(),
+    };
+    let filter = filter.to_lowercase();
+    all.into_iter()
+        .filter(|c| c.title.to_lowercase().contains(&filter))
+        .take(CHOICES)
+        .collect()
 }
 
 /// The act that takes another one back: it goes only while what that one wrote is still there.
@@ -99,7 +177,15 @@ enum Undo {
         from: String,
         to: Option<String>,
     },
+    Label {
+        id: String,
+        label: String,
+        added: bool,
+    },
 }
+
+/// The revision of the feed, the agents that ask, the version, the filter and the words of the field that asks.
+type Stamp = (u64, BTreeSet<String>, u64, String, Option<String>);
 
 /// One surface: the left panel or a tab.
 struct Surface {
@@ -119,15 +205,39 @@ struct Surface {
     /// Another number after each change of what this surface holds.
     version: u64,
     /// What the models were made from: the revision of the feed, the agents that ask, the version and the filter.
-    made: Option<(u64, BTreeSet<String>, u64, String)>,
+    made: Option<Stamp>,
     head: HeadData,
     cards: Vec<Card>,
     columns: [Vec<Card>; 5],
     read: DetailData,
     words: Vec<Card>,
+    choices: Vec<Card>,
+    own_choices: Vec<(u64, Obj<Line>)>,
     own_words: Vec<(u64, Obj<Line>)>,
     own: Vec<(u64, Obj<Line>)>,
     own_columns: [Vec<(u64, Obj<Line>)>; 5],
+}
+
+impl Surface {
+    /// What stays of it for the next start.
+    fn kept(&self) -> WorkView {
+        WorkView {
+            board: self.board,
+            detail: self.detail,
+            chosen: self.selected.clone(),
+            root: self.root.clone(),
+            open: self.open.iter().take(RANGES_MOST).cloned().collect(),
+        }
+    }
+
+    /// It had KEPT when it was left.
+    fn come_back(&mut self, kept: &WorkView) {
+        (self.board, self.detail) = (kept.board, kept.detail);
+        self.selected.clone_from(&kept.chosen);
+        self.root.clone_from(&kept.root);
+        self.open = kept.open.iter().cloned().collect();
+        self.version += 1;
+    }
 }
 
 #[derive(Default)]
@@ -185,6 +295,7 @@ impl Work {
             words: e.state(slab, String::new()),
             entry: e.state(slab, String::new()),
             read: e.list::<Line>(),
+            choices: e.list::<Line>(),
         }
     }
 
@@ -207,6 +318,8 @@ impl Work {
             columns: Default::default(),
             read: DetailData::default(),
             words: Vec::new(),
+            choices: Vec::new(),
+            own_choices: Vec::new(),
             own_words: Vec::new(),
             own: Vec::new(),
             own_columns: Default::default(),
@@ -497,6 +610,7 @@ impl App {
             page::install(self.docs.documents(), PLACE, PANEL, surface.core);
             self.work.surfaces.insert(PANEL, surface);
         }
+        self.work_panel_comes();
         let project = self.agents_project();
         if self.work.root.is_some() && self.work.feed.is_none() {
             let link = self.link.clone();
@@ -526,8 +640,15 @@ impl App {
             return false;
         };
         let words = self.engine.peek(s.core.words);
+        let typed = s.asking.as_ref().map(|_| self.engine.peek(s.core.entry));
         let revision = self.work.feed.as_ref().map_or(0, |f| f.revision);
-        let stamp = (revision, asks.clone(), s.version, words.clone());
+        let stamp = (
+            revision,
+            asks.clone(),
+            s.version,
+            words.clone(),
+            typed.clone(),
+        );
         let failed = self.work.failed.clone();
         if s.made.as_ref() == Some(&stamp) && failed.is_empty() && !away {
             self.work.surfaces.insert(key, s);
@@ -616,8 +737,20 @@ impl App {
         } else {
             String::new()
         };
+        let types = self.work.feed.as_ref().map_or(&[][..], |f| &f.types);
+        let offered = s.asking.as_ref().map_or_else(Vec::new, |asking| {
+            // the words that the field opened with narrow nothing
+            let typed = typed.as_deref().unwrap_or_default();
+            let typed = if typed == start_words(tree, asking) {
+                ""
+            } else {
+                typed.trim()
+            };
+            choices(tree, types, asking, typed)
+        });
         let head = HeadData {
             board: s.board,
+            choosing: !offered.is_empty(),
             strip,
             note,
             input: s
@@ -660,6 +793,17 @@ impl App {
                 s.core.read,
                 &s.own_words,
                 body,
+                &mut self.work.spare_lines,
+            );
+            changed = true;
+        }
+        if offered != s.choices {
+            s.choices.clone_from(&offered);
+            s.own_choices = write_cards(
+                &mut self.engine,
+                s.core.choices,
+                &s.own_choices,
+                offered,
                 &mut self.work.spare_lines,
             );
             changed = true;
@@ -785,6 +929,11 @@ impl App {
         page::install(self.docs.documents(), name, tab, surface.core);
         self.work.surfaces.insert(tab, surface);
         self.open_work();
+        if let Some(Kept::Work(kept)) = self.page_comes(tab)
+            && let Some(s) = self.work.surfaces.get_mut(&tab)
+        {
+            s.come_back(&kept);
+        }
         self.sync_work();
     }
 
@@ -794,10 +943,14 @@ impl App {
             return;
         };
         let core = s.core;
-        let lines: Vec<_> = [(core.lines, s.own), (core.read, s.own_words)]
-            .into_iter()
-            .chain(core.columns.into_iter().zip(s.own_columns))
-            .collect();
+        let lines: Vec<_> = [
+            (core.lines, s.own),
+            (core.read, s.own_words),
+            (core.choices, s.own_choices),
+        ]
+        .into_iter()
+        .chain(core.columns.into_iter().zip(s.own_columns))
+        .collect();
         self.engine.write(tafl::Origin::Model, |w| {
             for (list, own) in &lines {
                 crate::models::order(w, *list, own, &[]);
@@ -811,6 +964,39 @@ impl App {
         let spare = lines.into_iter().flat_map(|(_, own)| own);
         self.work.spare_lines.extend(spare.map(|o| o.1));
         self.work.spare.push(core);
+    }
+
+    /// What the Work view of tab TAB keeps; none: the tab has none, or the user did nothing in it.
+    pub(crate) fn work_kept(&self, tab: u64) -> Option<Kept> {
+        let view = self
+            .work
+            .surfaces
+            .get(&tab)
+            .filter(|_| tab != PANEL)?
+            .kept();
+        (view != WorkView::default()).then_some(Kept::Work(view))
+    }
+
+    /// What the Work view of the left panel keeps for a window with the project ROOT.
+    pub(crate) fn work_panel_kept(&self, root: Option<&Path>) -> Kept {
+        let mine = self.work.root.as_deref() == root;
+        let panel = self.work.surfaces.get(&PANEL).filter(|_| mine);
+        match panel.map(Surface::kept) {
+            Some(view) if view != WorkView::default() => Kept::Work(view),
+            _ => Kept::Nothing,
+        }
+    }
+
+    /// The left panel gets back what a window of the open project had.
+    fn work_panel_comes(&mut self) {
+        let Some(root) = self.work.root.clone() else {
+            return;
+        };
+        if let Some(kept) = self.restore.work_for(&root)
+            && let Some(s) = self.work.surfaces.get_mut(&PANEL)
+        {
+            s.come_back(&kept);
+        }
     }
 
     /// The tabs that have the view.
@@ -899,6 +1085,7 @@ impl App {
             self.work.surfaces.iter().find_map(|(key, s)| {
                 let lists =
                     std::iter::once((&s.own, &s.cards)).chain(s.own_columns.iter().zip(&s.columns));
+                let lists = lists.chain(std::iter::once((&s.own_choices, &s.choices)));
                 for (own, cards) in lists {
                     if let Some(at) = own.iter().position(|(_, mine)| mine.erase() == o) {
                         return cards.get(at).map(|c| (*key, c.id.clone()));
@@ -1026,6 +1213,18 @@ impl App {
                 })
             }
             "work.input-cancel" => s.asking = None,
+            "work.choose" => {
+                if let (Some(value), Some(asking)) = (picked, s.asking.clone()) {
+                    match write_of(tree, &asking, &value, self.work.root.as_ref()) {
+                        Ok(Some(w)) => {
+                            write = Some(w);
+                            s.asking = None;
+                        }
+                        Ok(None) => s.asking = None,
+                        Err(why) => s.refused = why,
+                    }
+                }
+            }
             "work.input-ok" => {
                 let typed = self.engine.peek(s.core.entry).trim().to_owned();
                 if let Some(asking) = s.asking.clone() {
@@ -1059,6 +1258,8 @@ impl App {
                     "work.title" => s.asking = Some(Asking::Title { id: task }),
                     "work.note" => s.asking = Some(Asking::Note { id: task }),
                     "work.move" => s.asking = Some(Asking::Move { id: task }),
+                    "work.state" => s.asking = Some(Asking::State { id: task }),
+                    "work.label" => s.asking = Some(Asking::Label { id: task }),
                     "work.take-back" => {
                         let params = json!({ "op": "reassign", "id": task, "ver": ver(&task),
                             "note": "Taken back by the user." });
@@ -1090,17 +1291,23 @@ impl App {
         if s.asking.is_some()
             && matches!(
                 id,
-                "work.new" | "work.part" | "work.type" | "work.title" | "work.note" | "work.move"
+                "work.new"
+                    | "work.part"
+                    | "work.type"
+                    | "work.title"
+                    | "work.note"
+                    | "work.move"
+                    | "work.state"
+                    | "work.label"
             )
         {
-            let start = match &s.asking {
-                Some(Asking::Type { id }) => tree.get(id).and_then(|r| r.word.clone()),
-                Some(Asking::Title { id }) => tree.get(id).map(|r| r.title.clone()),
-                _ => None,
-            };
+            let start = s
+                .asking
+                .as_ref()
+                .map_or_else(String::new, |a| start_words(tree, a));
             let entry = s.core.entry;
             self.engine.write(tafl::Origin::User, |w| {
-                entry.set(w, start.unwrap_or_default());
+                entry.set(w, start);
             });
             self.docs.documents().focus_field(os, &page::entry(key));
         }
@@ -1221,7 +1428,9 @@ fn write_of(
 ) -> Result<Option<(Value, Option<Undo>)>, String> {
     let row = |id: &str| tree.get(id).ok_or_else(|| "The task is gone.".to_owned());
     let out = match asking {
-        Asking::New { .. } | Asking::Title { .. } | Asking::Note { .. } if typed.is_empty() => {
+        Asking::New { .. } | Asking::Title { .. } | Asking::Note { .. } | Asking::Label { .. }
+            if typed.is_empty() =>
+        {
             return Ok(None);
         }
         Asking::New { parent } => {
@@ -1272,8 +1481,41 @@ fn write_of(
             };
             (json!({ "op": "move", "moves": [item] }), Some(undo))
         }
+        Asking::State { id } => {
+            let (state, _) = STATES
+                .iter()
+                .find(|(state, words)| {
+                    typed.eq_ignore_ascii_case(state) || typed.eq_ignore_ascii_case(words)
+                })
+                .ok_or_else(|| "The states are Ready, Review, Done and Dropped.".to_owned())?;
+            let r = row(id)?;
+            let undo = Undo::Field {
+                id: id.clone(),
+                field: "status",
+                wrote: (*state).to_owned(),
+                old: r.state.clone(),
+            };
+            (set_of(id, r.ver, "status", state), Some(undo))
+        }
+        Asking::Label { id } => {
+            let r = row(id)?;
+            let added = !r.labels.iter().any(|l| l == typed);
+            let undo = Undo::Label {
+                id: id.clone(),
+                label: typed.to_owned(),
+                added,
+            };
+            (label_of(id, r.ver, typed, added), Some(undo))
+        }
     };
     Ok(Some(out))
+}
+
+/// The write that puts LABEL on a task, or takes it off.
+fn label_of(id: &str, ver: i64, label: &str, add: bool) -> Value {
+    let mut item = json!({ "id": id, "ver": ver });
+    item[if add { "add" } else { "remove" }] = json!([label]);
+    json!({ "op": "set", "items": [item] })
 }
 
 /// The write that takes UNDO back, when what it wrote is still there.
@@ -1296,6 +1538,13 @@ fn undo_of(tree: &Tree, undo: Undo) -> Result<Value, String> {
                 return Err("Somebody changed it since, so it stays.".to_owned());
             }
             Ok(set_of(&id, r.ver, field, &old))
+        }
+        Undo::Label { id, label, added } => {
+            let r = tree.get(&id).ok_or_else(gone)?;
+            if r.labels.contains(&label) != added {
+                return Err("Somebody changed it since, so it stays.".to_owned());
+            }
+            Ok(label_of(&id, r.ver, &label, !added))
         }
         Undo::Move { id, from, to } => {
             tree.get(&id).ok_or_else(gone)?;
@@ -1445,6 +1694,21 @@ work_command!(
     "work.move",
     "Move under another task",
     "Make the selected task a part of another one."
+);
+work_command!(
+    "work.state",
+    "Set the state",
+    "Set the state of the selected task from a list."
+);
+work_command!(
+    "work.label",
+    "Set a label",
+    "Put a label on the selected task, or take one off."
+);
+work_command!(
+    "work.choose",
+    "Choose",
+    "Take the line of the list of choices."
 );
 work_command!(
     "work.ready",

@@ -101,6 +101,33 @@ fn each_field_of_the_view_writes_the_op_that_the_tracker_knows() {
     assert_eq!(write(Asking::Title { id: id() }, ""), None);
 }
 
+// Proves: the list of a move has no task below the moved one, a label that the task has is taken off and put back by the
+// undo, and typed words narrow the list.
+#[test]
+fn the_lists_offer_what_the_field_can_take() {
+    let mut t = tree();
+    let mut held = row("task:a", "Release 2", None);
+    held.labels = Capped::new(vec!["ui".to_owned()]).0;
+    t.put(held);
+    let values = |asking: &Asking, filter: &str| -> Vec<String> {
+        choices(&t, &[], asking, filter)
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    };
+    let id = || "task:a".to_owned();
+    assert_eq!(values(&Asking::Move { id: id() }, ""), ["", "task:c"]);
+    assert_eq!(values(&Asking::State { id: id() }, "rev"), ["in-review"]);
+    let label = choices(&t, &[], &Asking::Label { id: id() }, "");
+    assert_eq!(label[0].title, "Take off ui");
+    let (params, undo) = write_of(&t, &Asking::Label { id: id() }, "ui", None)
+        .expect("known")
+        .expect("a write");
+    assert_eq!(params["items"][0]["remove"], json!(["ui"]));
+    // the tree still has the label, as if the write had not come back: the undo does not write
+    assert!(undo_of(&t, undo.expect("an undo")).is_err());
+}
+
 #[test]
 fn a_proposal_and_a_conflict_are_refusals() {
     assert!(refusal(&json!({ "proposed": { "card": 1 } })).is_some());

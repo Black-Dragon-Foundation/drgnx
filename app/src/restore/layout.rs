@@ -240,6 +240,7 @@ pub(crate) fn inside_of(kept: &KeptLayout, root: Option<PathBuf>) -> Inside {
         root,
         explorer: Kept::Nothing,
         agents: Kept::Nothing,
+        work: Kept::Nothing,
     }
 }
 
@@ -323,7 +324,7 @@ pub(crate) fn shown_tabs(inside: &Inside) -> Vec<&Tab> {
 fn bare(inside: &Inside) -> Inside {
     let mut out = inside.clone();
     each_tab(&mut out, |t| t.view = Kept::Nothing);
-    (out.explorer, out.agents) = (Kept::Nothing, Kept::Nothing);
+    (out.explorer, out.agents, out.work) = (Kept::Nothing, Kept::Nothing, Kept::Nothing);
     out
 }
 
@@ -347,6 +348,7 @@ pub(crate) fn changes_of(no: WindowNo, was: &Inside, now: Inside) -> (Vec<Change
     let panels = [
         (Panel::Explorer, &was.explorer, now.explorer.clone()),
         (Panel::Agents, &was.agents, now.agents.clone()),
+        (Panel::Work, &was.work, now.work.clone()),
     ];
     for (panel, was, view) in panels {
         if *was != view {
