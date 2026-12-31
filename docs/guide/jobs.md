@@ -338,6 +338,11 @@ When a controller holds, `jobs why J` names the signal, its value and the target
 is over the away target 5 %`. A shed or a freeze writes one log line on the runner and sends one notice (`job X was
 shed on desktop: …`, `job X was frozen on desktop: for a waiting job of priority 1`); the job's row says it too.
 
+**Waiting for the disk.** When a running job waited for the disk 25 % or more of the last 10 seconds, `jobs why J` says
+so, which other jobs move the most on that disk (at most two), and what drgnx does: over your disk limit (`total`) it
+removes old results, under it no job is paused. While it removes for the limit, the machine's line of `drgnx jobs` says
+`disk 12 GB over its limit, removing old results`.
+
 **Retry counts.** Each count of "how many times again" is one key of this table (drgnx settings are TOML files, not
 YAML). Each is read by the one part that owns the retry, at the moment it decides, so a change applies to the next
 decision with no restart. A machine's own key (`[jobs.sizing.machine.NAME]`) wins over the user's, and a project's table
