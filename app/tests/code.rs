@@ -138,6 +138,9 @@ fn a_save_formats_the_file_and_a_server_that_refuses_holds_nothing_back() {
         app.poll_settings().expect("the change");
         at_the_word(&mut app, b);
         key(&mut app, b, KeyEvent::ctrl('s'));
+        // the server is asked in the turn after the save is on disk
+        app.settle_saves();
+        common::turn(&mut app, b, 1);
         let asked = rt.drive(requested(&mut stub, "lsp/format"));
         stub.push(&json!({"id": asked["id"], "result":
             {"server": "s", "view": 1, "edits": [edit(&file, 0)]}}));
@@ -148,6 +151,8 @@ fn a_save_formats_the_file_and_a_server_that_refuses_holds_nothing_back() {
             "new one\nold two\n"
         );
         key(&mut app, b, KeyEvent::ctrl('s'));
+        app.settle_saves();
+        common::turn(&mut app, b, 1);
         let asked = rt.drive(requested(&mut stub, "lsp/format"));
         stub.push(&json!({"id": asked["id"], "error":
             {"code": "unavailable", "message": "the server is starting"}}));

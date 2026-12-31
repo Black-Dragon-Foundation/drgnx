@@ -10198,6 +10198,7 @@ dependencies = [
  "saman",
  "serde",
  "serde_json",
+ "skipan",
  "sleipnir",
  "stig",
  "stofn",

@@ -276,7 +276,7 @@ fn git_reads_mapped_files_in_the_view() {
 }
 
 #[test]
-#[ignore = "needs /dev/fuse: the stage agent-sandbox, in a release build"]
+#[ignore = "timing: needs /dev/fuse: the stage agent-sandbox, in a release build"]
 fn speed_of_a_search_over_50000_files() {
     run(|b| {
         let fx = Fx::new(b, |root| {

@@ -107,6 +107,8 @@ mod tests {
         ("muninn/src/search/engine.rs", "Fixed", 3),
         ("muninn/src/search/engine.rs", "Question", 1),
         ("muninn/src/search/engine/reranker.rs", "Fixed", 1),
+        // its test sends a fixed text to a stand-in engine
+        ("muninn/src/search/text_engine.rs", "Fixed", 1),
         ("muninn/src/search/worker.rs", "Question", 1),
     ];
 
@@ -127,6 +129,11 @@ mod tests {
     const WRITERS: &[(&str, usize, &str)] = &[
         ("muninn/src/embed.rs", 2, "`post`, after the gate's permit"),
         ("muninn/src/embed_direct.rs", 2, "the eval's own texts"),
+        (
+            "muninn/src/infill.rs",
+            2,
+            "`post`, to a server of this machine only (`on_this_machine`, or our own engine's port)",
+        ),
         ("muninn/src/search/download.rs", 1, "a file to the disk"),
         (
             "muninn/src/search/engine.rs",

@@ -72,7 +72,7 @@ pub(crate) fn at(app: &mut App, line: usize, col: usize) {
 }
 
 /// What the key CHORD puts on the clipboard.
-fn copied(app: &mut App, b: &saman::Blocking, chord: &str) -> Vec<String> {
+pub(crate) fn copied(app: &mut App, b: &saman::Blocking, chord: &str) -> Vec<String> {
     common::acts();
     keys(app, b, &[chord]);
     common::acts()
@@ -653,7 +653,9 @@ fn both_profiles_bind_every_cursor_command() {
     ids.push("edit.copy".to_owned());
     for id in &ids {
         let row = format!("command = \"{id}\"");
-        assert!(vscode.contains(&row), "the vscode keys have no {id}");
+        // Home of the VS Code keys goes to the first letter, and from there to the start
+        let home = row.replace("line-start", "line-home");
+        assert!(vscode.contains(&home), "the vscode keys have no {id}");
         assert!(emacs.contains(&row), "the emacs keys have no {id}");
     }
     assert!(vscode.contains("command = \"select.all\""));

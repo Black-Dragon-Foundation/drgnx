@@ -1,5 +1,6 @@
 {"scenario": "packs/a-change-of-a-pack-is-on-the-bus", "requires": ["v1"], "doc": "Each change of a pack's state is a bus/change of the store packs, which names the pack."}
 {"do": "root"}
+{"do": "write_file", "path": "$CONFIG/drgnx.lock.toml", "text": "schema = 1\n\n[[grammars]]\nname = \"terraform\"\ncommit = \"ab500d33245a48ddd76a95e75877c26711d31120\"\nlib_sha256 = \"0\"\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "packs", "instance_id": "", "version": 0}]}}}

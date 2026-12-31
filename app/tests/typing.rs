@@ -593,7 +593,10 @@ fn typing_makes_no_hub_call() {
         common::type_keys(&mut app, b, 1, "hello");
         keys(&mut app, b, &["enter", "ctrl+z", "ctrl+y", "backspace"]);
         assert_eq!(app.window_rows(1), ["helloone"]);
-        assert_eq!(stub.try_next(), None);
+        // the subscription of a file that was just shown goes out by itself, maybe after the drain above
+        while let Some(sent) = stub.try_next() {
+            assert_eq!(sent["method"], "bus/subscribe");
+        }
         drop((stub, app, rt));
     })
     .unwrap();

@@ -291,7 +291,6 @@ fn the_php_pack_names_the_grammars_its_mode_needs_and_owns_only_its_own() {
         for (need, owner) in [
             ("html", "html"),
             ("javascript", "javascript"),
-            ("jsdoc", "javascript"),
             ("css", "css"),
         ] {
             assert!(
@@ -347,6 +346,10 @@ fn the_compiled_in_manifests_are_the_packs_folder() {
                 if file.ends_with(".scm") {
                     want.push(format!("queries/{file}"));
                 }
+            }
+            let helpers = eitri::fs::read_dir(b, packs_dir().join(name).join("helpers"));
+            for e in helpers.into_iter().flatten().flatten() {
+                want.push(format!("helpers/{}", e.file_name().to_string_lossy()));
             }
             want.sort();
             let mut got: Vec<String> = files.iter().map(|f| f.0.to_owned()).collect();

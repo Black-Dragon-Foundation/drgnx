@@ -139,6 +139,18 @@ pub(crate) struct Debugger {
     editing: Option<(i64, String)>,
     list: List<Row>,
     shown: Vec<(u64, Obj<Row>)>,
+    configs: Configs,
+}
+
+/// Where the read of the project's configurations is. It is read when Run and Debug shows or a start needs it, not at
+/// each change of the root.
+enum Configs {
+    Unread,
+    /// Asked for. `start` is the window whose start waits for the answer.
+    Reading {
+        start: Option<u64>,
+    },
+    Read,
 }
 
 impl Debugger {
@@ -245,9 +257,11 @@ impl App {
             editing: None,
             list,
             shown: Vec::new(),
+            configs: Configs::Unread,
         }));
         self.install_debugger();
-        self.debug_read();
+        // the breakpoints and the sessions: the gutter and the keys need them with the view closed
+        self.debug_state();
         self.sync_debugger();
     }
 
@@ -267,6 +281,18 @@ impl App {
         }
     }
 
+    /// Run and Debug shows and its configurations were never asked for: they are read.
+    pub(crate) fn sync_debug_reads(&mut self) {
+        let unread = self
+            .debugger
+            .as_ref()
+            .is_some_and(|d| matches!(d.configs, Configs::Unread));
+        let shown = |os: &u64| self.views.left_view(*os).as_deref() == Some(DOC);
+        if unread && self.wins.keys().any(shown) {
+            self.debug_read();
+        }
+    }
+
     /// Read the configurations and the sessions of the project.
     pub(crate) fn debug_read(&mut self) {
         // the defaults are those of the language of the file that is open
@@ -276,9 +302,12 @@ impl App {
             .next()
             .copied()
             .and_then(|os| self.debug_file(os));
-        let Some(d) = self.debugger.as_ref() else {
+        let Some(d) = self.debugger.as_mut() else {
             return;
         };
+        if matches!(d.configs, Configs::Unread) {
+            d.configs = Configs::Reading { start: None };
+        }
         let mut params = d.params(json!({}));
         if let Some((file, language)) = file {
             params["file"] = json!(file);
@@ -368,8 +397,21 @@ impl App {
         let mut asks = false;
         // the configurations changed
         let mut read_again = false;
+        // a start that waited for the configurations
+        let mut start_at = None;
         match told {
-            DebugMsg::Configs(Ok(list)) => d.data.configs.clone_from(&list.configs),
+            DebugMsg::Configs(Ok(list)) => {
+                d.data.configs.clone_from(&list.configs);
+                if let Configs::Reading { start } = d.configs {
+                    start_at = start;
+                }
+                d.configs = Configs::Read;
+            }
+            // the next look or start asks again
+            DebugMsg::Configs(Err(e)) => {
+                d.configs = Configs::Unread;
+                d.error.clone_from(&e.1);
+            }
             DebugMsg::State(Ok(state)) => {
                 d.data.sessions.clone_from(&state.sessions);
                 d.data.watches.clone_from(&state.watches);
@@ -463,8 +505,7 @@ impl App {
             }
             DebugMsg::Code { .. } => {}
             DebugMsg::Event { event, data } => return self.debug_event(event, data),
-            DebugMsg::Configs(Err(e))
-            | DebugMsg::State(Err(e))
+            DebugMsg::State(Err(e))
             | DebugMsg::Started(Err(e))
             | DebugMsg::Done(Err(e))
             | DebugMsg::Watches(Err(e))
@@ -487,6 +528,12 @@ impl App {
         }
         if read_again {
             self.debug_read();
+        }
+        if let Some(os) = start_at
+            && let Err(e) = self.debug_start(os, None)
+            && let Some(d) = self.debugger.as_mut()
+        {
+            d.error = e.to_string();
         }
         self.sync_debugger();
         true
@@ -700,6 +747,11 @@ impl App {
         let Some(d) = self.debugger.as_mut() else {
             return Ok(());
         };
+        if id.is_none() && !matches!(d.configs, Configs::Read) {
+            d.configs = Configs::Reading { start: Some(os) };
+            self.debug_read();
+            return Ok(());
+        }
         let id = id
             .or_else(|| d.data.configs.first().map(|c| c.id.clone()))
             .ok_or_else(|| villa::Error::invalid("This project has no configuration to run."))?;
@@ -798,6 +850,8 @@ impl App {
                 self.go_to_view(os, DOC, true)?;
             }
             "debug.start" => self.debug_start(os, None)?,
+            // F5 starts the program when none is debugged
+            "debug.continue" if !self.debugging() => self.debug_start(os, None)?,
             "debug.continue" => self.debug_control("continue")?,
             "debug.pause" => self.debug_control("pause")?,
             "debug.step-over" => self.debug_control("next")?,

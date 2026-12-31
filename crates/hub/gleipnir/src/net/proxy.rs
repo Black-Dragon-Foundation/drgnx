@@ -235,6 +235,37 @@ pub enum ProxyEvent {
     /// [`Policy::Web`] (or [`ProxyConfig::report_reached`]): a host connected to, once per host: its name or its
     /// address, without the port.
     Reached { tag: u64, host: String },
+    /// An allowed host that could not be reached after one more try: the client got 502. `host` is its name or address,
+    /// without the port. Also a warning in the log.
+    Failed {
+        tag: u64,
+        host: String,
+        why: FailWhy,
+    },
+}
+
+/// Why a host could not be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FailWhy {
+    /// The resolver gave an error, or no answer in [`ProxyConfig::connect_timeout`].
+    LookupFailed,
+    /// The resolver gave no address.
+    LookupEmpty,
+    /// An address refused the connect, or the connect failed in another way at once.
+    ConnectFailed,
+    /// No address answered in [`ProxyConfig::connect_timeout`].
+    ConnectTimedOut,
+}
+
+impl std::fmt::Display for FailWhy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            FailWhy::LookupFailed => "the name lookup failed",
+            FailWhy::LookupEmpty => "the name lookup gave no address",
+            FailWhy::ConnectFailed => "the connect was refused or failed",
+            FailWhy::ConnectTimedOut => "the connect timed out",
+        })
+    }
 }
 
 impl ProxyEvent {
@@ -245,7 +276,8 @@ impl ProxyEvent {
             | ProxyEvent::Refused { tag, .. }
             | ProxyEvent::WebOff { tag, .. }
             | ProxyEvent::Private { tag, .. }
-            | ProxyEvent::Reached { tag, .. } => *tag,
+            | ProxyEvent::Reached { tag, .. }
+            | ProxyEvent::Failed { tag, .. } => *tag,
         }
     }
 }
@@ -949,18 +981,17 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
     };
 
     let opened = match route {
-        Route::Direct(addrs) => dial(&sh, addrs).await.map(|s| (s, Vec::new())),
+        Route::Direct(addrs) => match dial(&sh, addrs).await {
+            Ok(s) => Some((s, Vec::new())),
+            Err(why) => return stop(&sh, client, unreached(tag, &target, why)).await,
+        },
         Route::Upstream => through(&sh, &target).await,
     };
     let Some((mut upstream, ahead)) = opened else {
         return answer(client, BAD_GATEWAY).await;
     };
     if matches!(sh.policy, Policy::Web(_)) || sh.report_reached {
-        let host = match &target.host {
-            Host::Name(n) => n.clone(),
-            Host::V4(a) => a.to_string(),
-            Host::V6(a) => a.to_string(),
-        };
+        let host = host_of(&target);
         say(&sh, ProxyEvent::Reached { tag, host }).await;
     }
     // CONNECT: the 200 to the client; absolute-form: the rewritten head to the upstream. Then the early bytes.
@@ -1012,16 +1043,76 @@ enum Route {
     Upstream,
 }
 
-/// A connection to the first of ADDRS that answers.
-async fn dial(sh: &Shared, addrs: Vec<SocketAddr>) -> Option<TcpStream> {
+/// TARGET's name or address, without the port.
+fn host_of(target: &Target) -> String {
+    match &target.host {
+        Host::Name(n) => n.clone(),
+        Host::V4(a) => a.to_string(),
+        Host::V6(a) => a.to_string(),
+    }
+}
+
+/// The end of a request whose TARGET could not be reached: 502, its event, and a warning in the log.
+fn unreached(tag: u64, target: &Target, why: FailWhy) -> Stop {
+    let host = host_of(target);
+    tracing::warn!(%host, port = target.port, "the proxy could not reach a host: {why}");
+    Stop::Say(ProxyEvent::Failed { tag, host, why }, BAD_GATEWAY)
+}
+
+/// The addresses of NAME, at least one. A lookup that fails or gives none is asked once more, and both asks are under
+/// one [`ProxyConfig::connect_timeout`]. The caller judges the answer it gets, so the second one passes every check.
+async fn lookup(sh: &Shared, name: &str, port: u16) -> Result<Vec<SocketAddr>, FailWhy> {
+    let both = async {
+        let mut why = FailWhy::LookupFailed;
+        for _ in 0..2 {
+            why = match sh.resolver.resolve(name, port).await {
+                Ok(all) if !all.is_empty() => return Ok(all),
+                Ok(_) => FailWhy::LookupEmpty,
+                Err(e) => {
+                    tracing::debug!(host = name, error = %e, "a name lookup failed");
+                    FailWhy::LookupFailed
+                }
+            };
+        }
+        Err(why)
+    };
+    // timer: deadline — a resolver that never answers gives no event
+    match stund::real::timeout(sh.connect_timeout, both).await {
+        Ok(got) => got,
+        Err(_) => Err(FailWhy::LookupFailed),
+    }
+}
+
+/// A connection to the first of ADDRS that answers. When none does, each one that failed before its
+/// [`ProxyConfig::connect_timeout`] was over is tried once more, in the time that is left of it.
+async fn dial(sh: &Shared, addrs: Vec<SocketAddr>) -> Result<TcpStream, FailWhy> {
+    let mut again = Vec::new();
     for a in addrs {
+        let began = stund::now();
         // a connect that never completes (a blackhole) is that address failing
         // timer: deadline — a blackhole address never answers; the connect has its own bound
-        if let Ok(Ok(s)) = stund::real::timeout(sh.connect_timeout, (sh.connect)(a)).await {
-            return Some(s);
+        match stund::real::timeout(sh.connect_timeout, (sh.connect)(a)).await {
+            Ok(Ok(s)) => return Ok(s),
+            Ok(Err(e)) => {
+                tracing::debug!(address = %a, error = %e, "a connect failed");
+                let spent = stund::now().saturating_sub(began);
+                again.push((a, sh.connect_timeout.saturating_sub(spent)));
+            }
+            Err(_) => {}
         }
     }
-    None
+    let why = if again.is_empty() {
+        FailWhy::ConnectTimedOut
+    } else {
+        FailWhy::ConnectFailed
+    };
+    for (a, left) in again {
+        // timer: deadline — the rest of this address's bound
+        if let Ok(Ok(s)) = stund::real::timeout(left, (sh.connect)(a)).await {
+            return Ok(s);
+        }
+    }
+    Err(why)
 }
 
 /// A tunnel to TARGET through the user's proxy, and the bytes that came after its answer. Its name, the connection and
@@ -1032,13 +1123,13 @@ async fn through(sh: &Shared, target: &Target) -> Option<(TcpStream, Vec<u8>)> {
         let addrs = match &up.at.host {
             Host::V4(a) => vec![SocketAddr::new(IpAddr::V4(*a), up.at.port)],
             Host::V6(a) => vec![SocketAddr::new(IpAddr::V6(*a), up.at.port)],
-            Host::Name(n) => sh
-                .resolver
-                .resolve(n, up.at.port)
+            Host::Name(n) => lookup(sh, n, up.at.port)
                 .await
                 .map_err(|_| UpstreamFailure::Unreachable)?,
         };
-        let mut stream = dial(sh, addrs).await.ok_or(UpstreamFailure::Unreachable)?;
+        let mut stream = dial(sh, addrs)
+            .await
+            .map_err(|_| UpstreamFailure::Unreachable)?;
         let ahead = up.tunnel(&mut stream, target, sh.max_head).await?;
         Ok::<_, UpstreamFailure>((stream, ahead))
     };
@@ -1147,10 +1238,9 @@ async fn allowlisted(sh: &Shared, tag: u64, target: &Target) -> Result<Route, St
                 .collect(),
         ));
     };
-    let all = match sh.resolver.resolve(name, target.port).await {
-        Ok(all) if !all.is_empty() => all,
-        _ => return Err(Stop::Answer(BAD_GATEWAY)),
-    };
+    let all = lookup(sh, name, target.port)
+        .await
+        .map_err(|why| unreached(tag, target, why))?;
     let public: Vec<SocketAddr> = all
         .iter()
         .filter(|a| is_public(a.ip()))
@@ -1181,10 +1271,9 @@ async fn web(
             let Host::Name(name) = &target.host else {
                 return Err(Stop::Answer(BAD_GATEWAY));
             };
-            match sh.resolver.resolve(name, target.port).await {
-                Ok(all) if !all.is_empty() => all,
-                _ => return Err(Stop::Answer(BAD_GATEWAY)),
-            }
+            lookup(sh, name, target.port)
+                .await
+                .map_err(|why| unreached(tag, target, why))?
         }
     };
     match w.with_ctx(target, |ctx| judge(target, &answer, ctx)) {

@@ -91,6 +91,10 @@ pub fn record_events(
                 ProxyEvent::Denied { target, .. } => (&refused, Some(target.to_string())),
                 ProxyEvent::Refused { target, .. } => (&refused, Some(target.clone())),
                 ProxyEvent::Reached { host, .. } => (&reached, Some(host.clone())),
+                ProxyEvent::Failed { host, why, .. } => {
+                    annall::eline!("sleipnir job-helper: the proxy could not reach {host}: {why}");
+                    continue;
+                }
                 _ => (&refused, None),
             };
             if !matches!(e, ProxyEvent::Reached { .. }) {

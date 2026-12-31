@@ -375,6 +375,7 @@ mod list_tests {
                 "for_expression",
                 "while_expression",
                 "loop_expression",
+                "repeat_statement", // Luau
             ])
         );
         assert_eq!(

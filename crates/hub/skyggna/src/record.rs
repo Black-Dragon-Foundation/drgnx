@@ -410,7 +410,7 @@ pub struct Records {
     sending: AtomicBool,
     next: AtomicU64,
     /// Held over each read and write of a run's record that must not lose another's change (pin against end).
-    metas: saman::Serial,
+    pub(crate) metas: saman::Serial,
     /// When this recorder was made: a run that started before it and has no end belonged to a hub that stopped.
     born: f64,
     /// One launch snapshot at a time (they share the shadow repository's index).
@@ -420,7 +420,14 @@ pub struct Records {
     /// What the sessions' events record (stops, steps, hits, ends), in order and off the hub's workers: those write
     /// the run files.
     disk: crate::disk::Ordered,
+    /// [test] Runs once inside a pin, between its read of the record and its write: a test sends the second writer
+    /// there.
+    #[cfg(test)]
+    pub(crate) between: Mutex<Option<Between>>,
 }
+
+#[cfg(test)]
+pub(crate) type Between = Box<dyn FnOnce(&Records, &saman::Blocking) + Send>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     saman::lock(m)
@@ -450,6 +457,8 @@ impl Records {
                 "debug:record",
                 |what, e| tracing::warn!(target: "drgnx::debug", "{what}: {e}"),
             ),
+            #[cfg(test)]
+            between: Mutex::new(None),
         });
         records.later("close the runs of a stopped hub", |b, r| r.close_left(b));
         records
@@ -1114,6 +1123,10 @@ impl Records {
             return Err(villa::Error::invalid(format!(
                 "run {id} cannot be changed until the keyring unlocks"
             )));
+        }
+        #[cfg(test)]
+        if let Some(f) = lock(&self.between).take() {
+            f(self, b);
         }
         meta.pinned = pinned;
         if let Some(l) = lock(&self.live).get_mut(id) {

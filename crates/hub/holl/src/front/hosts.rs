@@ -1535,7 +1535,7 @@ mod tests {
                 ..Facts::default()
             };
             let verdict =
-                leidangr::host::Host::judge(&f, &call, norn::matrix::Action::Network, facts)
+                leidangr::host::Host::judge(&f, &call, norn::matrix::Action::CodeCiConfig, facts)
                     .await
                     .unwrap();
             assert!(matches!(verdict, Verdict::Ask { .. }), "not asked");

@@ -1,5 +1,6 @@
-{"scenario": "packs/a-pack-with-no-grammar-is-removed-and-installed", "requires": ["v1"], "doc": "packs/list names every shipped pack with its state; packs/remove takes a shipped pack out and packs/install brings it back. A pack with no grammar needs no network and no compiler."}
+{"scenario": "packs/a-shipped-pack-is-removed", "requires": ["v1"], "doc": "packs/list names every shipped pack with its state; packs/remove takes a shipped pack out, and only once. The lock says that dart is installed, so no network and no compiler is needed; that packs/install brings it back needs both, and a unit test of the lock holds it."}
 {"do": "root"}
+{"do": "write_file", "path": "$CONFIG/drgnx.lock.toml", "text": "schema = 1\n\n[[grammars]]\nname = \"dart\"\ncommit = \"0038280b774b65c1b89ba7fec50624d8baed9fe1\"\nlib_sha256 = \"0\"\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "packs/list", "params": {}}}
@@ -8,5 +9,3 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"name": "dart", "state": "removed"}}, "within_ms": 90000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "packs/remove", "params": {"name": "dart"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params"}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "packs/install", "params": {"name": "dart"}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"name": "dart", "state": "installed"}}, "within_ms": 90000}

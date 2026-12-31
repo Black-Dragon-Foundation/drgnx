@@ -649,6 +649,17 @@ mod tests {
             want.extend(["decisions/accept"]);
             // a stream forked or a project's streams opened: the stream store gets a row (and a `stream:` entity)
             want.extend(["streams/fork", "streams/open"]);
+            // the project's rules forget the answers; the shelf of extensions changes what is installed
+            want.extend([
+                "agents/rules/forget",
+                "extensions/add",
+                "extensions/back",
+                "extensions/install",
+                "extensions/refresh",
+                "extensions/remove",
+                "extensions/stop",
+                "extensions/update",
+            ]);
             // a text removed from what the hub took of the files, a fork from here, its drop, and the text taken across or
             // redone
             want.extend([

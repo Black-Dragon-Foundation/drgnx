@@ -242,13 +242,13 @@ fn a_second_missing_brace_at_the_same_place_is_new() {
     assert!(reports_a_new_parse_error(&t), "{t}");
 }
 
-/// A file that no grammar reads is not "no problems": TOML, Luau and JSON lines have none.
+/// A file that no grammar reads is not "no problems": TOML, JSON lines and an unknown ending have none.
 #[test]
 fn a_file_with_no_grammar_is_not_checked_and_says_why() {
     let mut wrong = Vec::new();
     for (path, text) in [
         ("a.toml", "[a\nb = 1\n"),
-        ("a.luau", "local function f(\n"),
+        ("a.unknown", "local function f(\n"),
         ("a.jsonl", "{\n"),
     ] {
         let t = run(&[changed(path, None, Some(text))]).text();

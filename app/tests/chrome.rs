@@ -523,10 +523,8 @@ fn a_tab_drag_drops_over_the_documents_hit() {
         let from = (a.x.0 + 40.0, a.y.0 + 19.0);
         let over = place(b.x.0 + b.w.0 / 2.0, b.y.0 + b.h.0 / 2.0);
         app.pointer_press(W, place(from.0, from.1));
-        assert_eq!(
-            app.pointer_move(W, place(from.0 + 30.0, from.1 + 30.0)),
-            Changed::Nothing
-        );
+        // the first move past the drag's distance shows where the drop would go
+        app.pointer_move(W, place(from.0 + 30.0, from.1 + 30.0));
         app.pointer_move(W, over);
         let done = app.pointer_release(W, over);
         assert!(done.is_some(), "no drag started on the tab");

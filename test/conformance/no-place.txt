@@ -131,7 +131,6 @@ search/import
 search/index
 search/model-download
 search/model-import
-search/text-engine
 search/packs-reload
 search/pause
 search/resume
@@ -139,6 +138,7 @@ search/saved/delete
 search/saved/put
 search/saved/share
 search/stop
+search/text-engine
 servers/stop
 settings/confirm
 settings/record

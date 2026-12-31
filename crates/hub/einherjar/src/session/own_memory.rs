@@ -72,7 +72,7 @@ mod tests {
     fn only_a_write_in_this_projects_memory_is_its_own() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let (login, cwd) = (dir.path().join("claude"), dir.path().join("work"));
+            let (login, cwd) = (dir.path().join(".claude"), dir.path().join("work"));
             let memory = folder(&login, &cwd).unwrap();
             let other = folder(&login, &dir.path().join("other")).unwrap();
             let own = |path: &Path| is_own_memory(b, &login, &cwd, Some(&write_of(path)));

@@ -228,13 +228,14 @@ pub async fn spawn(spec: Spec) -> io::Result<Child> {
 }
 
 /// The start of [`spawn`] and [`spawn_with`], with AFTER_MOVE as in [`start_with`] (a test makes the start slow there)
-/// and DEADLINE for every wait of the start. The start runs on a thread of saman's `PROC` class (a blocking thread of
-/// the caller's runtime, which the child's pipes register with), never on the runtime's worker: a loaded machine delays
-/// the `exec` by seconds. `PROC` has 8 threads because each wait is short, and its queue of 1024 holds a burst of
-/// starts. A caller that stops waiting leaves no child: the group of one already started is ended ([`Unowned`]). A panic in the
-/// start (the debug check that no listening socket is passed) comes back as the error of the call, with its text. A
-/// start with a niceness goes to the spawner thread of that niceness ([`on_spawner`]): the child has the niceness of
-/// the thread that starts it.
+/// and DEADLINE for every wait of the start. The start runs on the spawner thread ([`on_spawner`]), never on the
+/// runtime's worker (a loaded machine delays the `exec` by seconds) and never on a thread of its pool: a parent-death
+/// signal (bwrap's `--die-with-parent`, `PR_SET_PDEATHSIG`) fires when the thread that started the child ends, and a
+/// runtime ends an idle thread of its pool after 10 s. So no caller has to think of it. The spawner enters the caller's
+/// runtime, which the child's pipes register with. A caller that stops waiting leaves no child: the group of one already
+/// started is ended ([`Unowned`]). A panic in the start (the debug check that no listening socket is passed) comes back
+/// as the error of the call, with its text. A start with a niceness goes to the spawner thread of that niceness: the
+/// child has the niceness of the thread that starts it.
 async fn spawn_launch(
     spec: Spec,
     opts: &Opts,
@@ -246,42 +247,84 @@ async fn spawn_launch(
     }
     let program = spec.program.clone();
     let started_opts = opts.clone();
+    let runtime = Handle::current();
     let (reply, answer) = oneshot::channel();
-    let started = async {
-        let hold = held(opts);
-        saman::blocking::PROC
-            .run("draugr-spawn", move |b| {
-                hold(b);
-                let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    start_with(b, spec, &started_opts, after_move)
-                }))
-                .unwrap_or_else(|panic| {
-                    let why = panic
-                        .downcast_ref::<String>()
-                        .map(String::as_str)
-                        .or_else(|| panic.downcast_ref::<&str>().copied())
-                        .unwrap_or("no text");
-                    Err(io::Error::other(format!(
-                        "the child's start panicked: {why}"
-                    )))
-                });
-                // the caller may have stopped waiting: a child that comes back, or that nobody takes, ends ([`Unowned`])
-                drop(reply.send(started.map(Unowned::new)));
-            })
-            .await
-            .map_err(io::Error::other)?;
-        answer
-            .await
-            .map_err(|_| io::Error::other("the spawn was lost"))?
-    };
-    let child = within(started, &program, "the start", deadline).await??;
+    let hold = held(opts);
+    on_spawner(
+        None,
+        Box::new(move |b, _| {
+            hold(b);
+            let _rt = runtime.enter();
+            let started = caught(|| start_with(b, spec, &started_opts, after_move));
+            // the caller may have stopped waiting: a child that comes back, or that nobody takes, ends ([`Unowned`])
+            drop(reply.send(started.map(Unowned::new)));
+        }),
+    )?;
+    let child = within(answer, &program, "the start", deadline)
+        .await?
+        .map_err(|_| io::Error::other("the spawn was lost"))??;
     registered(child, opts, &program, deadline).await
+}
+
+/// START, with a panic in it as its error: the spawner thread lives on.
+fn caught<T>(start: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(start)).unwrap_or_else(|panic| {
+        let why = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("no text");
+        Err(io::Error::other(format!(
+            "the child's start panicked: {why}"
+        )))
+    })
+}
+
+/// The start of RUN on the spawner thread of niceness NICE, waited for on this thread. PROGRAM names it in an error,
+/// and UNWANTED ends what was started when nobody waits any more.
+fn started_there<T: Send + 'static>(
+    b: &saman::Blocking,
+    nice: Option<i32>,
+    program: &Path,
+    run: impl FnOnce(&saman::Blocking) -> io::Result<T> + Send + 'static,
+    unwanted: fn(T),
+) -> io::Result<T> {
+    let (tx, rx) = mpsc::channel();
+    on_spawner(
+        nice,
+        Box::new(move |b, nice_failed| {
+            let started = match nice_failed {
+                Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+                None => caught(|| run(b)),
+            };
+            if let Err(mpsc::SendError(Ok(child))) = tx.send(started) {
+                // the caller stopped waiting: nobody owns this child
+                unwanted(child);
+            }
+        }),
+    )?;
+    match saman::recv_timeout(b, &rx, START_DEADLINE) {
+        Ok(started) => started,
+        Err(_) => Err(timed_out(program, "the spawner thread", START_DEADLINE)),
+    }
 }
 
 /// [`spawn`] for a caller that holds the [`saman::Blocking`] token and cannot await (the hub's start, which runs inside
 /// a runtime, in a setup message that the queue's owner runs at once): the child is registered on the caller's thread.
 pub fn spawn_now(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
-    let child = start(b, spec)?;
+    let runtime = Handle::current();
+    let program = spec.program.clone();
+    let child = started_there(
+        b,
+        None,
+        &program,
+        move |b| {
+            let _rt = runtime.enter();
+            start(b, spec).map(Unowned::new)
+        },
+        drop,
+    )?
+    .hand_over()?;
     let opts = Opts::default();
     if !opts.inherit_group {
         crate::groups::register(b, child.pid, opts.owner);
@@ -355,37 +398,21 @@ impl Drop for Unowned {
 /// its stderr), its group and descriptors as for [`spawn`], started like every other child of this crate, with no fork
 /// of this process (except for `Opts::deny_syscall`, a test harness's seccomp filter, and systems other than Linux).
 /// For a caller that blocks: a worker, a helper, a CLI. The start waits for the child to exec (and for the spawn lock), so the caller shows the
-/// [`saman::Blocking`] token. With a niceness it runs on the spawner thread of that niceness, and the wait for it ends
-/// at [`START_DEADLINE`].
+/// [`saman::Blocking`] token. It runs on the spawner thread (of its niceness, when it has one), so that the child does
+/// not end with the caller's thread, and the wait for it ends at [`START_DEADLINE`].
 pub fn spawn_direct(b: &saman::Blocking, spec: &Spec, opts: &Opts) -> io::Result<StdChild> {
-    let Some(nice) = opts.nice else {
-        return start_std(b, spec, opts);
-    };
-    let (tx, rx) = mpsc::channel();
     let (job_spec, job_opts) = (spec.clone(), opts.clone());
-    on_spawner(
-        Some(nice),
-        Box::new(move |b, nice_failed| {
-            let started = match nice_failed {
-                Some(errno) => Err(io::Error::from_raw_os_error(errno)),
-                None => start_std(b, &job_spec, &job_opts),
-            };
-            if let Err(mpsc::SendError(Ok(mut child))) = tx.send(started) {
-                // the caller stopped waiting: nobody owns this child
-                if let Err(e) = child.kill() {
-                    tracing::debug!(error = %e, "the cancelled child was not killed");
-                }
+    started_there(
+        b,
+        opts.nice,
+        &spec.program,
+        move |b| start_std(b, &job_spec, &job_opts),
+        |mut child| {
+            if let Err(e) = child.kill() {
+                tracing::debug!(error = %e, "the cancelled child was not killed");
             }
-        }),
-    )?;
-    match saman::recv_timeout(b, &rx, START_DEADLINE) {
-        Ok(started) => started,
-        Err(_) => Err(timed_out(
-            &spec.program,
-            "the spawner thread",
-            START_DEADLINE,
-        )),
-    }
+        },
+    )
 }
 
 /// The start of [`spawn_direct`], on the calling thread.
@@ -1396,6 +1423,41 @@ mod tests {
                 assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{targets:?}");
             }
         })
+    }
+
+    // Linux only, as the next test.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_direct_start_outlives_its_callers_thread() {
+        saman::entry(|b| {
+            let args = [
+                "--pdeathsig",
+                "KILL",
+                "--",
+                "/bin/sh",
+                "-c",
+                "echo ready; sleep 1",
+            ];
+            let spec = Spec {
+                program: "/usr/bin/setpriv".into(),
+                args: args.map(OsString::from).to_vec(),
+                ..sh("", false)
+            };
+            let short = saman::spawn_thread("short", move |b| {
+                let mut child = spawn_direct(b, &spec, &Opts::default()).unwrap();
+                // the death signal is set once the program speaks
+                let mut line = String::new();
+                let out = child.stdout.take().unwrap();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line).unwrap();
+                assert_eq!(line, "ready\n");
+                child
+            })
+            .unwrap();
+            let mut child = saman::join(b, short).unwrap();
+            let status = child.wait().unwrap();
+            assert!(status.success(), "{status:?}");
+        })
+        .unwrap();
     }
 
     // Linux only: PR_SET_PDEATHSIG is a Linux prctl (Android: the same kernel, but the test needs util-linux's

@@ -478,6 +478,18 @@ impl App {
     }
 
     /// Each turn: a card whose text, or whose file's text, is another one looks again. Whether anything changed.
+    /// A new card's field selects its whole text once it is drawn: before the first key that goes into it, so that the
+    /// key takes the place of the text.
+    pub(crate) fn find_select(&mut self) {
+        for card in self.finds.cards.values_mut().filter(|c| c.select) {
+            let docs = self.docs.documents();
+            if let Some(field) = docs.tagged(card.os, FIELD).first().copied() {
+                card.select = false;
+                docs.field_select_all(&self.engine, field);
+            }
+        }
+    }
+
     pub(crate) fn sync_find(&mut self) -> bool {
         let tabs: Vec<u64> = self.finds.cards.keys().copied().collect();
         let mut changed = false;
@@ -499,15 +511,6 @@ impl App {
         let Some(card) = self.finds.cards.get_mut(&tab) else {
             return false;
         };
-        // the field selects its whole text once it is there
-        if card.select {
-            let os = card.os;
-            let docs = self.docs.documents();
-            if let Some(field) = docs.tagged(os, FIELD).first().copied() {
-                card.select = false;
-                docs.field_select_all(&self.engine, field);
-            }
-        }
         let same = card.query.text == needle;
         if same && card.looked == Some(at.version) && card.view == view {
             return false;

@@ -29,7 +29,7 @@ impl Rule for DenyRule {
                 Ok(list) => list,
                 Err(why) => return Some(why.to_string()),
             };
-            let judged = saman::spawn_blocking("private-view-rule", move |b| {
+            let judged = crate::clock::blocking(move |b| {
                 let listed = list.refusal(b, &path);
                 norn::deny::why_private(b, &path, listed)
             });
@@ -104,7 +104,7 @@ async fn serve(root: PathBuf, at: PathBuf) -> villa::Result<()> {
         let view = View::new(root, DenyRule(deny.clone()))
             .await
             .map_err(|e| format!("{e:?}"))?;
-        saman::spawn_blocking("private-view-mount", move |_b| mount(view, &at, pool))
+        crate::clock::blocking(move |_b| mount(view, &at, pool))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())

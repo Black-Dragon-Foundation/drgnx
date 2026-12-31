@@ -34,6 +34,34 @@ const UNSET_INTS: &[&str] = &[
     "search.fresh-ms",
 ];
 
+/// The keys that are none by default: `settings/defaults.toml` has no value for them, and it has one for every other
+/// row. `cargo xtask standards` reads this list from the source (rule `setting-facts`); a test holds it to the file.
+#[cfg(test)]
+const UNSET: &[&str] = &[
+    "agents.default",
+    "agents.openrouter",
+    "agents.browser-program",
+    "runners.image",
+    "runners.origin-key",
+    "runners.jobs-overlay",
+    "recordings.root",
+    "workbench.format-command",
+    "workbench.file-rules-command",
+    "streams.mirror-remote",
+    "search.model-mirror",
+    "search.base",
+    "search.cache-cap",
+    "search.gpus",
+    "search.no-gpu",
+    "search.gpus-noticed",
+    "search.cpu-limit",
+    "search.memory-limit",
+    "search.vram-limit",
+    "search.gpu-busy",
+    "search.engine.keep-warm",
+    "search.fresh-ms",
+];
+
 /// What the value of key NAME with the shipped value DEFAULT looks like.
 fn kind_of(name: &str, default: Option<&Value>) -> FactKind {
     if TABLES.contains(&name) {
@@ -196,6 +224,7 @@ pub const ROWS: &[Row] = &[
     row("retention.step-days", "Keep the steps of an agent for", "Storage", "days", false),
     row("retention.spend-days", "Keep each spend row for", "Storage", "days", false),
     row("retention.message-days", "Keep messages in the store for", "Storage", "days", false),
+    row("retention.answer-days", "Keep the command of an answered question for", "Storage", "days", false),
     row("servers.here", "Language servers may run here", "Editor", "", false),
     row("servers.idle-stop", "Stop an idle language server after", "Editor", "minutes", false),
     row("servers.restarts", "Restarts of a language server", "Editor", "", false),
@@ -248,6 +277,16 @@ mod tests {
             assert_eq!(rows.len(), 1, "{}", s.name);
             assert!(!rows[0].title.is_empty(), "{}", s.name);
             assert!(skipan::GROUPS.contains(&rows[0].group), "{}", s.name);
+        }
+    }
+
+    /// Catches: a key that ships no value and is not said to be none by default, which `cargo xtask standards` reports.
+    #[test]
+    fn the_keys_with_no_shipped_value_are_the_unset_ones() {
+        let defaults = crate::defaults();
+        for r in ROWS {
+            let none = defaults.json.get(r.name).is_none_or(Value::is_null);
+            assert_eq!(none, UNSET.contains(&r.name), "{}", r.name);
         }
     }
 
