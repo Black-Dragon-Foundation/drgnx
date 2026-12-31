@@ -6,7 +6,7 @@ use serde_json::json;
 use std::path::Path;
 
 use crate::common;
-use crate::explorer::{Wire, until};
+use crate::explorer::{Wire, until, woken};
 use crate::pane::until_app;
 use crate::pieces::stored;
 
@@ -133,11 +133,43 @@ fn a_file_over_a_limit_or_broken_says_why() {
 
 #[test]
 fn a_picture_that_changes_is_shown_again() {
-    with_page(ONE, "normal", |b, rt, dir, _, app| {
+    with_page(ONE, "normal", |b, rt, dir, stub, app| {
         app.press(1, "view.as-page", None);
         until_pictures(b, rt, app, &[("pic.png", "2x1")]);
-        put(b, &dir.join("proj"), "pic.png", png_file(4, 2, true));
-        until_pictures(b, rt, app, &[("pic.png", "4x2")]);
+        while stub.try_next().is_some() {}
+        let new = png_file(4, 2, true);
+        put(b, &dir.join("proj"), "pic.png", new.clone());
+        let on_disk = eitri::fs::metadata(b, dir.join("proj").join("pic.png")).unwrap();
+        // each step of the change is kept, so that a failure says which one did not come
+        let mut steps = vec![format!("written: {} of {} bytes", on_disk.len(), new.len())];
+        let want = vec![("pic.png".to_owned(), "4x2".to_owned())];
+        let mut last = app.page_pictures(1);
+        steps.push(format!("before: {last:?}"));
+        let begun = stund::Instant::now();
+        while last != want && begun.elapsed() < std::time::Duration::from_secs(10) {
+            let wait = std::time::Duration::from_millis(100);
+            let woke = rt.drive(stund::timeout(wait, woken(app))).is_ok();
+            let (_, told) = app.poll_hub_told(b).unwrap();
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+            let at = begun.elapsed().as_millis();
+            if woke {
+                steps.push(format!("{at} ms: woken, {told:?}"));
+            }
+            while let Some(request) = stub.try_next() {
+                if request.to_string().contains("pic.png") {
+                    steps.push(format!(
+                        "{at} ms: the hub is asked about pic.png (a new read)"
+                    ));
+                }
+            }
+            let now = app.page_pictures(1);
+            if now != last {
+                steps.push(format!("{at} ms: the page shows {now:?}"));
+                last = now;
+            }
+        }
+        assert_eq!(last, want, "{steps:#?}");
     });
 }
 
