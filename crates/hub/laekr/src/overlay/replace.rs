@@ -798,6 +798,9 @@ impl<'a> File<'a> {
                     villa::Error::invalid(format!("{}: {e}. Nothing is changed", self.path))
                 };
                 let lang = hrafn::files::classify(self.path, b"").0;
+                if !hrafn::structural::shaped(set, lang, self.text) {
+                    return Err(bad("the file is not shaped like code".to_owned()));
+                }
                 Pattern::new(set, lang, pattern, Some(rewrite))
                     .map_err(|e| bad(e.to_string()))?
                     .find(self.text.as_bytes())

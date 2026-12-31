@@ -163,11 +163,14 @@ pub fn of_file(
     if lang == Lang::TEXT {
         return set.claims(path)?.folds(b, text).ok();
     }
+    if let Some(found) = set.with_worker(b, lang, |w| w.folds(b, text)) {
+        return found.ok();
+    }
     let q = set.folds(lang)?;
     let language = set.language(lang)?;
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(language).ok()?;
-    let tree = parser.parse(text, None)?;
+    let tree = super::bounds::parse(&mut parser, text, super::bounds::Until::start()).ok()?;
     Some(q.ranges(&tree, text))
 }
 
