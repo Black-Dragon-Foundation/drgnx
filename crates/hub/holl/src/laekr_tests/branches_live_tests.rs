@@ -14,6 +14,28 @@ use runstav::methods::history as w;
 use runstav::methods::history::RestoreLevel;
 use serde_json::json;
 use std::path::Path;
+use stjorn::host::Host;
+
+/// A real start under Autonomous of an agent with no lock that drgnx holds: it can only chat, and a write in the
+/// project that it tries writes nothing.
+#[test]
+fn an_agent_with_no_lock_writes_nothing_in_autonomous() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::open().await;
+        repo(&fx).await;
+        fx.front
+            .matrix()
+            .apply_setting(&json!({"preset": "autonomous"}))
+            .unwrap();
+        let locked = start_as(&fx, "mock-claude").await;
+        assert!(!fx.front.matrix().capped(&locked));
+        let sid = start_as(&fx, "mock-agy").await;
+        assert!(fx.front.matrix().capped(&sid));
+        turn(&fx.front, &sid, "fs:write b.txt one\\n").await;
+        assert!(!fx.work().join("b.txt").exists());
+        fx.front.end_now().await;
+    })
+}
 
 async fn start_as(fx: &Fx, profile: &str) -> String {
     start_in(fx, profile, None).await
