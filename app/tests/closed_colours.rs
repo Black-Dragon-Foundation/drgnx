@@ -12,8 +12,8 @@ const OPEN: &str = "colours/open";
 const ROWS: &str = "colours/rows";
 const CLOSE: &str = "colours/close";
 
-/// The languages with `demo`, whose parser is not ours, and the views coloured.
-fn foreign(app: &mut App) {
+/// The languages with `demo`, whose parser is not ours, at the version HASH, and the views coloured.
+fn foreign(app: &mut App, hash: &str) {
     let top = "schema = 1\nid = \"demo\"\nname = \"Demo\"\nversion = \"1\"\nlicense = \"MIT\"\n\
                [parts]\nlanguage = \"pack.toml\"\n";
     let part = format!(
@@ -22,7 +22,9 @@ fn foreign(app: &mut App) {
         "1".repeat(40)
     );
     let files = [("extension.toml", top.to_owned()), ("pack.toml", part)];
-    let languages = skald::builtin::Languages::first().with_foreign(&[("demo", &files)]);
+    let languages = skald::builtin::Languages::first()
+        .with_foreign(&[("demo", &files)])
+        .with_hash("demo", hash);
     app.take_languages_for_test(Arc::new(languages));
     app.colour_now(skald::registry::Grammars::default(), 1 << 20)
         .unwrap();
@@ -69,7 +71,7 @@ fn opened(
     );
     stub.answer(CLOSE, json!({}));
     crate::pane::read_done(b, rt, &mut app, &_file);
-    foreign(&mut app);
+    foreign(&mut app, "hash-demo");
     common::draw(&mut app, b, 1);
     (stub, app)
 }
@@ -133,6 +135,24 @@ fn the_text_goes_once_the_edits_follow_and_a_file_that_becomes_private_closes() 
             settle(b, &rt, &mut app);
         }
         assert_eq!(stub.waiting(ROWS), 0, "a private file asks for nothing");
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+/// Catches: the parser of the version before still asked after an update.
+#[test]
+fn an_updated_extension_opens_its_files_again_with_the_new_parser() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app) = opened(b, &rt, dir.path(), "normal");
+        asked(b, &rt, &mut app, &mut stub, ROWS);
+        foreign(&mut app, "hash-newer");
+        common::draw(&mut app, b, 1);
+        asked(b, &rt, &mut app, &mut stub, CLOSE);
+        let open = asked(b, &rt, &mut app, &mut stub, OPEN);
+        assert_eq!(open["params"]["hash"], "hash-newer");
         drop((stub, app, rt));
     })
     .unwrap();

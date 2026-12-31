@@ -20,7 +20,12 @@ Run **Extensions** from the command palette. It opens a page in a tab.
   and the closed process (the sandbox) of this computer. The parser stays in a folder of its own, and the editor
   never opens it: it runs in a closed process. Its row says "Colours and definitions come from a closed process.",
   or what is missing. When the download or the build fails, the row says why and has **Try again**. An update
-  builds the new version first, and the old parser serves until the new one is there.
+  builds the new version first, and the old parser serves until the new one is there. Its page shows under **Parts**
+  what its parser does now: **on**, **building**, **failed**, **not built** or **off**.
+- The colours of such a file come a moment after its text. They move with your edits. A **private** file (your deny
+  list, a secret, or one that git keeps out) sends no text to the extension: it says "Private: its text does not go
+  to this extension." When the parser fails two times, the file says so; run **Try colours again**. Such a file has
+  no folding, and a preview of a paste has no colours.
 - **Turn off in this project** writes the setting `packs.off` for this project. A window with no project has the same
   lists and pages, without this button.
 - In a narrow tile one of the list and the page shows. **Back to the list** goes back.

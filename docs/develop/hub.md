@@ -7454,7 +7454,15 @@ programs: a program of an agent is refused.
 - A process that fails or is too slow is started one more time; at the second failure the file is off, with the reason,
   until it is closed and opened again or the extension changes.
 - An answer holds what fits in its size: a wanted row that is not in it is asked for again.
-- Of a line of these methods that the hub cannot read, the log keeps the method and the length only.
+- Of a line of these methods that the hub cannot read, the log keeps the method and the length only. A failure that the
+  process reports is logged with no word of the process: it has the text.
+- The processes of a removed extension end before its folder goes. A process ends with its hub, also when the hub is
+  killed. There is no idle end: a process stays while its file is open.
+
+**In the editor** (`app/src/closed_colours.rs`, `skuggsja/src/remote.rs`): a text of such a language keeps a table of
+rows, which moves through the edits, so an old answer never stands on new text. After a draw found rows with no colour,
+one question goes, one at a time for each text. Each question first asks `files/private`: only a `normal` file's text is
+sent. A private one says so and keeps no piece. A preview of a paste stays plain.
 
 ## Plugins
 

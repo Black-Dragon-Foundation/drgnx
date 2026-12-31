@@ -673,6 +673,106 @@ fn a_thread_of_the_library_stands_still_between_two_answers() {
     .unwrap();
 }
 
+/// The stand-in for a hub: it starts a colour process, says so in the folder of `DRGNX_TEST_HOLD`, and waits to be
+/// killed. With no such folder it does nothing.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_hub_that_holds_a_colour_process() {
+    let Some(dir) = stig::var("DRGNX_TEST_HOLD").map(PathBuf::from) else {
+        return;
+    };
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let wspec = spec(b, "burn", "burn", "fixture:burn");
+        let mut worker = Colours::start(b, &launcher(b, &fx), &wspec, "(string) @string".into())
+            .unwrap()
+            .expect("the query compiles");
+        worker.text(b, "{\"a\": 1}", true).unwrap();
+        eitri::replace_file(b, &dir.join("ready"), b"ready").unwrap();
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut rest).unwrap();
+    })
+    .unwrap();
+}
+
+// Fault: a colour process (stopped between two requests) lives on after its hub is killed with no chance to end it.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn no_colour_process_lives_after_its_hub_is_killed() {
+    use holl::proc::{Command, Io};
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hub = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "hrafn_parse_sandbox::a_hub_that_holds_a_colour_process",
+            ])
+            .env("DRGNX_TEST_HOLD", dir.path())
+            .new_session()
+            .spawn(b, Io::Pipe, Io::Pipe, Io::Pipe)
+            .unwrap();
+        let wait = 60;
+        skuld::wait_until("the colour process", wait, || {
+            eitri::fs::exists(b, dir.path().join("ready"))
+                .unwrap()
+                .then_some(())
+        });
+        let mut found = Vec::new();
+        leaves(b, hub.id(), "burn", &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
+        hub.kill().unwrap();
+        hub.wait().unwrap();
+        let path = format!("/proc/{}/stat", found[0]);
+        skuld::wait_until("the end of the colour process", wait, || {
+            // gone, or a zombie that the system has not taken yet
+            eitri::fs::read_to_string(b, &path)
+                .map_or(true, |s| {
+                    s.rsplit_once(')')
+                        .is_some_and(|(_, r)| r.trim_start().starts_with('Z'))
+                })
+                .then_some(())
+        });
+    })
+    .unwrap();
+}
+
+/// The memory that one colour process holds at rest, after a text of 2,000 lines and its rows: said as a number, and
+/// below the limit of the sandbox. No idle end: four of them can stay.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_colour_process_at_rest_holds_little_memory() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let wspec = spec(b, "rust", "rust", "rust");
+        let query = "(string_literal) @string".into();
+        let mut worker = Colours::start(b, &launcher(b, &fx), &wspec, query)
+            .unwrap()
+            .expect("the query compiles");
+        worker.text(b, &rust_text(2000, 100 << 10), true).unwrap();
+        worker
+            .rows(b, Vec::new(), std::slice::from_ref(&(0..150)))
+            .unwrap();
+        let mut found = Vec::new();
+        leaves(b, std::process::id(), "rust", &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let status = eitri::fs::read_to_string(b, format!("/proc/{}/status", found[0])).unwrap();
+        let kib: u64 = status
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("VmRSS:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .unwrap();
+        annall::out_line(&format!("W5 colour process at rest: {} MiB", kib / 1024));
+        assert!(kib / 1024 < 512, "{kib} KiB");
+    })
+    .unwrap();
+}
+
 /// The `BURN` lines of SAID, as (what was tried, `refused` or `works`).
 fn burn_lines(said: &str) -> Vec<(String, String)> {
     said.lines()

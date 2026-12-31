@@ -161,6 +161,15 @@ impl Languages {
         self
     }
 
+    /// This set with another version of the foreign language ID installed, for the tests of its readers.
+    #[cfg(feature = "test-support")]
+    pub fn with_hash(mut self, id: &str, hash: &str) -> Languages {
+        for entry in self.hashes.iter_mut().filter(|(name, _)| name == id) {
+            hash.clone_into(&mut entry.1);
+        }
+        self
+    }
+
     /// The hash of the installed version of the foreign language ID, as the record has it.
     pub fn hash_of(&self, id: &str) -> Option<&str> {
         let (_, hash) = self.hashes.iter().find(|(name, _)| name == id)?;

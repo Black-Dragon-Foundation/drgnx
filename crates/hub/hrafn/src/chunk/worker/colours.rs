@@ -400,8 +400,9 @@ impl Colours {
     /// Ends the worker after an answer that is not the request's, and says why.
     fn over(&mut self, answer: Answer) -> String {
         self.end();
+        // no word of the process is repeated: it is a stranger's, and it has the text
         match answer {
-            Answer::Failed { error, .. } => error.chars().take(200).collect(),
+            Answer::Failed { .. } => "the worker says that it failed".to_owned(),
             _ => "the worker's answer is not the one asked for".to_owned(),
         }
     }
