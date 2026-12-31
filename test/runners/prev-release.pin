@@ -1,4 +1,4 @@
 # The last release: the commit that the `fleet-update` stage updates from (its full id; the `prev-src` fetch of
 # .drgnx/jobs.toml gets it). Before the first tag it is the installed hub's commit. A new commit here is a new key for its
 # source and its build.
-9ffb8f80ff4a3b6c6aad88f9b0efa9f91fafc6fe
+4804211086ae48b757fc6df1a999854c2e27fb36
