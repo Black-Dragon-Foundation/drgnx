@@ -176,6 +176,42 @@ fn a_manager_agent_gets_no_private_path() {
     });
 }
 
+/// The word about a path while the deny list cannot be read.
+struct NoList;
+
+impl Judge for NoList {
+    fn words_of(&self, _: Vec<PathBuf>) -> Boxed<'_, villa::Result<Vec<Privacy>>> {
+        Box::pin(std::future::ready(Err(villa::Error::unavailable(
+            "the deny list cannot be read",
+        ))))
+    }
+}
+
+/// Catches: a manager's slice that gives the text of a step on a file while nobody can say whether the file is private.
+#[test]
+fn a_slice_while_the_list_cannot_be_read_gives_no_text_of_a_step_on_a_file() {
+    saman::block_on_current(async {
+        let dir = folder().await;
+        let slice = Slice {
+            id: "s".into(),
+            steps: Vec::new(),
+            entries: vec![(
+                0,
+                entry(
+                    EntryType::Tool,
+                    json!({"kind": "read", "title": "Read notes.txt", "locations": [{"path": "notes.txt"}],
+                           "content": output("SECRETWORD")}),
+                ),
+            )],
+            next: None,
+        };
+        let told = told(Some(&NoList), dir.path().to_path_buf(), slice).await;
+        let out = serde_json::to_string(&told).unwrap();
+        assert!(!out.contains("SECRETWORD"), "{out}");
+        assert!(!out.contains("notes.txt"), "{out}");
+    });
+}
+
 #[test]
 fn a_check_that_cannot_answer_hides_the_command() {
     saman::block_on_current(async {

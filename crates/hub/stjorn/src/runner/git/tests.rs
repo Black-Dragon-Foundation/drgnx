@@ -669,6 +669,36 @@ fn the_merge_takes_only_the_tip_the_gates_judged() {
     })
 }
 
+/// Catches: a trial merge or a merge that answers a line of a file in conflict. An agent gets both answers, and the file
+/// may be one that the user keeps private.
+#[test]
+fn a_conflict_answers_file_names_and_no_line_of_them() {
+    saman::block_on_current(async move {
+        let e = env().await;
+        let h = hub(&e, TreeMode::Worktree, Policy::default(), None);
+        let b = base(&e).await;
+        let a = h.task_worktree(&e.repo, "r1", "a", &b).await.unwrap();
+        let c = h.task_worktree(&e.repo, "r1", "c", &b).await.unwrap();
+        commit(&e, &a, "x.txt", "Zq7Mark-a\n").await;
+        commit(&e, &c, "x.txt", "Zq7Mark-c\n").await;
+        let both = [a.branch.clone(), c.branch.clone()];
+        let r = h.trial_merge(&e.repo, &both).await.unwrap();
+        assert_eq!(r.conflicts, [PathBuf::from("x.txt")]);
+        assert!(!format!("{r:?}").contains("Zq7Mark"), "{r:?}");
+
+        let job = a.path.with_file_name("_job");
+        h.branch_tree(&e.repo, "job/x", &job).await.unwrap();
+        let mut said = Vec::new();
+        for tree in [&a, &c] {
+            said.push(format!("{:?}", h.merge_gate(&e.repo, tree).await.unwrap()));
+            let merged = h.merge_into(&job, tree, None, None).await.unwrap();
+            said.push(format!("{merged:?}"));
+        }
+        assert!(said[3].starts_with("Conflict"), "{said:?}");
+        assert!(!said.concat().contains("Zq7Mark"), "{said:?}");
+    })
+}
+
 #[test]
 fn trial_shows_conflicts() {
     saman::block_on_current(async move {

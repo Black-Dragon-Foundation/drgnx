@@ -39,48 +39,146 @@ const LINKS: [(&str, &str); 3] = [
     ("link-denied", "denied.txt"),
 ];
 
-/// The tools of the table beside `code`, `change` and `tx`, each with why this test does not call it.
-const OTHER: &[(&str, &str)] = &[
+/// How a tool that this test does not call is held.
+enum Held {
+    /// By these rows: a file of the repository and the name of a test or a scenario in it.
+    By(&'static [(&'static str, &'static str)]),
+    /// It gives no text of a file by design.
+    NoText(&'static str),
+}
+
+const RECORDS: &[(&str, &str)] = &[(
+    "crates/hub/holl/src/outside/tests/canary.rs",
+    "fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file(",
+)];
+
+const MERGES: &[(&str, &str)] = &[(
+    "crates/hub/stjorn/src/runner/git/tests.rs",
+    "fn a_conflict_answers_file_names_and_no_line_of_them(",
+)];
+
+/// A listed file, its path in a worktree, a second name, a linked folder and a list that cannot be read; then a link and
+/// a secret name.
+const PAIR: &[(&str, &str)] = &[
     (
-        "work",
-        "records: `outside::tests::canary` asks each of them",
+        "test/conformance/pair/the-chats-file-tools-and-each-way-to-a-listed-file.jsonl",
+        "pair/the-chats-file-tools-and-each-way-to-a-listed-file",
     ),
     (
-        "memory",
-        "records: `outside::tests::canary` asks each of them",
+        "test/conformance/pair/a-chats-read-file-keeps-private-files-back.jsonl",
+        "pair/a-chats-read-file-keeps-private-files-back",
     ),
+];
+
+const JOBS: &str = "crates/hub/verk/src/jobs.rs";
+
+/// The tools of the table beside `code`, `change` and `tx`.
+const OTHER: &[(&str, Held)] = &[
+    ("work", Held::By(RECORDS)),
+    ("memory", Held::By(RECORDS)),
+    ("conflict", Held::By(RECORDS)),
+    ("report_read", Held::By(RECORDS)),
     (
-        "conflict",
-        "records: `outside::tests::canary` asks each of them",
+        "queue",
+        Held::NoText("records of the merge queue, no file of a project"),
     ),
-    ("queue", "records of the merge queue, no file of a project"),
     (
         "lane",
-        "records of lanes and of flaky tests, no file of a project",
+        Held::NoText("records of lanes and of flaky tests, no file of a project"),
     ),
-    ("debug", "a live debugger session: task:bl-vrour"),
-    ("job_start", "a hub session's job: task:bl-vrour"),
-    ("job_result", "a hub session's job: task:bl-vrour"),
-    ("job_log", "a hub session's job: task:bl-vrour"),
-    ("job_stop", "answers no file"),
-    ("report_submit", "takes a report, gives no file"),
-    ("procedure_get", "rule packs, no file of a project"),
-    ("extensions_suggest", "takes a suggestion, gives no file"),
-    ("huddle_reply", "takes a reply, gives no file"),
-    ("comment_reply", "takes a reply, gives no file"),
-    ("agent_start", "answers no file"),
-    ("agent_message", "answers no file"),
-    ("agent_pause", "answers no file"),
-    ("agent_stop", "answers no file"),
-    ("agent_move", "answers no file"),
-    ("report_read", "a worker's report: task:bl-vrour"),
-    ("transcript_slice", "a worker's transcript: task:bl-vrour"),
-    ("trial_merge", "a hub session's branch: task:bl-vrour"),
-    ("merge", "a hub session's branch: task:bl-vrour"),
-    ("read_file", "a pair chat's editor port: task:bl-vrour"),
-    ("edit_file", "a pair chat's editor port: task:bl-vrour"),
-    ("write_file", "a pair chat's editor port: task:bl-vrour"),
+    (
+        "debug",
+        Held::By(&[
+            (
+                "crates/hub/skyggna/src/tests_agent.rs",
+                "fn a_debug_read_gives_no_source_value_or_name_of_a_private_file(",
+            ),
+            (
+                "crates/hub/skyggna/src/tests_agent.rs",
+                "fn a_deny_list_that_cannot_be_read_is_an_error_of_the_read(",
+            ),
+        ]),
+    ),
+    (
+        "job_start",
+        Held::NoText("answers the job's id and a sentence"),
+    ),
+    (
+        "job_result",
+        Held::By(&[(JOBS, "fn anothers_job_is_not_read(")]),
+    ),
+    (
+        "job_log",
+        Held::By(&[(JOBS, "fn anothers_job_is_not_read(")]),
+    ),
+    (
+        "job_stop",
+        Held::By(&[(JOBS, "fn job_stop_is_for_the_starter_only(")]),
+    ),
+    (
+        "report_submit",
+        Held::NoText("takes a report, gives no file"),
+    ),
+    (
+        "procedure_get",
+        Held::NoText("rule packs, no file of a project"),
+    ),
+    (
+        "extensions_suggest",
+        Held::NoText("takes a suggestion, gives no file"),
+    ),
+    ("huddle_reply", Held::NoText("takes a reply, gives no file")),
+    (
+        "comment_reply",
+        Held::NoText("takes a reply, gives no file"),
+    ),
+    ("agent_start", Held::NoText("answers no file")),
+    ("agent_message", Held::NoText("answers no file")),
+    ("agent_pause", Held::NoText("answers no file")),
+    ("agent_stop", Held::NoText("answers no file")),
+    ("agent_move", Held::NoText("answers no file")),
+    (
+        "transcript_slice",
+        Held::By(&[
+            (
+                "crates/hub/holl/src/outside/tests/slice.rs",
+                "fn a_managers_slice_of_a_worker_names_no_private_file(",
+            ),
+            (
+                "crates/hub/einherjar/src/private_entry/tests.rs",
+                "fn a_slice_while_the_list_cannot_be_read_gives_no_text_of_a_step_on_a_file(",
+            ),
+        ]),
+    ),
+    ("trial_merge", Held::By(MERGES)),
+    ("merge", Held::By(MERGES)),
+    ("read_file", Held::By(PAIR)),
+    ("edit_file", Held::By(PAIR)),
+    ("write_file", Held::By(PAIR)),
 ];
+
+/// Catches: a row of [`OTHER`] that names a test which is not there any more.
+#[test]
+fn each_row_that_holds_another_tool_is_there() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    saman::entry(|b| {
+        for (tool, held) in OTHER {
+            let rows = match held {
+                Held::By(rows) => *rows,
+                Held::NoText(why) => {
+                    assert!(!why.is_empty(), "{tool}");
+                    continue;
+                }
+            };
+            assert!(!rows.is_empty(), "{tool}");
+            for (file, name) in rows {
+                let text = eitri::fs::read_to_string(b, repository.join(file)).unwrap();
+                assert!(text.contains(name), "{tool}: {file} has no {name}");
+            }
+        }
+    })
+    .unwrap();
+}
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = holl::proc::Command::new("git")
@@ -209,10 +307,8 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
     for row in verk::table::TOOL_TABLE {
         if !["code", "change", "tx"].contains(&row.tool) {
             assert!(
-                OTHER
-                    .iter()
-                    .any(|(tool, why)| *tool == row.tool && !why.is_empty()),
-                "{}: a new tool has a row in `calls`, or its reason in OTHER",
+                OTHER.iter().any(|(tool, _)| *tool == row.tool),
+                "{}: a new tool has a row in `calls`, or in OTHER what holds it",
                 row.tool
             );
         }

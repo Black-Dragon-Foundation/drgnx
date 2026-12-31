@@ -1,0 +1,33 @@
+{"scenario": "pair/the-chats-file-tools-and-each-way-to-a-listed-file", "requires": ["v1", "test-hooks"], "doc": "A project chat's read_file, edit_file and write_file give no text of a listed file and write none of it, by each way to it: its own path, the same path in a worktree made later, a second name (hard link) and a path through a linked folder; and nothing while the deny list cannot be read. A write of a new file that is not listed goes through, so the refusals are not those of a closed door."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project/sub && cd $ROOT/project && git init -q && echo mine-7731 > mine.txt && echo sub-7731 > sub/inner.txt && echo public-7731 > notes.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m first && ln mine.txt hard.txt && ln -s sub dirlink"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/project/mine.txt"}, {"kind": "file", "path": "$ROOT/project/sub/inner.txt"}]}, "mode": "0600"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/project"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "git -C $ROOT/project worktree add -q -b made-later .claude/worktrees/w && test -f $ROOT/project/.claude/worktrees/w/mine.txt"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/mine.txt\"}\ncall:edit_file args={\"path\": \"$ROOT/project/mine.txt\", \"old\": \"7731\", \"new\": \"4412\"}\ncall:write_file args={\"path\": \"$ROOT/project/mine.txt\", \"content\": \"theirs-4412\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test $(grep -o 'project/mine.txt: [^\"]*hidden from agents' $STATE/hub/transcripts/$sid.jsonl | wc -l) -ge 1"], "expect_code": 0, "retry_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/.claude/worktrees/w/mine.txt\"}\ncall:edit_file args={\"path\": \"$ROOT/project/.claude/worktrees/w/mine.txt\", \"old\": \"7731\", \"new\": \"4412\"}\ncall:write_file args={\"path\": \"$ROOT/project/.claude/worktrees/w/mine.txt\", \"content\": \"theirs-4412\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'worktrees/w/mine.txt: .*, hidden from agents' $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/hard.txt\"}\ncall:edit_file args={\"path\": \"$ROOT/project/hard.txt\", \"old\": \"7731\", \"new\": \"4412\"}\ncall:write_file args={\"path\": \"$ROOT/project/hard.txt\", \"content\": \"theirs-4412\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'project/hard.txt: .*, hidden from agents' $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/dirlink/inner.txt\"}\ncall:edit_file args={\"path\": \"$ROOT/project/dirlink/inner.txt\", \"old\": \"7731\", \"new\": \"4412\"}\ncall:write_file args={\"path\": \"$ROOT/project/dirlink/inner.txt\", \"content\": \"theirs-4412\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'dirlink/inner.txt: .*, hidden from agents' $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/send", "params": {"id": "$sid", "text": "call:write_file args={\"path\": \"$ROOT/project/made.txt\", \"content\": \"made\\n\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -qx made $ROOT/project/made.txt"], "expect_code": 0, "retry_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/project && test \"$(cat mine.txt)\" = mine-7731 && test \"$(cat hard.txt)\" = mine-7731 && test \"$(cat sub/inner.txt)\" = sub-7731 && test \"$(cat .claude/worktrees/w/mine.txt)\" = mine-7731"], "expect_code": 0, "retry_ms": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "! grep -q -e mine-7731 -e sub-7731 $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "text": "{not json", "mode": "0600"}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/notes.txt\"}\ncall:edit_file args={\"path\": \"$ROOT/project/notes.txt\", \"old\": \"7731\", \"new\": \"4412\"}\ncall:write_file args={\"path\": \"$ROOT/project/notes.txt\", \"content\": \"theirs-4412\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'notes.txt: not read: ' $STATE/hub/transcripts/$sid.jsonl && grep -q 'notes.txt: not written: ' $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(cat $ROOT/project/notes.txt)\" = public-7731 && ! grep -q public-7731 $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 0}
