@@ -141,6 +141,8 @@ fn an_agent_changes_and_asks_through_the_language_server_of_an_allowed_project()
             let params = json!({"key": key, "value": value, "level": "user"});
             call(&mut c, id, "settings/set", params);
         }
+        // a search before the first pass has ended says that it cannot know
+        crate::search_query::base_built(&mut c, &proj, "area");
         let mut bridge = Bridge::start_in(b, &root, &proj);
         bridge.handshake(b);
         let mut agent = Agent { bridge, id: 100 };
