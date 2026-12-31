@@ -353,7 +353,8 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
 ///
 /// Also worktrees of a repository that is listed whole: inside the project, in a plain folder and in one that git ignores
 /// (no search of the project gives their text or names: git leaves a nested repository out, so this part can pass on the
-/// code before the cover), and inside a folder that is no repository (no name list, search or read tells of them).
+/// code before the cover), and inside a folder that is no repository. No agent can be bound there; its names are asked
+/// with `search/files`, the hub's search by file name.
 #[test]
 fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
     const FILES: [&str; 3] = ["secret.txt", "den/x.txt", "conf/a.ini"];
@@ -407,11 +408,9 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
         hub.wait_ready(b, &socket);
         let mut c = Client::open(b, &socket);
         c.hello(b, &socket);
-        for (id, project) in [(1, &proj), (2, &plain)] {
-            let params = json!({"kind": "test", "root": project, "role": "worker"});
-            let bound = ask_hub(&mut c, id, "outside/bind", params);
-            assert!(bound["error"].is_null(), "{bound}");
-        }
+        let params = json!({"kind": "test", "root": proj, "role": "worker"});
+        let bound = ask_hub(&mut c, 1, "outside/bind", params);
+        assert!(bound["error"].is_null(), "{bound}");
         let below = proj.join(".claude/worktrees/below");
         let away = root.dir.path().join("h/away");
         for (of, at, branch) in [
@@ -460,17 +459,6 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
             ("search", json!({"query": QUERY, "mode": "name"})),
             ("files", json!({"query": QUERY})),
         ];
-        let mut outside = Bridge::start_in(b, &root, &plain);
-        outside.handshake(b);
-        for (op, args) in looks.clone() {
-            ask(&mut outside, "code", op, args);
-        }
-        ask(
-            &mut outside,
-            "code",
-            "read",
-            json!({"path": "sub/wt/inner.txt"}),
-        );
         let mut bridge = Bridge::start_in(b, &root, &proj);
         bridge.handshake(b);
         for (op, args) in looks {
@@ -492,6 +480,19 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
             ask(&mut bridge, "code", "search", search);
             let commit = json!({"sha": head, "worktree": tree});
             ask(&mut bridge, "code", "commit", commit);
+        }
+        // the names of the folder with no repository: its own file is there, the worktree's are not
+        for (id, query) in [(2, "note"), (3, QUERY)] {
+            let params = json!({"root": plain, "query": query});
+            let found = ask_hub(&mut c, id, "search/files", params);
+            let said = found["result"].to_string();
+            assert!(found["error"].is_null(), "{found}");
+            assert!(query != "note" || said.contains("note.txt"), "{found}");
+            if said.contains(MARK) {
+                doors.insert(format!(
+                    "search/files {query} in a folder with no repository"
+                ));
+            }
         }
         hub.end(b);
         assert!(
