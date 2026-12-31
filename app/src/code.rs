@@ -340,8 +340,9 @@ impl App {
         path: &Path,
         mut more: serde_json::Value,
     ) -> Option<Asked<villa::Result<LspAnswer>>> {
+        // a name that is not UTF-8 cannot be said to the hub
+        more["path"] = json!(path.to_str()?);
         more["root"] = json!(self.project_of(path));
-        more["path"] = json!(path);
         self.hub_ask(want.method(), more, Msg::Code, |v| Ok(lsp_answer(v)))
     }
 
@@ -767,7 +768,8 @@ impl App {
             let Some(path) = self.file_of_view(view) else {
                 continue;
             };
-            if self.code.seen.get(&os) == Some(&path) {
+            // a name that is not UTF-8 cannot be said to the hub: no server reads that file
+            if self.code.seen.get(&os) == Some(&path) || path.to_str().is_none() {
                 continue;
             }
             self.problems_follow();
