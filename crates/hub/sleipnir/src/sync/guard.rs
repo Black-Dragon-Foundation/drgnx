@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use forseti::disk::freed::{all_read, ours};
+use forseti::disk::freed::ours;
 use forseti::disk::pace as fpace;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
@@ -75,7 +75,6 @@ pub fn plan_pass_noted(
     let pins = &PlanPins {
         estimate: rates.estimate(),
         held_bytes: all.saturating_sub(ours(&at_rest)),
-        unread: !all_read(&counted),
         ..pins.clone()
     };
     let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy);
@@ -211,7 +210,11 @@ pub fn carry_out(
                 Some("an unknown folder: kept".to_string()),
             ),
             Some((item, _)) => {
-                if (2..=6).contains(&e.step) {
+                // below the clean limit the disk is what every job waits for: a removal does not wait for a quiet one
+                last = last.take().or_else(|| (m.df)().ok());
+                let low = last.is_some_and(|d| d.avail < policy.clean_below);
+                let paced = (2..=6).contains(&e.step) && !low;
+                if paced {
                     pace(m.look, policy);
                 }
                 let refused = if live(&e.id) {
@@ -228,7 +231,7 @@ pub fn carry_out(
                     let before = last.take().or_else(|| (m.df)().ok());
                     // a big tree goes in slices, and the wait for IO pressure of steps 2 to 6 runs between them too
                     let mut between = || {
-                        if (2..=6).contains(&e.step) {
+                        if paced {
                             pace(m.look, policy);
                         }
                     };

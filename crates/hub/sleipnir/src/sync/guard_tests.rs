@@ -19,6 +19,14 @@ fn low() -> Df {
     }
 }
 
+/// Between the clean limit (40 GB) and the clean target (60 GB): a removal may wait for a quiet disk.
+fn between() -> Df {
+    Df {
+        total: 500 * GB,
+        avail: 50 * GB,
+    }
+}
+
 fn high() -> Df {
     Df {
         total: 500 * GB,
@@ -1564,7 +1572,7 @@ fn removal_waits_on_io_pressure_at_most_60s() {
         ];
         let (t, mut reg) = folder(b, &items);
         let asks = Cell::new(0);
-        // a removal of step 4 (between jobs) is paced; one for free space is not
+        // a removal of a disk over its clean limit is paced
         let p = [evict("jobs/a.1", 4)];
         let done = carry_out(
             b,
@@ -1574,7 +1582,7 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             &mut Means {
                 rates: &Rates::default(),
                 b,
-                df: &mut || Ok(low()),
+                df: &mut || Ok(between()),
                 look: &mut hot_look(&clock, 90.0, &asks),
                 policy: &pol(),
                 log: &mut |_| {},
@@ -1605,7 +1613,7 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             &mut Means {
                 rates: &Rates::default(),
                 b,
-                df: &mut || Ok(low()),
+                df: &mut || Ok(between()),
                 look: &mut look,
                 policy: &pol(),
                 log: &mut |_| {},
@@ -1617,6 +1625,42 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             vec![Duration::from_secs(2), Duration::from_secs(2)],
             "each wait is bounded by one window, from the last window's time"
         );
+        assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_b.1")));
+    })
+    .unwrap();
+}
+
+// [D] tmpfs root, a scripted look (2026-12-31: a full disk stayed full and got slower) Below the clean limit no removal
+// waits, however busy the disk is, in the steps that are paced over it
+#[test]
+fn a_disk_under_its_clean_limit_never_waits_for_a_quiet_one() {
+    saman::entry(|b| {
+        let items = [
+            item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
+            item("jobs/b.1", ItemKind::JobFolder, 9 * DAY),
+        ];
+        let (t, mut reg) = folder(b, &items);
+        let looks = Cell::new(0);
+        let mut look = |_: Option<Duration>| {
+            looks.set(looks.get() + 1);
+            Some(85.0)
+        };
+        let done = carry_out(
+            b,
+            &mut reg,
+            &[evict("jobs/a.1", 3), evict("jobs/b.1", 4)],
+            &|_| false,
+            &mut Means {
+                rates: &Rates::default(),
+                b,
+                df: &mut || Ok(low()),
+                look: &mut look,
+                policy: &pol(),
+                log: &mut |_| {},
+            },
+        );
+        assert_eq!(done.iter().filter(|e| e.refused.is_none()).count(), 2);
+        assert_eq!(looks.get(), 0);
         assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_b.1")));
     })
     .unwrap();
@@ -1687,7 +1731,7 @@ fn a_tree_larger_than_a_slice_is_removed_in_slices_with_the_io_wait_between_them
             &mut Means {
                 rates: &Rates::default(),
                 b,
-                df: &mut || Ok(low()),
+                df: &mut || Ok(between()),
                 look: &mut calm_counted,
                 policy: &policy,
                 log: &mut |_| {},

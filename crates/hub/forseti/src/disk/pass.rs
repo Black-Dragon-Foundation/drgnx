@@ -1,8 +1,9 @@
 //! The disk pass as one entity (runners repair batch 4, F5): `Idle -> Planning{why} -> Freeing{step, bytes} -> Idle`.
 //!
 //! One writer, [`step`]: pure, the runner's guard class calls it as the pass moves. Every state but `Idle` carries the
-//! reason the pass runs, so a report and a log say why and never guess. A pass never holds a job: admission reads the
-//! measured free space only ([`super::hold::disk_hold`]) and takes no [`PassState`] as an argument.
+//! reason the pass runs, so a report and a log say why and never guess. Admission reads the measured free space only
+//! ([`super::hold::disk_hold`]) and takes no [`PassState`] as an argument. A pass for the free space ([`Why::cleans`])
+//! goes before new jobs: the runner admits its offers when the pass is done.
 //!
 //! A restart keeps no pass: the state is `Idle`, and the next trigger ([`why_due`]) plans again from the register.
 
@@ -48,6 +49,13 @@ pub enum PassState {
         step: u8,
         planned_bytes: u64,
     },
+}
+
+impl Why {
+    /// The disk is under its clean limit, and this pass makes it free again.
+    pub fn cleans(&self) -> bool {
+        matches!(self, Why::Floor { .. } | Why::Clean { .. })
+    }
 }
 
 /// What happens to the pass.
@@ -125,7 +133,7 @@ pub fn may_go(
 
 /// Why a pass is due over ITEMS under POLICY with DF, for an admission that needs NEED more bytes: free space under the
 /// stop floor, or under `clean-below` (plus NEED); drgnx over `total` or the owner's quota; a class over its budget.
-/// While the size of an item is not read ([`super::freed::all_read`]), the free space alone is a reason.
+/// A size that is not read does not hide a budget: the sum of what is known is too low, never too high.
 /// None: nothing asks for one. Events call it (a job's end, a commit, a pull, a new slot, a new policy).
 pub fn why_due(
     items: &[DiskItem],
@@ -145,10 +153,6 @@ pub fn why_due(
             free: df.avail,
             clean: policy.clean_below,
         });
-    }
-    // a total with a size that is not read is no total: the read of the last size asks again
-    if !super::freed::all_read(items) {
-        return None;
     }
     let ours = super::freed::ours(items);
     // the owner's quota is drgnx's own bytes only, and they change by events (a job's end, a commit): a write that

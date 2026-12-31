@@ -142,13 +142,14 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   each family wholly in S; `Freeing` is the same rule one removal at a time, which the plan uses. Step 2 (the quota)
   takes a family whole or not at all, never one with a pinned or running member, and the `Shortfall` then names that
   member and its family. `Sizing` says whether `bytes` is a size: `Measuring` (made or written, not read yet: never
-  planned), `Known{extents or blocks}`, or `Unreadable{why}` (the read hit its bound: its blocks count and a pass may
+  for a budget until it has a size), `Known{extents or blocks}`, or `Unreadable{why}` (the read hit its bound: its blocks count and a pass may
   remove it). A filesystem without extent sharing reads `Blocks` and `shared` 0.
 - **The pass** (`pass`). `PassState` is `Idle`, `Planning{why}` or `Freeing{why, step, planned_bytes}`; `step` is its
   one writer. `why_due` gives the reason a pass is due (`Floor`, `Clean`, `Quota`, `Budget`; an order from the hub is
-  `Order`, job folders past their `keep` are `Aged`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job. While a size is not read
-  (`freed::all_read`), the sum of the items is too low: `why_due` gives only `Floor` and `Clean`, and the plan leaves out its
-  steps 2, 4 and 5. A model with late sizes and failing joins holds the total against the real one at each step
+  `Order`, job folders past their `keep` are `Aged`). The disk hold (`hold::disk_hold`) takes no pass; the runner holds its
+  offers back while a `Floor` or `Clean` pass makes the disk free (`Why::cleans`). A size that is read again counts with
+  its last value and one never read counts 0, so `why_due` and the plan judge every budget by a sum that is never too high.
+  A model with late sizes and failing joins holds the total against the real one at each step
   (`sizes_that_come_late_and_joins_that_fail_never_make_the_total_too_low`).
 - **Plan** (`plan`). `plan(pass, items, pins, policy)` returns at most `max_removals` removals, in the order of
   spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, no `min-age`; the queued jobs' pins

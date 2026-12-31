@@ -67,8 +67,6 @@ pub struct PlanPins {
     /// The bytes of the items that are not at rest (a running job writes in them): they count for `total` and the quota, and
     /// the plan does not name them.
     pub held_bytes: u64,
-    /// The size of an item that is not at rest is not read, so the total is not known ([`super::freed::all_read`]).
-    pub unread: bool,
     /// The role of each part of a build (by id): the runner reads it from the partition of its result. It orders
     /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
     pub roles: BTreeMap<String, Role>,
@@ -236,8 +234,12 @@ pub fn plan(pass: &Pass, items: &[Entry], pins: &PlanPins, p: &DiskPolicy) -> Ve
     plan_noted(pass, items, pins, p).0
 }
 
-/// [`plan`], and the [`Shortfall`] of each budget the plan could not meet, in the order of the steps. While a size is not read
-/// ([`super::freed::all_read`]) the steps for the budgets (2, 4 and 5) do not run; the ones for the free space always do.
+/// [`plan`], and the [`Shortfall`] of each budget the plan could not meet, in the order of the steps.
+///
+/// A size that is not read does not hide a budget. An item that was read before counts with its last size, one that was
+/// never read counts nothing: the total is then too low, never too high, so a budget step takes no more than it must.
+/// Only the steps for the free space (1 and 3) may take an item of no known size: an output, which they stop by the
+/// disk's own free space.
 pub fn plan_noted(
     pass: &Pass,
     items: &[Entry],
@@ -254,29 +256,25 @@ pub fn plan_noted(
         .filter(|e| {
             !matches!(e.item.kind, ItemKind::Unknown | ItemKind::Blobs)
                 && !names(&pins.active, &e.item.id)
-                // a size not read yet is not a size: the item is not planned until it is
-                && e.item.sizing.settled()
+                // a size that was never read: only an output, which makes its files again, may go without one
+                && (e.item.sizing.settled() || e.item.bytes > 0 || e.item.kind == ItemKind::Output)
         })
         .map(|e| Cand::new(e, pins, p, &held, pass.now))
         .collect();
     let mut run = Run::new(pass, items, pins, p);
-    // a sum with a size that is not read is too low: no budget is judged by it
-    let known = !pins.unread && super::freed::all_read(items.iter().map(|e| &e.item));
     let starts_below_f_low = run.free < p.clean_below;
     if run.free < p.stop_floor {
         run.step1(&cands);
     }
-    if let Some(quota) = p.quota.filter(|_| known) {
+    if let Some(quota) = p.quota {
         run.step2(&cands, quota, items, pins);
     }
     if starts_below_f_low {
         run.step3(&cands);
     }
     if pass.idle {
-        if known {
-            run.step4(&cands, items, pins);
-            run.step5(&cands, items, pins);
-        }
+        run.step4(&cands, items, pins);
+        run.step5(&cands, items, pins);
         run.step6(&cands);
     }
     (run.out, run.short)
@@ -368,6 +366,8 @@ struct Cand<'a> {
     young: bool,
     /// Held by `keep-newest`.
     newest: bool,
+    /// No size of it was ever read: only a step that goes by the disk's free space may take it.
+    unread: bool,
     /// Seconds since its last use (a last use in the future is now).
     age: u64,
 }
@@ -399,6 +399,7 @@ impl<'a> Cand<'a> {
             latest: names(&pins.latest, &e.item.id),
             young: age < k.min_age_s,
             newest: newest.contains(e.item.id.as_str()),
+            unread: !e.item.sizing.settled() && e.item.bytes == 0,
             age,
             k,
             e,
@@ -653,7 +654,7 @@ impl<'p> Run<'p> {
     /// `total` and the quota: a cold build costs too much for a guess.
     fn for_max(&self, c: &Cand) -> bool {
         let fits = self.ours <= self.p.total && self.p.quota.is_none_or(|q| self.ours <= q);
-        c.steady() && !c.newest && self.open(c) && !(c.latest && self.estimate && fits)
+        c.steady() && !c.newest && !c.unread && self.open(c) && !(c.latest && self.estimate && fits)
     }
 
     fn full(&self) -> bool {
@@ -756,8 +757,9 @@ impl<'p> Run<'p> {
                     .get(c.id())
                     .is_some_and(|r| in_use.contains(r))
         };
-        let free_to_go =
-            |c: &&Cand| !c.young && !c.user && !c.queued && self.open(c) && !in_use_cache(c);
+        let free_to_go = |c: &&Cand| {
+            !c.young && !c.user && !c.queued && !c.unread && self.open(c) && !in_use_cache(c)
+        };
         let may: BTreeSet<&str> = cands.iter().filter(free_to_go).map(|c| c.id()).collect();
         // a family stays whole when one of its members may not go
         let whole = |id: &str| {
@@ -1012,7 +1014,7 @@ impl<'p> Run<'p> {
         if self.ours <= total {
             return;
         }
-        let may = |run: &Run, c: &Cand| c.steady() && !c.newest && run.open(c);
+        let may = |run: &Run, c: &Cand| c.steady() && !c.newest && !c.unread && run.open(c);
         let mut all: Vec<&Cand> = cands.iter().filter(|c| may(self, c)).collect();
         let over = self.ours - total;
         if self.unmet(Budget::Total, over, &mut all, items, pins, cands) {
@@ -1030,7 +1032,7 @@ impl<'p> Run<'p> {
             if self.ours <= total || self.full() {
                 return;
             }
-            if !c.newest && self.over_child(c) && !self.under_reserve(c) {
+            if !c.newest && !c.unread && self.over_child(c) && !self.under_reserve(c) {
                 self.take(c, 5, Why::Total, "disk.total".into());
             }
         }
@@ -1063,7 +1065,7 @@ impl<'p> Run<'p> {
     fn step6(&mut self, cands: &[Cand]) {
         let mut list: Vec<&Cand> = cands
             .iter()
-            .filter(|c| c.steady() && !c.newest && self.open(c))
+            .filter(|c| c.steady() && !c.newest && !c.unread && self.open(c))
             .collect();
         list.sort_by(|a, b| by_value(a, b));
         for c in list {

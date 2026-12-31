@@ -327,8 +327,10 @@ count; the count is taken then.
 - **Hosted and ephemeral storage.** In `runner.conf`, `[disk] hosted = true` scales the floors to the disk (a seventh
   of it stops work, two sevenths start cleaning) and logs the notices instead of asking you; `[disk] ephemeral = true`
   pins nothing, since the disk may vanish.
-- **`is measured`** in `drgnx runner disk` stands where the runner has not read a size yet. The limits on what drgnx keeps are
-  judged when every size is read; the free-space floors act always.
+- **`is measured`** in `drgnx runner disk` stands where the runner has not read a size yet. The limits on what drgnx keeps
+  are judged with the sizes that are known.
+- **Below `clean-below`, the cleaning goes first.** The runner starts no new job until its cleaning pass is done, and a
+  removal does not wait for a quiet disk. Over that floor a removal waits while the disk is busy.
 - **A build result that is stuck** has a line of its own in `drgnx runner disk`, with the reason: until it is repaired, a build
   there may start from an older result.
 

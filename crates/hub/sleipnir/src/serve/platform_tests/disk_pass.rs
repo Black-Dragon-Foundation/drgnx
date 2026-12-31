@@ -57,6 +57,42 @@ fn a_btrfs_with_nothing_unallocated_removes_nothing_and_holds_no_job() {
     .unwrap();
 }
 
+/// [D] (2026-12-31) The cleaning goes before new jobs: an offer that comes while the disk is made free waits in the
+/// runner, with no answer, and the end of the pass admits it.
+#[test]
+fn an_offer_waits_while_the_disk_is_made_free() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, ..) = serve(b, d.path());
+        hello(b, &mut s);
+        s.disk.cleaning = true;
+        out.take();
+        s.handle(
+            b,
+            Frame::Job {
+                r: jr(),
+                spec: Box::new(crate::serve::tests_spec()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                est: Default::default(),
+            },
+        );
+        let answered = |f: &Frame| matches!(f, Frame::Admit { .. } | Frame::Refuse { .. });
+        let frames = out.take();
+        assert!(!frames.iter().any(answered), "{frames:?}");
+        assert_eq!(s.offers_wait.len(), 1);
+        s.guard_pass_now();
+        let frames = out.take();
+        assert!(
+            frames.iter().any(|f| matches!(f, Frame::Admit { .. })),
+            "{frames:?}"
+        );
+        assert!(!s.disk.cleaning);
+    })
+    .unwrap();
+}
+
 /// [D] An idle runner whose disk was read-only looks at it again by itself: no job runs there whose end would report the
 /// disk, so the refused job has the free-space check armed, and its report of the writable disk ends the hub's hold.
 #[test]

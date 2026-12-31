@@ -311,7 +311,9 @@ impl Line {
             ..self.policy.clone()
         };
         let (out, short) = plan_noted(&pass, &items, &pins, &none);
-        if !out.is_empty() || !short.is_empty() {
+        // while a size is not read the plan goes by less than there is, never by more
+        let all_read = items.iter().all(|e| e.item.sizing.settled());
+        if all_read && (!out.is_empty() || !short.is_empty()) {
             let counted: u64 = items.iter().map(|e| e.item.bytes).sum();
             let real = self.bytes();
             assert!(counted >= real, "it goes by {counted} of {real} bytes");

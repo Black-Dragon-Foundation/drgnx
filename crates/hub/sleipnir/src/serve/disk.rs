@@ -33,7 +33,7 @@ use crate::sync::results::{item_id, part_of};
 use crate::sync::slot::{self, SlotFamily};
 use forseti::disk::pass as fpass;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
-use forseti::disk::policy::{Check, DiskPolicy};
+use forseti::disk::policy::DiskPolicy;
 use forseti::disk::real::Rates;
 use forseti::disk::state::ItemState;
 use forseti::disk::{DiskItem, DiskReport, ItemKind, classes, owners_quota};
@@ -44,6 +44,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use stund::Instant;
+
+use super::aged::check_interval;
 
 /// The hub's last pins, kept under the runner folder.
 pub const PINS: &str = "pins.json";
@@ -131,9 +133,11 @@ pub(super) struct DiskState {
     pub pins: Pins,
     /// The last pass (or `serve`'s start).
     pub last_pass: Instant,
-    /// The pass: idle, planning or freeing, with its reason ([`fpass::step`] is the one writer). No pass holds a job: an
-    /// offer reads the free space only.
+    /// The pass: idle, planning or freeing, with its reason ([`fpass::step`] is the one writer).
     pub pass: fpass::PassState,
+    /// The disk is under its clean limit and passes make it free ([`fpass::Why::cleans`]): the offers wait in the runner
+    /// until no such pass is owed, so the cleaning goes before new jobs.
+    pub cleaning: bool,
     /// What the disk still counts of the last passes' removals.
     pub settling: Arc<super::real::Settling>,
     /// The hub's orders that came while a pass ran, or whose pass the full class refused.
@@ -231,6 +235,7 @@ impl DiskState {
             pins,
             last_pass: now,
             pass: fpass::PassState::Idle,
+            cleaning: false,
             settling: Default::default(),
             pending: vec![],
             next_check: Some(first_check),
@@ -463,34 +468,6 @@ pub fn needs_pass(
     need: u64,
 ) -> bool {
     fpass::why_due(items, policy, df, need, &|_| true).is_some()
-}
-
-/// When the free-space check reads the disk next (spec §6.3), for writers outside drgnx: `auto` at
-/// `clamp((F - F_low) / fill rate / 4, 1 min, 30 min)` (30 min with no fill rate or a disk that does not fill), `every`
-/// at its own interval, `events` never.
-pub fn check_interval(
-    check: Check,
-    free: u64,
-    clean_below: u64,
-    fill_rate: Option<f64>,
-) -> Option<Duration> {
-    const MIN_S: f64 = 60.0;
-    const MAX_S: f64 = 1800.0;
-    match check {
-        Check::Events => None,
-        Check::Every(s) => Some(Duration::from_secs(s)),
-        Check::Auto => {
-            let s = match fill_rate {
-                _ if free <= clean_below => MIN_S,
-                Some(rate) if rate > 0.0 => {
-                    ((free - clean_below) as f64 / rate / 4.0).clamp(MIN_S, MAX_S)
-                }
-                // no fill rate yet, or a disk that empties
-                _ => MAX_S,
-            };
-            Some(Duration::from_secs(s as u64))
-        }
-    }
 }
 
 /// The job folders of FOLDERS (every hub's, under ROOT) that a pass must keep (spec §12): a running attempt's is active;
@@ -1510,6 +1487,10 @@ impl<W: Write + 'static> Serve<W> {
                     // the same event goes on until every size is read: only then a limit can be judged
                     s.disk.event_owed |= more;
                     let runs = s.disk.pass.running();
+                    // the free space asks for nothing now: the offers need not wait
+                    if !runs && !more && !why.as_ref().is_some_and(fpass::Why::cleans) {
+                        s.disk.cleaning = false;
+                    }
                     // a pass started meanwhile: it may not take what this reason is for (an upkeep or order's pass)
                     s.disk.event_owed |= why.is_some() && runs;
                     let next = match why {
@@ -1521,13 +1502,18 @@ impl<W: Write + 'static> Serve<W> {
                         }
                         _ => Next::Go,
                     };
-                    match next {
+                    let next = match next {
                         Next::Go => s.owed_event(),
+                        stop => stop,
+                    };
+                    match next {
+                        Next::Go => s.offers_go(),
                         stop => stop,
                     }
                 }
                 Err(e) => {
                     annall::eline!("sleipnir serve: the disk event: {e}");
+                    s.disk.cleaning = false;
                     // the class refused it, or the register or the disk could not be read or written: it stays owed, and the
                     // end of the guard's next call serves it. At once it would fail again, and for ever. An order that waits
                     // is such a call, and it may be the only one that comes.
@@ -1659,6 +1645,7 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         }
         let again = order.clone();
+        self.disk.cleaning |= why.cleans();
         let (looks_tx, looks) = std::sync::mpsc::channel();
         self.disk.looks = Some(looks_tx);
         let g = GuardIn {
@@ -1794,7 +1781,14 @@ impl<W: Write + 'static> Serve<W> {
         if self.disk_report() == Next::Stop {
             return Next::Stop;
         }
-        self.owed_event()
+        // nothing is owed: what may go is gone, and the offers that waited for it are judged now
+        if !self.disk.event_owed {
+            self.disk.cleaning = false;
+        }
+        match self.owed_event() {
+            Next::Go => self.offers_go(),
+            stop => stop,
+        }
     }
 
     /// The guard's class was full, so the pass did not run: ORDER waits in front of the others, and a pass that had none owes
@@ -2726,6 +2720,8 @@ mod tests {
         // already under the floor: the shortest
         assert_eq!(secs(30 * GB, Some(1e8)), Some(60));
     }
+
+    use forseti::disk::policy::Check;
 
     // [D] pure (spec §6.3, Q3): `check = "events"` reads no timer; `every` reads its own
     #[test]
