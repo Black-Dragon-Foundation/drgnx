@@ -54,7 +54,7 @@ shows its call stack and variables as they were. The pin keeps a run.
 | Key | What it does |
 |---|---|
 | `F9` | set or remove a breakpoint on the caret's line |
-| `F5` | continue |
+| `F5` | with no session, start the project's first run configuration; in a stop, continue |
 | `F10` | step over |
 | `F11` | step into |
 | `Shift+F11` | step out |
