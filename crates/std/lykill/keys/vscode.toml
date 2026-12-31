@@ -851,6 +851,14 @@ command = "debug.stop"
 keys = "shift+f5"
 
 [[bind]]
+command = "debug.restart"
+keys = "ctrl+shift+f5"
+
+[[bind]]
+command = "debug.run-to-cursor"
+keys = "ctrl+f10"
+
+[[bind]]
 command = "debug.toggle-breakpoint"
 keys = "f9"
 

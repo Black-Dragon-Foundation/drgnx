@@ -695,8 +695,25 @@ fn listed_but_unreachable_is_502() {
             assert_eq!(code, 502, "{target}");
             assert!(closed(&mut s).await);
         }
-        assert_eq!(r.attempts(), vec![public], "only gone.test has an address");
-        assert!(r.said().is_empty());
+        let twice = vec![public, public];
+        assert_eq!(
+            r.attempts(),
+            twice,
+            "only gone.test has an address, tried once more"
+        );
+        let failed = |host: &str, why| ProxyEvent::Failed {
+            tag: 1,
+            host: host.into(),
+            why,
+        };
+        assert_eq!(
+            r.said(),
+            vec![
+                failed("gone.test", FailWhy::ConnectFailed),
+                failed("nowhere.test", FailWhy::LookupFailed),
+                failed("empty.test", FailWhy::LookupEmpty),
+            ]
+        );
     });
 }
 

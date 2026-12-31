@@ -2,15 +2,15 @@
 
 The language server of a file answers these (docs/guide/language-servers.md says how to turn one on).
 
-| Key | Command | What it does |
-|---|---|---|
-| `f12` | `code.definition` | goes to the definition of the thing under the cursor |
-| `shift+f12` | `code.references` | lists the places that use it |
-| `ctrl+k ctrl+i` | `code.hover` | shows its type and documentation |
-| `f2` | `code.rename` | gives it a new name in every file |
-| `shift+alt+f` | `code.format` | formats the saved file |
-| `ctrl+.` | `code.fix` | lists what the server can change here |
-| `ctrl+shift+m` | `code.problems` | lists the errors and warnings |
+| VS Code | Emacs | Command | What it does |
+|---|---|---|---|
+| `f12` | `M-.` | `code.definition` | goes to the definition of the thing under the cursor |
+| `shift+f12` | `M-?` | `code.references` | lists the places that use it |
+| `ctrl+k ctrl+i` | `C-h .` | `code.hover` | shows its type and documentation |
+| `f2` | `C-c C-r` | `code.rename` | gives it a new name in every file |
+| `shift+alt+f` | `C-M-\`, `C-c C-q` | `code.format` | formats the saved file |
+| `ctrl+.` | `C-c C-a` | `code.fix` | lists what the server can change here |
+| `ctrl+shift+m` | `C-c ! l` | `code.problems` | lists the errors and warnings |
 
 In a list, `up` and `down` move, `enter` takes the row and `escape` closes it.
 

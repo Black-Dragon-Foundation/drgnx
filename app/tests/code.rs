@@ -63,6 +63,8 @@ fn rename_to_new(
     file: &Path,
     mark: &str,
 ) {
+    // the stub answers every method by itself, with no server's shape: this one waits for the test's answer
+    stub.hold("lsp/rename");
     at_the_word(app, b);
     key(app, b, KeyEvent::plain(KeyCode::Named(Named::F(2))));
     let asked = rt.drive(requested(stub, "lsp/rename"));
@@ -136,6 +138,7 @@ fn a_save_formats_the_file_and_a_server_that_refuses_holds_nothing_back() {
             .set_override(b, "format.on-save", json!(true), None, "test")
             .unwrap();
         app.poll_settings().expect("the change");
+        stub.hold("lsp/format");
         at_the_word(&mut app, b);
         key(&mut app, b, KeyEvent::ctrl('s'));
         // the server is asked in the turn after the save is on disk

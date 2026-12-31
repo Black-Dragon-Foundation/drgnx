@@ -1651,6 +1651,8 @@ impl App {
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
                 if p.button == BTN_RIGHT && p.state == NHSHELL_BUTTON_PRESSED {
+                    // beside the list of completions it ends it, as the primary button does
+                    self.complete_pressed(ev.window, at);
                     if let Some(got) = self.frame_menu(ev.window, at) {
                         self.close_menu(Why::Replaced);
                         return Ok(got);

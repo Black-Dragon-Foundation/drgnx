@@ -1,6 +1,6 @@
 # Debugging
 
-Run and Debug is a view of the left dock. Press `Ctrl+Shift+D` to show it.
+Run and Debug is a view of the left dock. Press `Ctrl+Shift+D` (`C-x C-a C-v` in Emacs keys) to show it.
 
 ## Set a breakpoint
 
@@ -88,11 +88,14 @@ caret.
 
 ## Keys
 
-| Key | What it does |
-|---|---|
-| `F9` | set or remove a breakpoint on the caret's line |
-| `F5` | with no session, start the project's first run configuration; in a stop, continue |
-| `F10` | step over |
-| `F11` | step into |
-| `Shift+F11` | step out |
-| `Shift+F5` | stop |
+| VS Code | Emacs | What it does |
+|---|---|---|
+| `F9` | `C-x C-a C-b` | set or remove a breakpoint on the caret's line |
+| `F5` | `C-x C-a C-r`, `C-x C-a C-a` | with no session, start the project's first run configuration; in a stop, continue |
+| `F10` | `C-x C-a C-n` | step over |
+| `F11` | `C-x C-a C-s` | step into |
+| `Shift+F11` | `C-x C-a C-f` | step out |
+| `Shift+F5` | `C-x C-a C-q` | stop |
+| `Ctrl+Shift+F5` | `C-x C-a r` | start the session again |
+| `Ctrl+F10` | `C-x C-a C-u` | run to the line of the caret |
+| | `C-x C-a C-z` | pause |

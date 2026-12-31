@@ -70,7 +70,8 @@ impl KeyEvent {
                 key: KeyCode::Char(lower),
                 ctrl,
                 alt,
-                shift: shifted && lower.is_alphabetic(),
+                // the space has no shifted character of its own, so Shift stays with it too
+                shift: shifted && (lower.is_alphabetic() || lower == ' '),
                 sup,
             });
         }

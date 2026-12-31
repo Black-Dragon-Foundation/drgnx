@@ -80,7 +80,14 @@ run!(
         assert_eq!(on_disk(b, &file), "\nalpha\n");
         // the whole text
         keys(&mut app, b, &["C-x", "h"]);
-        assert_eq!(copied(&mut app, b, "M-w"), ["\nalpha\n"]);
+        // the cursor is at the end, so the command ran; then the copy of it
+        at(&mut app, 3, 1);
+        assert_eq!(
+            copied(&mut app, b, "M-w"),
+            ["\nalpha\n"],
+            "{}",
+            app.window_text(1)
+        );
     }
 );
 
@@ -283,7 +290,11 @@ fn commands(text: &str) -> BTreeSet<&str> {
 }
 
 /// The commands with a key in the VS Code profile only, each with why the Emacs profile has none.
-const VSCODE_ONLY: [(&str, &str); 9] = [
+const VSCODE_ONLY: [(&str, &str); 12] = [
+    (
+        "cursor.line-home",
+        "Emacs has two keys: C-a to the start, M-m to the first letter",
+    ),
     ("edit.delete-line", "Emacs kills the line: edit.kill-line"),
     (
         "edit.delete-to-line-end",
@@ -299,20 +310,49 @@ const VSCODE_ONLY: [(&str, &str); 9] = [
     ),
     ("edit.paste-older", "Emacs has M-y: edit.yank-older"),
     ("file.open-folder", "no Emacs habit, and no plain free key"),
+    ("select.line", "Emacs marks: C-a C-SPC C-n"),
+    ("select.line-home", "the same with Shift: C-S-a"),
     ("view.keep", "no Emacs habit, and no plain free key"),
-    ("view.scroll-down", "C-down waits for the move by paragraph"),
-    ("view.scroll-up", "C-up waits for the move by paragraph"),
+    ("view.scroll-down", "C-down moves by a paragraph"),
+    ("view.scroll-up", "C-up moves by a paragraph"),
 ];
 
 /// The commands with a key in the Emacs profile only, each with why the VS Code profile has none.
-const EMACS_ONLY: [(&str, &str); 12] = [
+const EMACS_ONLY: [(&str, &str); 32] = [
     ("clipboard.next", "the arrows do it"),
     ("clipboard.previous", "the arrows do it"),
+    (
+        "cursor.line-start",
+        "VS Code has one key for both: cursor.line-home",
+    ),
+    (
+        "cursor.line-text",
+        "VS Code has one key for both: cursor.line-home",
+    ),
+    (
+        "cursor.paragraph-down",
+        "an Emacs habit; VS Code has no key for it",
+    ),
+    (
+        "cursor.paragraph-up",
+        "an Emacs habit; VS Code has no key for it",
+    ),
+    ("cursor.swap-mark", "VS Code has no mark"),
+    (
+        "cursor.view-spot",
+        "an Emacs habit; VS Code has no key for it",
+    ),
+    ("debug.pause", "F6 goes to the next part of the window"),
+    (
+        "edit.capital",
+        "VS Code has them in its list of commands only",
+    ),
     (
         "edit.copy-append",
         "an Emacs habit: the kills go to one piece",
     ),
     ("edit.kill-line", "VS Code deletes: edit.delete-line"),
+    ("edit.kill-to-letter", "an Emacs habit"),
     (
         "edit.kill-to-line-end",
         "VS Code deletes: edit.delete-to-line-end",
@@ -325,14 +365,40 @@ const EMACS_ONLY: [(&str, &str); 12] = [
         "edit.kill-word-forward",
         "VS Code deletes: edit.delete-word-forward",
     ),
+    (
+        "edit.lower",
+        "VS Code has them in its list of commands only",
+    ),
+    ("edit.swap-letters", "VS Code has no key for it"),
+    ("edit.swap-lines", "VS Code has no key for it"),
+    ("edit.swap-words", "VS Code has no key for it"),
     ("edit.undo-in-selection", "VS Code has no key for it"),
+    (
+        "edit.upper",
+        "VS Code has them in its list of commands only",
+    ),
     (
         "edit.yank-older",
         "VS Code opens the list: edit.paste-older",
     ),
     ("forget.next", "the arrows do it"),
     ("forget.previous", "the arrows do it"),
+    ("select.line-start", "VS Code: select.line-home"),
+    (
+        "select.paragraph",
+        "an Emacs habit; VS Code has no key for it",
+    ),
+    (
+        "select.paragraph-down",
+        "an Emacs habit; VS Code has no key for it",
+    ),
+    (
+        "select.paragraph-up",
+        "an Emacs habit; VS Code has no key for it",
+    ),
     ("select.set-mark", "VS Code selects with Shift"),
+    ("tile.close", "no plain free key; it is in Window"),
+    ("view.recenter", "an Emacs habit; VS Code has no key for it"),
 ];
 
 #[test]
