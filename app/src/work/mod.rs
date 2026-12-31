@@ -223,6 +223,40 @@ enum Undo {
     },
 }
 
+/// The field's write: from when the user sends it until the hub takes it, or the user drops the field.
+#[derive(Clone)]
+struct Written {
+    asking: Asking,
+    /// The words that it was made from.
+    words: String,
+    /// What went to the hub, with its `req`.
+    params: Value,
+    undo: Option<Undo>,
+    /// Its number (see [`Got::Wrote`]).
+    field: u64,
+    /// It went out and no answer came: the same words go again with the same `req`, so that the hub applies them once.
+    lost: bool,
+    /// Why it was not taken; empty while the hub did not answer.
+    refused: String,
+}
+
+/// A field whose write the hub did not take, kept for its project while no surface shows it there.
+struct Left {
+    /// The surface that had it: it gets it back while it is there, else any surface of the project.
+    key: u64,
+    root: PathBuf,
+    /// What the field said when it was left.
+    typed: String,
+    written: Written,
+}
+
+/// A `req` that no other write has had: of this run of the editor, the time and the field's number.
+fn request_key(field: u64) -> String {
+    let since = stund::wall().duration_since(std::time::UNIX_EPOCH);
+    let nanos = since.map_or(0, |t| t.as_nanos());
+    format!("{:x}-{nanos:x}-{field:x}", std::process::id())
+}
+
 /// The revision of the feed, the agents that ask, the version, the filter and the words of the field that asks.
 type Stamp = (u64, BTreeSet<String>, u64, String, Option<String>);
 
@@ -244,6 +278,8 @@ struct Surface {
     /// The write of the field's words that the hub did not answer yet. Until its yes the field and its words stay, and
     /// nothing is sent from it again.
     sent: Option<u64>,
+    /// The write of the field that asks; see [`Written`].
+    written: Option<Written>,
     refused: String,
     undo: Vec<Undo>,
     /// What it shows is from the run before, and its tasks are not read yet: one that is gone is said.
@@ -272,7 +308,7 @@ impl Surface {
         }
         if self.of.is_some() {
             (self.root, self.selected, self.detail, self.asking) = (None, None, false, None);
-            self.sent = None;
+            (self.sent, self.written) = (None, None);
             self.open.clear();
             self.undo.clear();
             self.version += 1;
@@ -330,6 +366,8 @@ pub(crate) struct Work {
     watch: Option<saman::Task<()>>,
     last: u64,
     surfaces: BTreeMap<u64, Surface>,
+    /// The fields that went from their surfaces with a write that was not taken.
+    left: Vec<Left>,
     spare: Vec<Core>,
     spare_lines: Vec<Obj<Line>>,
     slab: Option<tafl::SlabId>,
@@ -388,6 +426,7 @@ impl Work {
             detail: false,
             asking: None,
             sent: None,
+            written: None,
             refused: String::new(),
             undo: Vec::new(),
             version: 0,
@@ -504,9 +543,71 @@ impl App {
             .map(|(key, s)| (*key, self.root_at(s.os).map(Path::to_path_buf)))
             .collect();
         for (key, root) in roots {
+            if self.work.surfaces.get(&key).is_some_and(|s| s.of != root) {
+                self.keep_field(key);
+            }
             if let Some(s) = self.work.surfaces.get_mut(&key) {
                 s.show_project(root);
             }
+        }
+    }
+
+    /// The field of surface KEY is about to go (its window shows another project, or the surface closes): a write that
+    /// the hub did not take is kept with its words for the project.
+    fn keep_field(&mut self, key: u64) {
+        let Some(s) = self.work.surfaces.get_mut(&key) else {
+            return;
+        };
+        let (Some(root), Some(_)) = (s.of.clone(), &s.asking) else {
+            return;
+        };
+        let Some(written) = s.written.take() else {
+            return;
+        };
+        (s.asking, s.sent) = (None, None);
+        let typed = self.engine.peek(s.core.entry);
+        self.work.left.push(Left {
+            key,
+            root,
+            typed,
+            written,
+        });
+    }
+
+    /// A kept field comes back to a surface of its project that has no field open.
+    fn give_back(&mut self) {
+        if self.work.left.is_empty() {
+            return;
+        }
+        // the surfaces that the user has before them: a hidden one takes no words
+        let windows: Vec<u64> = self.wins.keys().copied().collect();
+        let shown: Vec<u64> = (windows.iter())
+            .filter_map(|os| self.work_at(*os))
+            .collect();
+        let mut at = 0;
+        while let Some(left) = self.work.left.get(at) {
+            let free = |s: &Surface| s.asking.is_none() && s.of.as_ref() == Some(&left.root);
+            let to = match self.work.surfaces.get(&left.key) {
+                // its own surface is there: it waits until that one shows the project again
+                Some(s) => free(s).then_some(left.key),
+                None => (shown.iter().copied())
+                    .find(|key| self.work.surfaces.get(key).is_some_and(free)),
+            };
+            let Some(s) = to.and_then(|key| self.work.surfaces.get_mut(&key)) else {
+                at += 1;
+                continue;
+            };
+            let left = self.work.left.remove(at);
+            let written = left.written;
+            s.asking = Some(written.asking.clone());
+            s.sent = written.refused.is_empty().then_some(written.field);
+            s.refused.clone_from(&written.refused);
+            s.written = Some(written);
+            s.version += 1;
+            let (entry, typed) = (s.core.entry, left.typed);
+            self.engine.write(tafl::Origin::Model, |w| {
+                entry.set(w, typed);
+            });
         }
     }
 
@@ -747,11 +848,26 @@ impl App {
                 undo,
                 field,
             } => {
-                if let Some(s) = self.work.surfaces.get_mut(key) {
-                    let refused = match answer {
-                        Ok(a) => refusal(a),
-                        Err(e) => Some(e.clone()),
-                    };
+                let refused = match answer {
+                    Ok(a) => refusal(a),
+                    Err(e) => Some(e.clone()),
+                };
+                // the answer goes where the field is now: in a surface, or kept for its project
+                let of_field = |w: &Written| Some(w.field) == *field;
+                let left = self.work.left.iter().position(|l| of_field(&l.written));
+                if let Some(at) = left {
+                    match refused {
+                        None => drop(self.work.left.remove(at)),
+                        Some(why) => {
+                            let written = &mut self.work.left[at].written;
+                            (written.lost, written.refused) = (answer.is_err(), why);
+                        }
+                    }
+                    return self.sync_work();
+                }
+                let held = (self.work.surfaces.iter())
+                    .find_map(|(at, s)| s.written.as_ref().is_some_and(of_field).then_some(*at));
+                if let Some(s) = self.work.surfaces.get_mut(&held.unwrap_or(*key)) {
                     if refused.is_none()
                         && let Some(undo) = undo
                     {
@@ -766,6 +882,16 @@ impl App {
                             s.asking = None;
                         }
                     }
+                    if held.is_some() {
+                        match &refused {
+                            None => s.written = None,
+                            Some(why) => {
+                                if let Some(w) = &mut s.written {
+                                    (w.lost, w.refused) = (answer.is_err(), why.clone());
+                                }
+                            }
+                        }
+                    }
                     s.refused = refused.unwrap_or_default();
                     s.version += 1;
                 }
@@ -778,6 +904,7 @@ impl App {
     pub(crate) fn sync_work(&mut self) -> bool {
         self.work_panels();
         self.work_targets();
+        self.give_back();
         self.work_panels_come();
         self.work_feeds();
         let now = self.link.as_ref().and_then(Link::connection);
@@ -1125,6 +1252,7 @@ impl App {
 
     /// Tab TAB is gone, and its view with it.
     pub(crate) fn unbind_work(&mut self, tab: u64) {
+        self.keep_field(tab);
         let Some(s) = self.work.surfaces.remove(&tab) else {
             return;
         };
@@ -1318,6 +1446,8 @@ impl App {
         // the write is of the field's words
         let mut of_field = false;
         let mut open_tab = false;
+        // what the field's write was made from
+        let mut said = None;
         s.refused.clear();
         match id {
             "work.pick" => {
@@ -1387,7 +1517,7 @@ impl App {
             }
             "work.back" => {
                 if s.asking.take().is_some() {
-                    s.sent = None;
+                    (s.sent, s.written) = (None, None);
                 } else if !std::mem::take(&mut s.detail) {
                     s.root = s
                         .root
@@ -1421,11 +1551,13 @@ impl App {
                     parent: s.root.clone(),
                 })
             }
-            "work.input-cancel" => (s.asking, s.sent) = (None, None),
+            "work.input-cancel" => (s.asking, s.sent, s.written) = (None, None, None),
             "work.choose" => {
                 if let (Some(value), Some(asking)) = (picked, s.asking.clone()) {
                     match write_of(tree, &asking, &value, s.of.as_ref()) {
-                        Ok(Some(w)) => (write, of_field) = (Some(w), true),
+                        Ok(Some(w)) => {
+                            (write, of_field, said) = (Some(w), true, Some((asking, value)));
+                        }
                         Ok(None) => s.asking = None,
                         Err(why) => s.refused = why,
                     }
@@ -1435,7 +1567,9 @@ impl App {
                 let typed = self.engine.peek(s.core.entry).trim().to_owned();
                 if let Some(asking) = s.asking.clone() {
                     match write_of(tree, &asking, &typed, s.of.as_ref()) {
-                        Ok(Some(w)) => (write, of_field) = (Some(w), true),
+                        Ok(Some(w)) => {
+                            (write, of_field, said) = (Some(w), true, Some((asking, typed)));
+                        }
                         Ok(None) => s.asking = None,
                         Err(why) => s.refused = why,
                     }
@@ -1492,6 +1626,7 @@ impl App {
             }
         }
         if s.asking.is_some() && opens_field(id) {
+            s.written = None;
             let start = s
                 .asking
                 .as_ref()
@@ -1506,15 +1641,44 @@ impl App {
         s.version += 1;
         // what the view keeps for the next start may have changed
         self.mark_places(false);
-        if let Some((params, undo)) = write {
+        if let Some((mut params, mut undo)) = write {
             let field = of_field.then(|| {
                 self.work.last += 1;
                 self.work.last
             });
-            if self.write_task(key, params, undo, field)
-                && let Some(s) = self.work.surfaces.get_mut(&key)
-            {
-                s.sent = field.or(s.sent);
+            let written = field.zip(said).map(|(field, (asking, words))| {
+                let before = self.work.surfaces.get(&key);
+                let before = before.and_then(|s| s.written.as_ref());
+                // the same words for the same thing after a lost answer are the same write
+                let again = before.filter(|w| w.lost && w.asking == asking && w.words == words);
+                match again {
+                    Some(w) => (params, undo) = (w.params.clone(), w.undo.clone()),
+                    None => params["req"] = json!(request_key(field)),
+                }
+                Written {
+                    lost: again.is_some(),
+                    asking,
+                    words,
+                    params: params.clone(),
+                    undo: undo.clone(),
+                    field,
+                    refused: String::new(),
+                }
+            });
+            let went = self.write_task(key, params, undo, field);
+            if let Some(s) = self.work.surfaces.get_mut(&key) {
+                if went {
+                    s.sent = field.or(s.sent);
+                }
+                if let Some(mut written) = written {
+                    // nothing went out: it is refused at once, with what was said
+                    if went {
+                        written.lost = false;
+                    } else {
+                        written.refused.clone_from(&s.refused);
+                    }
+                    s.written = Some(written);
+                }
             }
         }
         if open_tab {
