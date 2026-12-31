@@ -781,7 +781,8 @@ pub(super) fn explorer(app: &mut App, name: &str) {
         },
         _ => IndexState::Idle,
     };
-    app.held.accept(
+    let held = app.state_of_root(&root).held;
+    held.accept(
         &mut app.engine,
         View {
             root: root.to_string_lossy().into_owned(),

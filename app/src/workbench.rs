@@ -972,7 +972,7 @@ impl App {
         let words = self.hub_state.words(&self.engine);
         let (hub, tone) = (words.segment, words.tone);
         let index = self
-            .held
+            .index_at(os)
             .get(&self.engine)
             .map(|v| format!("index {}", v.state.name()))
             .unwrap_or_default();
@@ -993,7 +993,9 @@ impl App {
         };
         let on = match empty {
             true => Default::default(),
-            false => self.branch.clone(),
+            false => self
+                .state_at(os)
+                .map_or_else(Default::default, |s| s.branch.clone()),
         };
         ChromeParts {
             title: TitleRow {
@@ -1350,7 +1352,7 @@ impl App {
             }
             // the index's buttons: the same commands as the palette's
             "index.pause" | "index.resume" | "index.stop" | "index.delete" => {
-                match self.index_command(id) {
+                match self.index_command(os, id) {
                     Ok(_) => Changed::Nothing,
                     Err(e) => self.command_failed(id, &e),
                 }
@@ -1606,12 +1608,14 @@ impl App {
     /// test.
     #[doc(hidden)]
     pub fn made_branch(&mut self, name: &str, ahead: u32, behind: u32) {
-        self.branch = runstav::methods::explorer::Head {
+        let head = runstav::methods::explorer::Head {
             branch: Some(name.to_owned()),
             commit: None,
             ahead,
             behind,
         };
+        let root = self.root_here().map(Path::to_path_buf).unwrap_or_default();
+        self.branch_came(&root, head);
         self.sync_chrome();
         self.all_dirty();
     }

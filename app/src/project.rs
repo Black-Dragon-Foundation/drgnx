@@ -91,16 +91,30 @@ impl Project {
 #[derive(Default)]
 pub(crate) struct OpenProjects {
     held: BTreeMap<PathBuf, Project>,
-    /// The root that every window shows. Each window gets its own with the windows' projects (task:bl-89p7a, step S7).
+    /// The root that every window shows that has none of its own.
     shown: Option<PathBuf>,
+    /// The windows that show another one ([`OpenProjects::show_in`]; task:bl-89p7a, step S7).
+    own: BTreeMap<u64, PathBuf>,
 }
 
 impl OpenProjects {
     /// Every window shows PROJECT from now on. The one that they showed before is not held any more.
     pub(crate) fn show(&mut self, project: Project) {
         self.held.clear();
+        self.own.clear();
         self.shown = Some(project.root.clone());
         self.held.insert(project.root.clone(), project);
+    }
+
+    /// Window OS shows PROJECT from now on; the other windows keep theirs.
+    pub(crate) fn show_in(&mut self, os: u64, project: Project) {
+        self.own.insert(os, project.root.clone());
+        self.held.insert(project.root.clone(), project);
+    }
+
+    /// The project that window OS shows.
+    pub(crate) fn of_window(&self, os: u64) -> Option<&Project> {
+        self.held.get(self.own.get(&os).or(self.shown.as_ref())?)
     }
 
     /// The project that the windows show, for a part that still holds one state for one project. A part that knows its

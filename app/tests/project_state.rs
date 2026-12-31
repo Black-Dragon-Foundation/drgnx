@@ -1,0 +1,168 @@
+//! Two windows on two projects: the index, the branch, the files that are not saved and the question about languages are
+//! each window's own project's (docs/develop/ui.md, "The project of a part"). test-pattern: the `App` of `start.rs`, on a
+//! hub that is not there, with real folders; what the hub would tell of a project is put in as its answer comes.
+
+use drgnx::frame::App;
+use drgnx::index::View;
+use runstav::methods::search::IndexState;
+use runstav::methods::shelf::{Missing, MissingLanguage};
+use std::path::{Path, PathBuf};
+
+use crate::common;
+use crate::cursor::start_of;
+use crate::pane::{read_done, until_app};
+use crate::start::{app_with, folder};
+use crate::thumb::views;
+
+/// Window 1 on the project `alpha` and window 2 on `beta`; TEST gets their roots.
+fn two_projects(test: impl FnOnce(&saman::Blocking, &saman::Executor, &mut App, &Path, &Path)) {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (alpha, beta) = (
+            folder(b, dir.path(), "alpha"),
+            folder(b, dir.path(), "beta"),
+        );
+        let mut app = app_with(b, &rt, dir.path(), &[], &[]);
+        open_two(b, &mut app, &alpha, &beta);
+        test(b, &rt, &mut app, &alpha, &beta);
+        drop((app, rt));
+    })
+    .unwrap();
+}
+
+fn open_two(b: &saman::Blocking, app: &mut App, alpha: &Path, beta: &Path) {
+    common::configure(app, 1, (1440, 900));
+    app.open_now(b, alpha).unwrap();
+    app.add_window(2, (1440, 900), 120);
+    common::configure(app, 2, (1440, 900));
+    app.show_project_in_for_test(b, 2, beta).unwrap();
+    common::settle(app, b);
+    common::turn(app, b, 1);
+    common::draw(app, b, 2);
+}
+
+fn text(app: &mut App, b: &saman::Blocking, os: u64) -> String {
+    common::draw(app, b, os);
+    app.window_text(os)
+}
+
+fn read_of(root: &Path, state: IndexState) -> View {
+    View {
+        root: root.to_string_lossy().into_owned(),
+        state,
+        files: 1,
+        chunks: 1,
+        gaps: String::new(),
+        version: None,
+    }
+}
+
+#[test]
+fn each_window_has_the_index_of_its_own_project() {
+    two_projects(|_, _, app, alpha, beta| {
+        app.index_came_for_test(read_of(alpha, IndexState::Idle));
+        app.index_came_for_test(read_of(beta, IndexState::Running));
+        assert_eq!(app.index_state(1).unwrap().state, IndexState::Idle);
+        assert_eq!(app.index_state(2).unwrap().state, IndexState::Running);
+        // a read of a project that no window shows is dropped
+        app.index_came_for_test(read_of(&alpha.join("gone"), IndexState::Running));
+        assert_eq!(app.index_state(1).unwrap().state, IndexState::Idle);
+    });
+}
+
+#[test]
+fn each_status_line_says_the_branch_of_its_own_project() {
+    two_projects(|b, _, app, alpha, beta| {
+        app.branch_came_for_test(alpha, "first-branch");
+        app.branch_came_for_test(beta, "second-branch");
+        let one = text(app, b, 1);
+        assert!(one.contains("first-branch"), "{one}");
+        assert!(!one.contains("second-branch"), "{one}");
+        let two = text(app, b, 2);
+        assert!(two.contains("second-branch"), "{two}");
+        assert!(!two.contains("first-branch"), "{two}");
+    });
+}
+
+fn open_file(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    app: &mut App,
+    os: u64,
+    root: &Path,
+    name: &str,
+) -> PathBuf {
+    let file = root.join(name);
+    eitri::fs::write(b, &file, "one\n").unwrap();
+    app.pin_file_tab(os, &file).unwrap();
+    common::draw(app, b, os);
+    read_done(b, rt, app, &file);
+    file
+}
+
+#[test]
+fn the_question_about_languages_is_over_the_files_of_the_project_that_lacks_them() {
+    two_projects(|b, rt, app, alpha, beta| {
+        let language = |id: &str| MissingLanguage {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            files: 3,
+            size: 1,
+            needs_compiler: false,
+            servers: Vec::new(),
+            uses: Vec::new(),
+        };
+        let missing = Missing {
+            languages: vec![language("rust"), language("python")],
+        };
+        app.missing_came_for_test(alpha, missing);
+        open_file(b, rt, app, 1, alpha, "a.txt");
+        open_file(b, rt, app, 2, beta, "b.txt");
+        let asks = "languages in this project";
+        let one = text(app, b, 1);
+        assert!(one.contains(asks), "{one}");
+        let two = text(app, b, 2);
+        assert!(!two.contains(asks), "{two}");
+    });
+}
+
+/// The user types into the file that shows in window 1.
+fn type_into(b: &saman::Blocking, app: &mut App, text: &str) {
+    let view = views(app)[0];
+    common::click(app, b, 1, start_of(view, 0));
+    common::type_keys(app, b, 1, text);
+}
+
+#[test]
+fn the_files_that_are_not_saved_come_back_to_the_window_of_their_project() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (alpha, beta) = (
+            folder(b, dir.path(), "alpha"),
+            folder(b, dir.path(), "beta"),
+        );
+        let mut first = app_with(b, &rt, dir.path(), &[], &[]);
+        common::configure(&mut first, 1, (1440, 900));
+        for (root, name) in [(&alpha, "kept-alpha.txt"), (&beta, "kept-beta.txt")] {
+            first.open_now(b, root).unwrap();
+            open_file(b, &rt, &mut first, 1, root, name);
+            type_into(b, &mut first, "new ");
+            first.keep_unsaved(b).unwrap();
+        }
+        drop(first);
+        let mut app = app_with(b, &rt, dir.path(), &[], &[]);
+        open_two(b, &mut app, &alpha, &beta);
+        until_app(b, &rt, &mut app, |app: &mut App| {
+            common::turn(app, b, 1);
+            common::draw(app, b, 2);
+            app.window_text(1).contains("kept-alpha.txt")
+                && app.window_text(2).contains("kept-beta.txt")
+        });
+        assert!(!app.window_text(1).contains("kept-beta.txt"));
+        assert!(!app.window_text(2).contains("kept-alpha.txt"));
+        drop((app, rt));
+    })
+    .unwrap();
+}

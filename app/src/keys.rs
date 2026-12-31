@@ -882,7 +882,7 @@ impl App {
             i if i.starts_with("settings.") => Ok(self.settings_press(os, i, None)),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
-            i if i.starts_with("index.") => self.index_command(i),
+            i if i.starts_with("index.") => self.index_command(os, i),
             i if i.starts_with("scm.") => self.scm_command(os, i),
             i if i.starts_with("debug.") => self.debug_command(os, i),
             i if i.starts_with("extensions.") => Ok(self.extensions_press(os, i, None)),

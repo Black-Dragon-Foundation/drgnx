@@ -1688,16 +1688,9 @@ impl App {
     /// on the bus.
     pub(crate) fn open_explorer(&mut self) {
         self._explorer_watch = None;
-        // what quick open was told is of the project that was, and so is the branch
+        // what quick open was told is of the project that was
         self.quick.forget();
         let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
-        let had = self
-            .explorers
-            .values()
-            .any(|x| Some(x.root()) == root.as_deref());
-        if !had {
-            self.branch = Default::default();
-        }
         self.sync_explorers();
         let Some(folder) = root else {
             return;
@@ -1869,17 +1862,15 @@ impl App {
         if self.explorers.is_empty() {
             return false;
         }
-        let shown = self.open_projects.shown().map(|p| p.root().to_path_buf());
-        let mut on = None;
+        let mut on = Vec::new();
         for os in self.explorer_projects() {
             let Some(x) = self.explorers.get_mut(&os) else {
                 continue;
             };
             match m {
                 Msg::Listed(t) => {
-                    let branch = x.answered(t);
-                    if Some(x.root()) == shown.as_deref() {
-                        on = on.or(branch);
+                    if let Some(head) = x.answered(t) {
+                        on.push((x.root().to_path_buf(), head));
                     }
                 }
                 Msg::Folders(dirs) => x.changed(dirs),
@@ -1887,7 +1878,10 @@ impl App {
                 _ => return false,
             }
         }
-        let moved = on.is_some_and(|on| std::mem::replace(&mut self.branch, on.clone()) != on);
+        let mut moved = false;
+        for (root, head) in on {
+            moved |= self.branch_came(&root, head);
+        }
         self.explorer_step() || moved
     }
 

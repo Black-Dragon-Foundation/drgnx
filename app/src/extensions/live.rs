@@ -30,7 +30,7 @@ pub(crate) type Said = BTreeMap<String, (Option<bool>, Option<u64>)>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExtMsg {
     Shelf(Result<(Shelf, Said), Why>),
-    Missing(Result<Missing, Why>),
+    Missing(std::path::PathBuf, Result<Missing, Why>),
     /// `extensions/inspect`: the card that a yes is asked with.
     Card(Result<Value, Why>),
     /// `extensions/page` of this id.
@@ -352,17 +352,21 @@ impl App {
         }
     }
 
-    /// Read what the open project lacks: once for each project.
+    /// Read what each project that a window shows lacks: once for each project.
     pub(crate) fn ask_missing(&mut self) {
-        let Some(root) = self.open_projects.shown().map(|p| p.root().to_path_buf()) else {
-            return;
-        };
-        if self.extensions.asked_of.as_ref() == Some(&root) {
-            return;
+        let roots: Vec<_> = self
+            .open_projects
+            .roots()
+            .filter(|root| !self.extensions.asked_of.contains(*root))
+            .map(std::path::Path::to_path_buf)
+            .collect();
+        for root in roots {
+            let params = json!({ "project": path_text::encode(&root) });
+            self.extensions.asked_of.insert(root.clone());
+            ask!(self, Missing, "extensions/missing", params, move |got| {
+                ExtMsg::Missing(root, got)
+            });
         }
-        let params = json!({ "project": path_text::encode(&root) });
-        self.extensions.asked_of = Some(root);
-        ask!(self, Missing, "extensions/missing", params, ExtMsg::Missing);
     }
 
     /// A change that the user asked for: the answer is the states as they are now.

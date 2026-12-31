@@ -359,7 +359,7 @@ const ACTS: &[Act] = &[
     Act {
         place: Place::Index,
         ids: &["index.pause", "index.resume", "index.stop"],
-        run: |app, _, _, id, _| app.index_command(id),
+        run: |app, _, os, id, _| app.index_command(os, id),
     },
     Act {
         place: Place::Position,
@@ -689,7 +689,7 @@ impl App {
                 rows.into_iter().filter(|_| open).collect()
             }
             Target::Index => {
-                let now = self.held.shown(&mut self.engine);
+                let now = self.index_at(os).shown(&mut self.engine);
                 let rows = [
                     (now.can_pause, row("index.pause", "Pause")),
                     (now.can_resume, row("index.resume", "Resume")),

@@ -214,7 +214,7 @@ fn opened(
     assert!(app.open_now(b, &root).unwrap().redraws());
     // the first read answered: the state shows, and the store is followed after the list
     rt.drive(told(b, &mut app, is_read));
-    assert!(app.index_state().is_ok());
+    assert!(app.index_state(W).is_ok());
     rt.drive(async {
         assert_eq!(
             until(stub, "search/status").await["params"]["root"],
@@ -237,7 +237,7 @@ fn the_state_carries_the_typed_pause_reason(b) {
     let mut stub = rt.block_on(Stub::start(false));
     let paused = json!({"kind": "paused", "why": "battery", "text": "On battery"});
     let (app, root) = opened(b, &rt, &mut stub, dir.path(), paused);
-    let v = app.index_state().unwrap();
+    let v = app.index_state(W).unwrap();
     assert_eq!(v.root, root.to_string_lossy());
     assert_eq!(
         v.state,
@@ -316,7 +316,7 @@ fn pause_calls_search_pause_for_the_project_root(b) {
         ("index.resume", "search/resume"),
         ("index.stop", "search/stop"),
     ] {
-        assert_eq!(app.index_command(cmd).unwrap(), Changed::Nothing);
+        assert_eq!(app.index_command(W, cmd).unwrap(), Changed::Nothing);
         let sent = rt.block_on(until(&mut stub, method));
         assert_eq!(sent["params"]["root"], root.to_string_lossy().as_ref(), "{cmd}");
     }
@@ -358,7 +358,7 @@ fn a_bus_change_of_the_root_rereads_the_status_once(b) {
     rt.block_on(told(b, &mut app, is_read));
     assert_eq!(rt.block_on(next_index(&mut stub))["method"], "search/status");
     assert!(no_more_index(&mut stub), "one change is one read");
-    let v = app.index_state().unwrap();
+    let v = app.index_state(W).unwrap();
     assert_eq!(v.state, IndexState::Running);
     assert_eq!(v.files, 4);
     assert!(v.version.is_some(), "the read says which change it answers");
@@ -391,7 +391,7 @@ fn a_resync_rereads_the_status_and_an_older_answer_is_dropped(b) {
     rt.block_on(told(b, &mut app, is_read));
     assert_eq!(rt.block_on(next_index(&mut stub))["method"], "search/status");
     assert!(no_more_index(&mut stub));
-    let v = app.index_state().unwrap();
+    let v = app.index_state(W).unwrap();
     assert_eq!(v.state, IndexState::Stopped);
     assert_eq!(v.version, Some(at("i1", 9)));
     // the engine owns a pool too: it goes before the app's pool, with the app
@@ -402,19 +402,19 @@ fn no_hub_says_why(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_at(b, &rt, dir.path(), dir.path().join("none.sock"));
-    assert_eq!(app.index_state().unwrap_err(), Missing::NoProject);
+    assert_eq!(app.index_state(W).unwrap_err(), Missing::NoProject);
     let root = folder(b, dir.path(), "proj");
     app.open_now(b, &root).unwrap();
-    match app.index_state() {
+    match app.index_state(W) {
         Err(Missing::Hub(s)) => assert!(!s.is_ready(), "{s:?}"),
         other => panic!("the hub's own state says why: {other:?}"),
     }
     // an app with no hub link at all cannot change an index, and says so
     let mut alone = App::new(b).unwrap();
     alone.open_now(b, &root).unwrap();
-    assert!(alone.index_command("index.pause").is_err());
+    assert!(alone.index_command(W, "index.pause").is_err());
     let mut none = App::new(b).unwrap();
-    assert!(none.index_command("index.pause").is_err(), "no project is open");
+    assert!(none.index_command(W, "index.pause").is_err(), "no project is open");
     (app, alone, none, rt)
 }
 }
@@ -461,7 +461,10 @@ fn delete_with(
             Changed::Nothing
         );
     } else {
-        assert_eq!(app.index_command("index.delete").unwrap(), Changed::Nothing);
+        assert_eq!(
+            app.index_command(W, "index.delete").unwrap(),
+            Changed::Nothing
+        );
     }
     // a later call is the barrier: what the stub saw before it is all that the delete sent
     let mut seen = Vec::new();
@@ -474,7 +477,7 @@ fn delete_with(
     } else {
         // the question comes first (the pool asks it; the stub is not needed for that)
         questions.push(rt.drive(async { asked.recv().await }).unwrap());
-        app.index_command("index.pause").unwrap();
+        app.index_command(W, "index.pause").unwrap();
         rt.drive(async {
             loop {
                 let r = stub.next().await;

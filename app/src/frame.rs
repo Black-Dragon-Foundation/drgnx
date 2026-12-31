@@ -8,7 +8,7 @@ use crate::clipboard::owner::{Act, Pieces};
 use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox, Post};
-use crate::index::{self, Index, Missing};
+use crate::index::{self, Missing};
 use crate::keys::{Composing, Input};
 use crate::link::{Link, Msg};
 use crate::menus::{Ask, Why};
@@ -188,15 +188,12 @@ pub struct App {
     pub(crate) active_drag: Option<crate::drag::Active>,
     /// The last press on a file's text or on the title row in each window ([`crate::drag`]).
     pub(crate) presses: BTreeMap<u64, crate::drag::Press>,
-    /// The branch that the status bar shows, or the commit with no branch, and how many commits it is ahead and behind. The
-    /// hub's answer for the project's own folder says it ([`App::explorer_told`]), again after each change of it.
-    pub(crate) branch: runstav::methods::explorer::Head,
+    /// What is held for each project that a window shows: its index and its branch (`app/src/project_state.rs`).
+    pub(crate) states: crate::project_state::ProjectStates,
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
     pub(crate) ask: Option<spurn::Ask>,
-    /// The task that reads the open project's index; `opened` replaces it.
-    _index: Index,
     /// The UI's one engine: the models below are its cells and lists, and `App` is their one writer.
     pub(crate) engine: Engine,
     /// The open project's index as the hub last said it (a cell: the one store; `poll_hub` is its one writer).
@@ -662,10 +659,9 @@ impl App {
             model: None,
             active_drag: None,
             presses: BTreeMap::new(),
-            branch: Default::default(),
+            states: Default::default(),
             link,
             ask: None,
-            _index: Index::none(),
             theme,
             lines: stafr::LineCache::new(LINES),
             panes: crate::pane::Panes::new(),
@@ -726,13 +722,13 @@ impl App {
         self.ask = Some(ask);
     }
 
-    /// The open project's index as the hub last said it, or why there is nothing to show: no project, a hub link that is
-    /// not ready (its typed state), or a first read that has not come back.
-    pub fn index_state(&self) -> Result<index::View, Missing> {
-        if self.open_projects.shown().is_none() {
+    /// The index of the project of window OS as the hub last said it, or why there is nothing to show: no project, a hub
+    /// link that is not ready (its typed state), or a first read that has not come back.
+    pub fn index_state(&self, os: u64) -> Result<index::View, Missing> {
+        if self.project_at(os).is_none() {
             return Err(Missing::NoProject);
         }
-        if let Some(v) = self.held.get(&self.engine) {
+        if let Some(v) = self.index_at(os).get(&self.engine) {
             return Ok(v);
         }
         match self.link.as_ref().map(|l| l.hub().state()) {
@@ -742,16 +738,15 @@ impl App {
         }
     }
 
-    /// Run the index command ID (`index.pause`, `index.resume`, `index.stop`, `index.delete`) for the open project, as
-    /// the user. It waits for nothing: the hub's answer shows as a change of the index's state.
-    pub fn index_command(&mut self, id: &str) -> villa::Result<Changed> {
+    /// Run the index command ID (`index.pause`, `index.resume`, `index.stop`, `index.delete`) for the project of window
+    /// OS, as the user. It waits for nothing: the hub's answer shows as a change of the index's state.
+    pub fn index_command(&mut self, os: u64, id: &str) -> villa::Result<Changed> {
         let v = self
             .registry
             .run(id, serde_json::Value::Null, &mut bod::Cx::user())?;
         let verb = index::Verb::parse(&v)?;
         let root = self
-            .open_projects
-            .shown()
+            .project_at(os)
             .ok_or_else(|| {
                 villa::Error::invalid("No project is open: there is no index to change.")
             })?
@@ -823,18 +818,13 @@ impl App {
                 .remember(project.root(), self.fixed.recent_projects);
         }
         self.end_pick();
-        // the index of the project before it ends with it; the new one reads once and then follows the bus
-        self.held.clear(&mut self.engine);
-        self._index = match &self.link {
-            Some(link) if there => Index::open(link, project.root().to_string_lossy().into_owned()),
-            _ => Index::none(),
-        };
         self.check_recent();
         self.open_projects.show(project);
         for (os, inside) in &inside {
             self.fill_window(*os, inside);
         }
-        self.scan_unsaved();
+        // the index of the project before it ends with it; the new one reads once and then follows the bus
+        self.sync_project_states(there);
         self.open_explorer();
         self.open_agents();
         self.open_work();
@@ -948,12 +938,13 @@ impl App {
 
     /// The UI's one engine and the handles of its models, for a document to read (the writers stay in the app).
     pub fn models(&mut self) -> Models<'_> {
+        let index = self.index_here();
         Models {
             engine: &mut self.engine,
             workbench: self.workbench,
             rows: self.rows,
             hub: self.hub_state,
-            index: self.held,
+            index,
         }
     }
 
@@ -1125,14 +1116,8 @@ impl App {
                     shown = true;
                 }
                 Msg::Model(m) => self.model = Some(**m),
-                Msg::Index(read) => {
-                    // a read of a project that is closed now is dropped
-                    let held = self.open_projects.shown();
-                    let open = held.map(|p| p.root().to_string_lossy());
-                    if open.as_deref() == Some(read.root.as_str()) {
-                        shown |= self.held.accept(&mut self.engine, (**read).clone());
-                    }
-                }
+                // a read of a project that no window shows now is dropped
+                Msg::Index(read) => shown |= self.index_came((**read).clone()),
                 Msg::Hub => {
                     if let Some(l) = &self.link {
                         let state = l.hub().state();
@@ -1177,7 +1162,9 @@ impl App {
                     }
                 }
                 Msg::PackRows(number, rows) => shown |= self.rows_came(*number, rows),
-                Msg::Refused(number, value) => shown |= self.refused_came(*number, value),
+                Msg::Refused(number, root, value) => {
+                    shown |= self.refused_came(*number, root, value);
+                }
                 Msg::ProjectTab(root, value) => shown |= self.project_tab_came(root, value),
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Agents(told) => shown |= self.agents_told(b, told),

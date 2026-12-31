@@ -396,13 +396,13 @@ impl App {
     /// window that has one has that one.
     pub fn project_at(&self, os: u64) -> Option<&Project> {
         let waits = self.restore.projects.contains_key(&os);
-        self.open_projects.shown().filter(|_| !waits)
+        self.open_projects.of_window(os).filter(|_| !waits)
     }
 
     /// The project of window OS: the open one, or the one whose folder is looked for.
     pub(crate) fn root_at(&self, os: u64) -> Option<&Path> {
         let looked = self.restore.projects.get(&os).map(|p| p.root.as_path());
-        looked.or_else(|| self.open_projects.shown().map(Project::root))
+        looked.or_else(|| self.open_projects.of_window(os).map(Project::root))
     }
 
     /// The project that some window shows.
