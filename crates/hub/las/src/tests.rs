@@ -29,28 +29,29 @@ fn args(p: &LaunchPlan) -> Vec<String> {
         .collect()
 }
 
-// [D] pure: an Antigravity profile can sign in only with a key in its own `env`: not with no variable, an empty one or a
-// bare name.  No other CLI is asked.
+// [D] pure: an Antigravity profile signs in with `GEMINI_API_KEY`, or with the keyring's entry through the guard (never
+// on macOS); a key of another name alone is refused.  No other CLI is asked.
 #[test]
-fn antigravity_needs_a_key_in_its_profile() {
-    let of = |command: &[&str], env: &[&str]| no_sign_in(&profile(command, None, env, None));
+fn antigravity_signs_in_with_its_key_or_the_keyrings_entry() {
+    let of = |command: &[&str], env: &[&str]| {
+        let p = profile(command, None, env, None);
+        (keyring_sign_in(&p), no_sign_in(&p))
+    };
+    let linux = !cfg!(target_os = "macos");
     for env in [
         &[][..],
         &["GEMINI_API_KEY="],
         &["GEMINI_API_KEY", "GEMINI_API_KEY=k"],
         &["OTHER=k"],
     ] {
-        assert!(of(&["agy", "acp"], env), "{env:?}");
+        assert_eq!(of(&["agy", "acp"], env), (linux, !linux), "{env:?}");
     }
-    for env in [
-        "GEMINI_API_KEY=k",
-        "GOOGLE_API_KEY=k",
-        "GOOGLE_APPLICATION_CREDENTIALS=/k.json",
-    ] {
-        assert!(!of(&["agy", "acp"], &[env]), "{env}");
+    assert_eq!(of(&["agy", "acp"], &["GEMINI_API_KEY=k"]), (false, false));
+    for env in ["GOOGLE_API_KEY=k", "GOOGLE_APPLICATION_CREDENTIALS=/k.json"] {
+        assert_eq!(of(&["agy", "acp"], &[env]), (false, true), "{env}");
     }
     for c in [&["claude"][..], &["codex-acp"], &["kimi", "acp"]] {
-        assert!(!of(c, &[]), "{c:?}");
+        assert_eq!(of(c, &[]), (false, false), "{c:?}");
     }
 }
 

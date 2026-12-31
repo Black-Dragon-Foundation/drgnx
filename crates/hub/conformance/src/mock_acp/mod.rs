@@ -23,6 +23,7 @@
 //! | `tool:write N` | a tool call (pending, then completed) whose raw input is a Write of N bytes (nothing is written) |
 //! | `fs:write PATH TEXT` | an edit tool call during which the client writes TEXT (`\n` a line break) to PATH in the cwd (`fs/write_text_file`); its output says `written` or `refused: …` |
 //! | `ask:write PATH TEXT` | an edit tool call that asks first, as Claude's Write does; when allowed the agent itself writes TEXT (`\n` a line break) to PATH in the cwd, and the call ends; says `permission: OPTION` |
+//! | `ask:memory TEXT` | as `ask:write`, of `memory/note.md` in Claude Code's own folder of the project |
 //! | `ask:permission KIND` | `session/request_permission` for a tool call of KIND (read, edit, execute, ...); says `permission: OPTION` |
 //! | `ask:tool JSON` | `session/request_permission` for the tool call JSON (`kind`, `title`, `rawInput`, `locations`, `_meta` …; its id is added); says `permission: OPTION` |
 //! | `ask:burst N JSON` | N `session/request_permission` requests for the tool call JSON, all sent before the first answer is read (Claude's parallel tool calls; a JSON array: the calls in turn); says `burst: A/N allowed` |
@@ -107,11 +108,16 @@ fn claude_conversation_exists(b: &saman::Blocking, sid: &str, params: &Value) ->
     let Some(cwd) = params["cwd"].as_str() else {
         return false;
     };
+    claude_project_dir(cwd)
+        .is_some_and(|dir| eitri::fs::is_file(b, dir.join(format!("{sid}.jsonl"))))
+}
+
+/// Claude Code's folder of the project at CWD, under its config dir.
+fn claude_project_dir(cwd: &str) -> Option<PathBuf> {
     let dir = stig::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| stig::var_os(stig::HOME_VAR).map(|h| PathBuf::from(h).join(".claude")));
-    let Some(dir) = dir else { return false };
+        .or_else(|| stig::var_os(stig::HOME_VAR).map(|h| PathBuf::from(h).join(".claude")))?;
     let mut folder = String::new();
     for c in cwd.chars() {
         if c.is_ascii_alphanumeric() {
@@ -120,12 +126,7 @@ fn claude_conversation_exists(b: &saman::Blocking, sid: &str, params: &Value) ->
             folder.extend(std::iter::repeat_n('-', c.len_utf16()));
         }
     }
-    eitri::fs::is_file(
-        b,
-        dir.join("projects")
-            .join(folder)
-            .join(format!("{sid}.jsonl")),
-    )
+    Some(dir.join("projects").join(folder))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -194,6 +195,8 @@ struct Agent {
     v2: bool,
     /// Antigravity CLI's session options as the client set them (`id` → value; unset: [`agy`]'s start values).
     agy: HashMap<String, String>,
+    /// Antigravity CLI with `GEMINI_API_KEY`: it opens a session only after `authenticate` with `gemini-api-key`.
+    agy_signed_in: bool,
     /// Codex: the client said it can sign in through a gateway (`auth._meta.gateway`), so `gateway` is offered.
     gateway_offered: bool,
     /// Codex: the `_meta.gateway` of the `gateway` sign-in (`baseUrl`, `headers`, `providerName`), for `--llm gateway`.
@@ -272,6 +275,7 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
         state: flag(args, "--state").map(PathBuf::from),
         v2: false,
         agy: HashMap::new(),
+        agy_signed_in: false,
         gateway_offered: false,
         gateway: None,
     };
@@ -627,7 +631,42 @@ impl Agent {
                 self.sleep(b, "", Duration::from_millis(50));
             }
         }
+        let opens = matches!(
+            method.as_str(),
+            "session/new" | "session/load" | "session/resume" | "session/fork"
+        );
+        if opens && self.kind == Kind::Agy && agy::reads_keyring(&self.argv) && !self.agy_signed_in
+        {
+            match crate::mock_keyring::sign_in() {
+                Ok(secret) if secret == crate::mock_keyring::SECRET.as_bytes() => {
+                    self.agy_signed_in = true;
+                    self.log("keyring", json!("signed in"));
+                }
+                Ok(_) => self.log("keyring", json!("another secret")),
+                Err(why) => self.log("keyring", json!(why.to_string())),
+            }
+        }
+        if method == "session/prompt" && self.kind == Kind::Agy && agy::reads_keyring(&self.argv) {
+            let door = if crate::mock_keyring::door_open() {
+                "open at the prompt"
+            } else {
+                "closed at the prompt"
+            };
+            self.log("keyring", json!(door));
+        }
+        if opens
+            && self.kind == Kind::Agy
+            && !self.agy_signed_in
+            && (agy::has_key() || agy::reads_keyring(&self.argv))
+        {
+            return rpc_error(&id, -32000, "Authentication required");
+        }
         match method.as_str() {
+            "authenticate" if self.kind == Kind::Agy && params["methodId"] == "gemini-api-key" => {
+                self.agy_signed_in = true;
+                self.log("authenticate", json!({"methodId": "gemini-api-key"}));
+                reply(json!({}));
+            }
             // `--exit-on-init FILE`: exits at every initialize, one `{"attempt":N}` line in FILE per start
             "initialize" if self.argv.iter().any(|a| a == "--exit-on-init") => {
                 if let Some(path) = flag(&self.argv, "--exit-on-init") {
@@ -1431,10 +1470,21 @@ impl Agent {
                     "content": [{"type": "content", "content": {"type": "text", "text": out}}]}),
                 );
             }
-            "ask:write" => {
-                let (rel, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            "ask:write" | "ask:memory" => {
+                // `ask:memory TEXT`: the write that Claude Code makes of its own memory of the project
+                let (rel, text) = if head == "ask:memory" {
+                    let dir = claude_project_dir(&cwd.to_string_lossy()).unwrap_or_default();
+                    let path = dir.join("memory/note.md");
+                    if let Some(parent) = path.parent() {
+                        annall::done(eitri::fs::create_dir_all(b2, parent), "the memory folder");
+                    }
+                    (path.to_string_lossy().into_owned(), rest.to_owned())
+                } else {
+                    let (rel, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                    (rel.to_owned(), text.to_owned())
+                };
                 let tid = format!("tc-{turn}-{}", self.next_out_id);
-                let path = cwd.join(rel);
+                let path = cwd.join(&rel);
                 let content = text.replace("\\n", "\n");
                 // the file is new, so the text has no old one
                 let diff = json!([{"type": "diff", "path": path.to_string_lossy(),

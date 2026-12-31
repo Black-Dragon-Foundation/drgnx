@@ -216,16 +216,59 @@ pub(super) async fn spawn_spec(
             run.join(runstav::paths::SESSION_TRACE_SOCKET).into(),
         ));
     }
+    // the keyring guard's bus without the sandbox: the guard listens in the session dir as in a sandboxed launch
+    if plan.secrets_bus && cfg!(target_os = "linux") {
+        let env = runstav::paths::Env::process();
+        let made_for = sid.to_string();
+        let run = crate::clock::blocking(move |b| {
+            runstav::paths::make_session_dir(
+                b,
+                &env,
+                &runstav::paths::socket_path(b, &env),
+                &made_for,
+            )
+        })
+        .await
+        .map_err(|e| internal(format!("session dir: {e}")))?
+        .map_err(|e| internal(format!("session dir: {e}")))?;
+        let bus = run.join(runstav::paths::SESSION_SECRETS_SOCKET);
+        pairs.push((
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            format!("unix:path={}", bus.display()).into(),
+        ));
+    }
     let set: Vec<(&str, &std::ffi::OsStr)> = pairs
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_os_str()))
         .collect();
     let env = shell.build(&["PATH", stig::HOME_VAR, "LANG", "TMPDIR"], &[], &set);
+    // a program that starts apart does so without the sandbox too: in an empty folder of the session dir
+    let start_in = if plan.starts_apart {
+        let env = runstav::paths::Env::process();
+        let made_for = sid.to_string();
+        crate::clock::blocking(move |b| -> villa::Result<PathBuf> {
+            let run = runstav::paths::make_session_dir(
+                b,
+                &env,
+                &runstav::paths::socket_path(b, &env),
+                &made_for,
+            )
+            .map_err(|e| villa::Error::io(e.to_string()))?;
+            let start = run.join("start");
+            runstav::paths::private_dir(b, &start).map_err(|e| villa::Error::io(e.to_string()))?;
+            Ok(start)
+        })
+        .await
+        .map_err(|e| internal(format!("the start folder: {e}")))?
+        .map_err(|e| internal(format!("the start folder: {e}")))?
+    } else {
+        cwd.to_path_buf()
+    };
     let spec = draugr::Spec {
         program: PathBuf::from(prog),
         args: args.to_vec(),
         env,
-        cwd: Some(cwd.to_path_buf()),
+        cwd: Some(start_in),
         stdin_null: false,
         pass_fds: Vec::new(),
         new_session: false,
@@ -1195,12 +1238,22 @@ pub async fn launch(
     attach: &Attach,
     plan: LaunchFor<'_>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
-    // said before anything starts: no session reaches the keyring, where Antigravity CLI keeps its Google sign-in
+    // said before anything starts: Antigravity CLI signs in with `GEMINI_API_KEY`, or with the one entry of the keyring
+    // that its guard serves; the guard is asked whether it can, and no secret is read for that
     if plock::no_sign_in(profile) {
         return Err(refuse(&format!(
-            "{} cannot sign in: drgnx does not open your keyring to agents, so the Google sign-in does not work in drgnx for now. Choose another agent. The guide for Antigravity says what it needs.",
-            profile.name
+            "{} cannot sign in: {} The guide for Antigravity says what it needs.",
+            profile.name,
+            crate::agy_guard::no_sign_in_why()
         )));
+    }
+    if plock::keyring_sign_in(profile) {
+        let shell = front.shell_env();
+        let vars = crate::agy_guard::bus_vars(|k| shell.var_os(k));
+        let hub = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
+        if let Err(why) = crate::agy_guard::check(hub, vars).await {
+            return Err(refuse(&format!("{} cannot start: {why}", profile.name)));
+        }
     }
     // the session's MCP session is opened first (below) and is the session's, not the attempt's: it stays through a
     // failed attempt and the Resume-to-New fallback, and closes at the session's end
@@ -1230,6 +1283,44 @@ pub async fn launch(
         other => other,
     }
 }
+
+/// The guard of the keyring entry for the session whose plan is PLAN, listening in RUN before the agent is spawned.
+async fn start_guard(
+    front: &dyn Host,
+    plan: &plock::LaunchPlan,
+    run: &Path,
+) -> Result<crate::agy_guard::Guard, Error> {
+    let shell = front.shell_env();
+    let vars = crate::agy_guard::bus_vars(|k| shell.var_os(k));
+    let search = shell.var_os("PATH");
+    let program = plan
+        .argv
+        .first()
+        .map(PathBuf::from)
+        .ok_or_else(|| internal("the agent has no program"))?;
+    let (program, bwrap) = crate::clock::blocking(move |b| {
+        let found = |name: &Path| {
+            if name.components().count() > 1 {
+                Some(name.to_path_buf())
+            } else {
+                super::super::net::on_path(b, search.clone(), &name.to_string_lossy())
+            }
+        };
+        (found(&program), found(Path::new("bwrap")))
+    })
+    .await
+    .map_err(|e| internal(format!("the keyring guard's program lookup: {e}")))?;
+    let program = program.ok_or_else(|| refuse("the program of Antigravity CLI was not found"))?;
+    let hub = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
+    // the sandbox's own processes stand between the started one and `agy`: bwrap and the hub's inner helper
+    let wrappers: Vec<PathBuf> = bwrap.into_iter().chain([hub.clone()]).collect();
+    crate::agy_guard::Guard::start(hub, run, &program, &wrappers, vars)
+        .await
+        .map_err(|e| refuse(&e.to_string()))
+}
+
+/// Antigravity CLI's sign-in method for a Gemini API key.
+const AGY_KEY_METHOD: &str = "gemini-api-key";
 
 /// The `_meta` of a gateway Codex session's `authenticate` (codex-acp's `gateway` method): the session's gateway URL
 /// with `/v1` (the relay's port inside the sandbox, else the gateway's own URL), its token as the provider's
@@ -1415,6 +1506,14 @@ pub(super) async fn launch_steps(
             .open(front, sid, cwd, &run, prep.trace.clone())
             .await
             .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
+        // the keyring guard the spec's `DBUS_SESSION_BUS_ADDRESS` names (a Linux launch whose plan asks for it),
+        // listening before the spawn and gone with the session's network
+        if prep.plan.secrets_bus && cfg!(target_os = "linux") {
+            let n = net
+                .as_mut()
+                .ok_or_else(|| internal("a session with the keyring guard needs its network"))?;
+            n.set_guard(start_guard(front, &prep.plan, &run).await?);
+        }
         // while recording, the connection's lines, MCP calls and worktree changes go into the run (in spawn order)
         // the spec goes in and comes back: a spec with `pass_fds` is never cloned
         let (tap, spec) = {
@@ -1444,6 +1543,12 @@ pub(super) async fn launch_steps(
             .map_err(|e| internal(e.to_string()))?;
         stages.at("the agent spawned");
         let kill = || draugr::kill_group(conn.pid(), Duration::ZERO, &draugr::RealSignaller);
+        if let Some(guard) = net.as_mut().and_then(super::super::net::SessionNet::guard)
+            && let Err(e) = guard.starter(conn.pid()).await
+        {
+            kill().await;
+            return Err(internal(format!("the keyring guard: {e}")));
+        }
         // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).  A start that fails
         // before the helper speaks says why on stderr (bwrap's own message).  With the browser, the line must say its
         // host is layered and ready.
@@ -1521,6 +1626,27 @@ pub(super) async fn launch_steps(
                 }
                 conn.authenticate_with("gateway", meta.clone()).await?;
                 stages.at("signed in through the gateway");
+            }
+            // Antigravity CLI does not read its key by itself: it takes it by this method, in this process. No message of
+            // this path holds the key.
+            if plock::agy_key(profile) {
+                let offered = serde_json::to_value(&info.auth).unwrap_or(Value::Null);
+                if !offered
+                    .as_array()
+                    .is_some_and(|m| m.iter().any(|m| m["id"] == AGY_KEY_METHOD))
+                {
+                    return Err(hermod::Error::Decode(format!(
+                        "this Antigravity CLI does not offer the sign-in with {}; update it",
+                        plock::AGY_KEY
+                    )));
+                }
+                conn.authenticate(AGY_KEY_METHOD).await.map_err(|e| {
+                    hermod::Error::Decode(format!(
+                        "Antigravity CLI did not take the key of {}: {e}",
+                        plock::AGY_KEY
+                    ))
+                })?;
+                stages.at("signed in with the key");
             }
             let caps = serde_json::to_value(&info.caps).ok();
             // who the agent said it is, and how it may be signed in (`authMethods`, as it listed them; the hub calls
@@ -1607,6 +1733,13 @@ pub(super) async fn launch_steps(
                 return Err(err);
             }
         };
+        // the conversation is open and no message has gone out: nobody else comes to the keyring guard
+        if let Some(guard) = net.as_mut().and_then(super::super::net::SessionNet::guard)
+            && let Err(e) = guard.close_door().await
+        {
+            kill().await;
+            return Err(internal(format!("the keyring guard: {e}")));
+        }
         let (proto, v2_fallback) = settled
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

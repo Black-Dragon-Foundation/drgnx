@@ -50,6 +50,7 @@ mod work {
 
 mod agent_names;
 pub mod agents_list;
+mod agy_guard;
 pub mod before_tool_tool;
 #[cfg(test)]
 mod claude_real;

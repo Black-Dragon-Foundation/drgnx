@@ -317,6 +317,9 @@ can have a mode that lets edits through. Claude still asks drgnx for each use of
 
 A chat that reads a file through drgnx gets no text of a file with the name of a secret (such as `.env`) and none of
 a file on your deny list, also through a link. While drgnx cannot read your deny list, it reads no file for a chat.
+A name with an accent can be stored in two ways in Unicode (one letter, or a letter and a mark); an entry of your list
+holds for both. An entry that is too long for a macOS sandbox stops the start, and drgnx names it: shorten the name, or
+list its folder.
 
 ## What an agent's command can reach
 

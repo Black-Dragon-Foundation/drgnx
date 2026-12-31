@@ -1357,16 +1357,39 @@ fn hard_name(part: Component<'_>) -> bool {
     HARD_PATTERNS.iter().any(|p| name.starts_with(p))
 }
 
-/// macOS volumes fold case by default (`cfg(target_os = "macos")`); Linux and Android compare bytes.
-#[cfg(target_os = "macos")]
+/// PATH as the list compares it. One name can be written in two ways in Unicode (`é` as one letter, or `e` with a
+/// mark), and the user sees one name: both are compared in the composed form. macOS volumes fold case by default too
+/// (`cfg(target_os = "macos")`); Linux and Android tell the cases apart.
 fn fold(path: &Path) -> Cow<'_, Path> {
-    Cow::Owned(PathBuf::from(path.to_string_lossy().to_lowercase()))
+    if cfg!(target_os = "macos") {
+        let lower = path.to_string_lossy().to_lowercase();
+        return Cow::Owned(PathBuf::from(composed(&lower).as_ref()));
+    }
+    match path.to_str().map(composed) {
+        Some(Cow::Owned(other)) => Cow::Owned(PathBuf::from(other)),
+        _ => Cow::Borrowed(path),
+    }
 }
 
-/// macOS volumes fold case by default (`cfg(target_os = "macos")`); Linux and Android compare bytes.
-#[cfg(not(target_os = "macos"))]
-fn fold(path: &Path) -> Cow<'_, Path> {
-    Cow::Borrowed(path)
+/// TEXT in the composed Unicode form (NFC).
+fn composed(text: &str) -> Cow<'_, str> {
+    use unicode_normalization::UnicodeNormalization as _;
+    if text.is_ascii() || unicode_normalization::is_nfc(text) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.nfc().collect())
+    }
+}
+
+/// The name in DIR that is NAME in its other Unicode form; `None` for an ASCII name, which has no other, and when
+/// there is none.
+fn spelled(b: &saman::Blocking, dir: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
+    let want = composed(name.to_str().filter(|n| !n.is_ascii())?).into_owned();
+    eitri::fs::read_dir(b, dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_str().is_some_and(|n| composed(n) == want))
+        .map(|e| dir.join(e.file_name()))
 }
 
 /// PATH with every link resolved (`std::fs::canonicalize`). For a path that does not exist, the nearest existing
@@ -1397,7 +1420,11 @@ fn resolve_at(b: &saman::Blocking, path: &Path, links: u32) -> Option<PathBuf> {
                     Ok(real) => real,
                     Err(_) => match eitri::fs::read_link(b, &next) {
                         Ok(target) => resolve_at(b, &cur.join(target), links + 1)?,
-                        Err(_) => next,
+                        // the name on the disk may be in the other Unicode form: the sandbox hides paths by bytes
+                        Err(_) => match spelled(b, &cur, name) {
+                            Some(found) => resolve_at(b, &found, links + 1)?,
+                            None => next,
+                        },
                     },
                 };
             }
@@ -2077,6 +2104,45 @@ mod tests {
                     }
                 ));
             }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_entry_hides_the_same_name_in_its_other_unicode_form() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            let (one, two) = ("caf\u{e9}", "cafe\u{301}");
+            h.dir(b, &format!("files/{two}"));
+            h.file(b, &format!("files/{two}/a.txt"));
+            h.file(b, &format!("files/{one}.txt"));
+            h.file(b, &format!("glob/{two}.env"));
+            h.deny(
+                b,
+                json!([
+                    {"kind": "folder", "path": format!("~/files/{one}")},
+                    {"kind": "file", "path": format!("~/files/{two}.txt")},
+                    {"kind": "glob", "path": format!("~/glob/{one}*")},
+                ]),
+            );
+            let list = h.load(b);
+            for hidden in [
+                format!("files/{one}/a.txt"),
+                format!("files/{two}/a.txt"),
+                format!("files/{one}.txt"),
+                format!("files/{two}.txt"),
+                format!("glob/{two}.env"),
+            ] {
+                let at = h.home.join(&hidden);
+                assert!(list.refusal(b, &at).is_some(), "{hidden}");
+            }
+            assert!(list.refusal(b, &h.home.join("files/cafe/a.txt")).is_none());
+            // the folder entry names the folder that is on the disk
+            assert!(
+                list.user.iter().any(|e| e.path.ends_with(two)),
+                "{:?}",
+                list.user
+            );
         })
         .unwrap();
     }

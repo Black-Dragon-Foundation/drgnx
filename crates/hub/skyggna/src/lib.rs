@@ -29,6 +29,8 @@ mod timeline {
 
 pub mod adapters;
 pub mod agent;
+#[cfg(target_os = "linux")]
+pub mod agyguard;
 pub mod bisect;
 pub mod bisect_card;
 pub mod bisect_wire;
@@ -70,6 +72,8 @@ mod tests;
 mod tests_adapters;
 #[cfg(test)]
 mod tests_agent;
+#[cfg(all(test, target_os = "linux"))]
+mod tests_agyguard;
 #[cfg(test)]
 mod tests_bisect;
 #[cfg(test)]

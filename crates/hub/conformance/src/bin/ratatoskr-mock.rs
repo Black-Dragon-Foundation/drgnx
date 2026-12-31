@@ -61,12 +61,17 @@
 //!   test ends when it chooses). `--start-hold FILE` logs the start, then prints the listening line only once FILE
 //!   exists (a model that loads slowly: a start the test can cut).
 //!
-//! `llm` and `embed` end when `--parent` is gone.
+//! - `keyring --socket PATH [--log FILE] [--locked] [--no-entry] [--parent PID]` is a session bus of a test with one
+//!   made-up keyring entry, Antigravity CLI's (src/mock_keyring.rs).
+//!
+//! `llm`, `embed` and `keyring` end when `--parent` is gone.
 
 #[path = "../mock_acp/mod.rs"]
 mod mock_acp;
 #[path = "../mock_cloud/mod.rs"]
 mod mock_cloud;
+#[path = "../mock_keyring.rs"]
+mod mock_keyring;
 #[path = "../wait.rs"]
 mod wait;
 
@@ -102,6 +107,7 @@ fn main() {
         Some("hf") => hf(b, &args[1..]),
         Some("embed") => embed(b, &args[1..]),
         Some("http-serve") => http_serve(&args[1..]),
+        Some("keyring") => mock_keyring::run(b, &args[1..]),
         Some("cdp-drive") => cdp_drive(b, &args[1..]),
         _ => die(
             "usage: ratatoskr-mock embed [--dims N] [--log FILE] [--parent PID] | embed --as llama-server [--log FILE] [--dims N] [--perturb] [--selfcheck FILE] [--crash-once FILE] ARGS... | llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID] | llm --replay DIR [--speed N] [--misses FILE] [--parent PID] | proxy [--log FILE] | acp --as claude|codex|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] | cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET] [--podman PATH] [--log FILE] [--parent PID] | hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range] | http-serve PORT TEXT | cdp-drive URL...",

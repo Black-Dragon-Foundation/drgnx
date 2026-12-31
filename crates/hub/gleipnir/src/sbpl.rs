@@ -554,25 +554,42 @@ fn rule(action: &str, ops: &str, filter: &str, paths: &[&str]) -> Result<Option<
     Ok(Some(r))
 }
 
+/// PATH as its bytes can be written: as it is, and in the composed and the decomposed Unicode form where those differ
+/// (`é` as one letter, or `e` with a mark). The user sees one name; a rule compares bytes.
+fn unicode_forms(path: &str) -> Vec<String> {
+    use unicode_normalization::UnicodeNormalization as _;
+    let mut all = vec![path.to_owned()];
+    if !path.is_ascii() {
+        for other in [path.nfc().collect::<String>(), path.nfd().collect()] {
+            if !all.contains(&other) {
+                all.push(other);
+            }
+        }
+    }
+    all
+}
+
 /// A deny of `ops` on each path as `filter` and again as [`case_regex`], so it holds for every case of the path.
 fn deny_any_case(ops: &str, filter: &str, paths: &[&str]) -> Result<Option<String>, Refusal> {
     if paths.is_empty() {
         return Ok(None);
     }
     let mut r = format!("(deny {ops}");
-    for p in paths {
-        let re = case_regex(p, filter == "subpath");
-        // a path whose every-case form does not fit one Seatbelt string is refused by name, never left open
-        let re = quote(&re).map_err(|_| {
-            let short: String = p.chars().take(40).collect();
-            malformed(
-                format!(
-                    "sbpl: the any-case form of {short:?}… is longer than a Seatbelt string may be ({MAX_LITERAL} bytes)"
-                ),
-                None,
-            )
-        })?;
-        r.push_str(&format!("\n  ({filter} {})\n  (regex {re})", quote(p)?));
+    for entry in paths {
+        for p in unicode_forms(entry) {
+            let re = case_regex(&p, filter == "subpath");
+            // a path whose every-case form does not fit one Seatbelt string is refused by name, never left open. The
+            // whole entry is named, so that it can be shortened, or its folder listed
+            let re = quote(&re).map_err(|_| {
+                malformed(
+                    format!(
+                        "sbpl: {entry} is too long to be hidden: its any-case form is longer than a Seatbelt string may be ({MAX_LITERAL} bytes)"
+                    ),
+                    Some(Path::new(entry)),
+                )
+            })?;
+            r.push_str(&format!("\n  ({filter} {})\n  (regex {re})", quote(&p)?));
+        }
     }
     r.push(')');
     Ok(Some(r))
@@ -1846,6 +1863,29 @@ mod tests {
                 .any(|r| r.action == "allow" && !args(r, "regex").is_empty())
         );
         assert!(!p.contains("(?i)"));
+    }
+
+    #[test]
+    fn a_deny_holds_both_unicode_forms() {
+        let mut s = spec(Net::Shared);
+        s.hide = vec!["/w/task/caf\u{e9}".into()];
+        let p = try_prof(s, &mac()).unwrap();
+        for form in ["/w/task/caf\u{e9}", "/w/task/cafe\u{301}"] {
+            assert!(
+                p.contains(&format!("(subpath \"{form}\")")),
+                "{form:?}\n{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_too_long_entry_is_refused_by_its_name() {
+        let mut s = spec(Net::Shared);
+        let long = format!("/w/task/{}/end", "x".repeat(300));
+        s.hide = vec![long.clone().into()];
+        let refused = try_prof(s, &mac()).unwrap_err();
+        assert!(refused.message.contains(&long), "{}", refused.message);
+        assert_eq!(refused.path.as_deref(), Some(Path::new(&long)));
     }
 
     #[test]

@@ -12,6 +12,7 @@
 pub mod agents_cli;
 pub mod agents_kit;
 pub mod agents_run;
+pub mod agy_guard_cli;
 pub mod bridge;
 pub mod cli;
 pub mod client;

@@ -449,6 +449,8 @@ fn browser_plan(env: Vec<(String, String)>) -> las::LaunchPlan {
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
+        starts_apart: false,
     }
 }
 
@@ -532,10 +534,70 @@ fn lock_files_are_written_bound_or_refused() {
     .unwrap();
 }
 
-// [D] pure: the spec of an Antigravity CLI session, in both tiers, names no session bus: no variable with its address
-// and no socket for one.
+// [D] pure: Claude's adapter starts in an empty folder of the session that it reads and does not write, never in the
+// project, whose settings would change what `claude auth status` says there.
 #[test]
-fn an_antigravity_session_gets_no_session_bus() {
+fn a_claude_session_starts_apart_from_its_project() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        eitri::fs::create_dir_all(b, fx.p("wt")).unwrap();
+        let env = fx.env();
+        let ctx = context_for(b, &env, None);
+        let shape = SessionShape {
+            sid: "S4".into(),
+            cwd: fx.p("wt"),
+            write: vec![fx.p("wt")],
+            read: vec![],
+            net: crate::NetCell::ProviderOnly,
+            sockets: vec![],
+            browser: None,
+            resume: None,
+        };
+        let scratch = crate::scratch_dir(b, &env, "S4").unwrap();
+        let claude = hattr::profiles::AgentProfile {
+            name: "claude".into(),
+            command: vec!["/bin/sh".into()],
+            env: vec![],
+            mode: None,
+            ai: None,
+            model: None,
+            tracker_tools: None,
+            doc: None,
+            provider: Some(hattr::profiles::Provider::Claude),
+            job_safe: false,
+            acp_v2: None,
+            login: None,
+        };
+        let mut plan = las::plan(
+            &claude,
+            runstav::methods::matrix::Role::Chat,
+            &norn::matrix::Effective::default(),
+        );
+        plan.login_dir = None;
+        let (tier, target) = (Tier::Full, Target::LinuxBwrap);
+        let spec = session_spec(
+            b,
+            crate::On { b, tier, target },
+            &env,
+            &ctx,
+            &plan,
+            &shape,
+            &scratch,
+        )
+        .unwrap_or_else(|r| panic!("refused: {r}"))
+        .spec;
+        let start = scratch.join("start");
+        assert_eq!(spec.chdir, start);
+        assert!(spec.read.contains(&start) && !spec.write.contains(&start));
+        assert!(eitri::fs::read_dir(b, &start).unwrap().next().is_none());
+    })
+    .unwrap();
+}
+
+// [D] pure: the spec of an Antigravity CLI session, in both tiers, never names the user's session bus: with a key it
+// names no bus, and without one the only bus is the guard of its keyring entry, in the session's folder.
+#[test]
+fn an_antigravity_session_never_gets_the_users_session_bus() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         eitri::fs::create_dir_all(b, fx.p("wt")).unwrap();
@@ -573,10 +635,46 @@ fn an_antigravity_session_gets_no_session_bus() {
             &norn::matrix::Effective::default(),
         );
         plan.login_dir = None;
+        let keyless = las::plan(
+            &hattr::profiles::AgentProfile {
+                env: vec![],
+                ..agy.clone()
+            },
+            runstav::methods::matrix::Role::Chat,
+            &norn::matrix::Effective::default(),
+        );
         for (tier, target) in [
             (Tier::Full, Target::LinuxBwrap),
             (Tier::Reduced, Target::LinuxReduced),
         ] {
+            let guarded = session_spec(
+                b,
+                crate::On { b, tier, target },
+                &env,
+                &ctx,
+                &las::LaunchPlan {
+                    login_dir: None,
+                    ..keyless.clone()
+                },
+                &shape,
+                &scratch,
+            )
+            .unwrap_or_else(|r| panic!("refused: {r}"))
+            .spec;
+            let bus = run.join("secrets.sock");
+            let named: Vec<&str> = guarded
+                .env
+                .iter()
+                .filter(|(k, _)| k == "DBUS_SESSION_BUS_ADDRESS")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(
+                named,
+                [format!("unix:path={}", bus.display())],
+                "{target:?}"
+            );
+            assert!(guarded.sockets.contains(&bus), "{:?}", guarded.sockets);
+            assert!(!guarded.sockets.contains(&fx.p("run/bus")));
             let spec = session_spec(
                 b,
                 crate::On { b, tier, target },

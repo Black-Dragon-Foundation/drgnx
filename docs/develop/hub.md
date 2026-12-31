@@ -4601,17 +4601,29 @@ Rows: `test/conformance/mcp/`.
 
 ### No session reaches the user's keyring
 
-A session gets no session bus and no way to the Secret Service, and on macOS no Keychain service. The service gives a
-caller each item of an unlocked collection, and a proxy cannot bind a caller to one item: it reads a message's header,
-not its body, where the item paths are.
+A session never gets the user's session bus, and on macOS no Keychain service. The Secret Service gives a caller each
+item of an unlocked collection, and a proxy cannot bind a caller to one item: it reads a message's header, not its
+body, where the item paths are.
 
-Antigravity CLI keeps its Google sign-in there, so that sign-in does not work in a session. A profile of it starts only
-when its `env` gives a key (`las::no_sign_in`: `GEMINI_API_KEY`, `GOOGLE_API_KEY` or
-`GOOGLE_APPLICATION_CREDENTIALS`). Else `launch()` refuses the session with the reason, and `agents/profiles` says
-`no_sign_in` for the profile. Not tried with the real `agy`: that it works with the key alone.
+Antigravity CLI keeps its Google sign-in there, under one entry (service `gemini`, user name `antigravity`). A profile
+with no `GEMINI_API_KEY` in its `env` (`las::keyring_sign_in`, Linux only) gets a guard of that one entry, a process of
+its own (`drgnx agy-guard serve`, `skyggna::agyguard`): it answers the calls that `agy`'s keyring library makes, gives
+that entry and nothing else, and takes only a new secret for it (the renewal of the sign-in). The session's
+`DBUS_SESSION_BUS_ADDRESS` is its socket, `secrets.sock` in the session's folder. Only the `agy` that the hub started
+comes in, and nobody after the session's `session/new`, `resume`, `load` or `fork` is answered: the hub tells it
+`close` before the first prompt. It ends with the session's network, and when its input closes (a hub that dies).
 
-Rows: `dromi` `tests::an_antigravity_session_gets_no_session_bus`, `las` `tests::antigravity_needs_a_key_in_its_profile`,
-conformance `agents/agy-with-no-key-says-why`.
+Before a start the hub asks `drgnx agy-guard check`, which reads no secret; `launch()` refuses with the sentence of
+what it found (locked, no entry, no keyring), and `agents/profiles` says the same as `no_sign_in`. A profile with a key
+of another name, and on macOS a profile with no key, is refused (`las::no_sign_in`). The hub has no code that reads the
+sign-in. Not tried with the real `agy`.
+
+Limits: a command that Antigravity runs is in the same sandbox as `agy`. It can read the memory of `agy` there, and
+so reach the sign-in. A wall between them is not in v1.
+
+Rows: `dromi` `tests::an_antigravity_session_never_gets_the_users_session_bus`, `las`
+`tests::antigravity_signs_in_with_its_key_or_the_keyrings_entry`, `skyggna` `tests_agyguard`, conformance
+`agents/agy-signs-in-through-its-guard` and `agents/agy-with-no-key-says-why`.
 
 ### The session's provider proxy (`proxy.sock`)
 

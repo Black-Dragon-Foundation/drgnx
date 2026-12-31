@@ -2954,6 +2954,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "villa",
 ]
 
@@ -4667,6 +4668,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "urdr",
  "villa",
  "vordr",

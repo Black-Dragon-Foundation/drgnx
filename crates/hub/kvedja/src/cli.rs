@@ -248,6 +248,9 @@ pub enum Command {
         grammar: String,
         sha256: String,
     },
+    /// `agy-guard …`: the guard of the keyring entry of an Antigravity session (`crate::agy_guard_cli`), started by the
+    /// hub.
+    AgyGuard(crate::agy_guard_cli::AgyGuardCommand),
     /// `recording lint DIR…`: the secret lint over recorded runs (`crate::recording_cli`).
     Recording(crate::recording_cli::RecordingCommand),
     /// `store reset|restore …`: the user's door to a store file, with a backup first, never while a hub runs
@@ -659,6 +662,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         }
         "embed-worker" => embed_worker(&mut p).map(Command::EmbedWorker),
         "hrafn-parse" => hrafn_parse(&mut p),
+        "agy-guard" => crate::agy_guard_cli::parse(p.raw_args().map_err(e)?).map(Command::AgyGuard),
         "service" => {
             let name = p.value().map_err(e)?.to_string_lossy().into_owned();
             let dir = PathBuf::from(p.value().map_err(e)?);

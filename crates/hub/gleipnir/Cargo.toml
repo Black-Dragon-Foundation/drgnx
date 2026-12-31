@@ -27,6 +27,7 @@ villa.workspace = true
 annall.workspace = true
 stig.workspace = true  # the variable names a sandbox's environment is built from
 tracing.workspace = true
+unicode-normalization.workspace = true  # `sbpl`: a hidden name in both its Unicode forms
 draugr = { path = "../draugr", version = "0.1.0" }  # `bwrap --version` and the tests' children
 base64 = { workspace = true }  # the user's proxy's `Proxy-Authorization`
 hulda.workspace = true  # its secret
