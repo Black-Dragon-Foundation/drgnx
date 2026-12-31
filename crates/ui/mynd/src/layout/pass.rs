@@ -720,12 +720,16 @@ impl<'a> Pass<'a> {
                 }
             }
         }
-        // still too wide: the texts that may be cut give up what is over, first first, and last those that have only a
-        // share already
+        // still too wide: the texts that may be cut give up what is over, first first (in a row that keeps its first,
+        // last first), and last those that have only a share already
         if let Some(room) = c.w {
             let mut over = used(&hidden, &size) - room;
+            let first_kept = tree.get(b).is_some_and(|n| n.mods.first_kept);
             let mut order: Vec<(usize, &BlockId)> = kids.iter().enumerate().collect();
-            order.sort_by_key(|(i, _)| sizings[*i].share.is_some());
+            order.sort_by_key(|(i, _)| {
+                let turn = if first_kept { n - *i } else { *i };
+                (sizings[*i].share.is_some(), turn)
+            });
             for (i, k) in order {
                 if over <= 0.0 || hidden[i] || fill[i].is_some() || !sizings[i].cut {
                     continue;

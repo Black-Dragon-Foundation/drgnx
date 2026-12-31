@@ -183,7 +183,7 @@ impl Scm {
             commit,
             can_commit: !self.busy && !conflicts && self.data.total > 0,
             busy: self.busy,
-            error: self.error.clone(),
+            error: sentence(&self.error),
             none: if !self.none.is_empty() {
                 self.none.clone()
             } else if self.read {
@@ -212,6 +212,19 @@ fn marks_words(marked: &[String], all: bool) -> String {
         }
         many => format!("{} files still have conflict marks. {stage}", many.len()),
     }
+}
+
+/// WHY as a person reads it: a capital letter first and a full stop at the end.
+fn sentence(why: &str) -> String {
+    let mut rest = why.trim_end().chars();
+    let Some(first) = rest.next() else {
+        return String::new();
+    };
+    let mut said: String = first.to_uppercase().chain(rest).collect();
+    if !said.ends_with(['.', '!', '?']) {
+        said.push('.');
+    }
+    said
 }
 
 /// Seconds since the epoch, for the ages of the commits.
@@ -489,7 +502,11 @@ impl App {
                     }
                     Err(e) => {
                         s.error.clone_from(&e.1);
-                        self.command_failed_in(*os, id, &villa::Error::new(e.0, e.1.clone()));
+                        // said once: in the view while it shows, else in a notice
+                        if self.views.left_view(*os) != Some(self.side_doc(*os, DOC)) {
+                            let why = villa::Error::new(e.0, sentence(&e.1));
+                            self.command_failed_in(*os, id, &why);
+                        }
                     }
                 }
                 self.scm_refresh(root);

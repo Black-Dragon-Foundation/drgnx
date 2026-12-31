@@ -17,6 +17,7 @@ mod chrome_overrides;
 mod clipboard;
 mod code;
 mod completion;
+mod debug;
 mod displays;
 mod embedder;
 mod explorer;

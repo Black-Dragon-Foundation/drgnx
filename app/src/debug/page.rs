@@ -200,7 +200,7 @@ impl mynd::Present for Row {
     }
 }
 
-/// The title and, with a session, its toolbar.
+/// The title and, with a session, its toolbar on a row of its own: beside the title the buttons have no room.
 fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
     ui.view_head(move |ui| {
         ui.view_title(|_| "Run and Debug".to_owned());
@@ -208,11 +208,20 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
         ui.switch(
             move |r| h.get(r).state,
             |ui, state| {
-                let stopped = state == "stopped";
                 if state.is_empty() {
                     ui.icon_button(mynd::Icon("play"), "Start debugging", "debug.start");
-                    return;
                 }
+            },
+        );
+    });
+    ui.switch(
+        move |r| h.get(r).state,
+        |ui, state| {
+            if state.is_empty() {
+                return;
+            }
+            let stopped = state == "stopped";
+            ui.row(move |ui| {
                 if stopped {
                     ui.icon_button(mynd::Icon("play"), "Continue", "debug.continue");
                     ui.icon_button(mynd::Icon("redo-dot"), "Step over", "debug.step-over");
@@ -231,9 +240,13 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
                 }
                 ui.icon_button(mynd::Icon("rotate-ccw"), "Restart", "debug.restart");
                 ui.icon_button(mynd::Icon("square"), "Stop", "debug.stop");
-            },
-        );
-    });
+            })
+            .pad(Pad::xy(size::S2, 0.0))
+            .gap(Lp(size::TREE_GAP))
+            .height(Lp(size::TREE_ROW))
+            .centre();
+        },
+    );
     ui.when(
         move |r| !h.get(r).error.is_empty(),
         move |ui| {

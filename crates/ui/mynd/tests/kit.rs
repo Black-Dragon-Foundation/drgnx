@@ -198,6 +198,30 @@ fn the_title_of_a_head_is_cut_before_a_chip_or_a_button_leaves_it() {
     assert!(chips.0 < whole.0, "{chips:?}");
 }
 
+// Proves: in a tree's row with too little room what stands beside the name is cut first, and the name stays whole.
+#[test]
+fn a_tree_row_cuts_what_stands_beside_the_name_before_the_name() {
+    const NAME: &str = "solver.rs";
+    const FOLDER: &str = "src/a/folder/that/is/far/below";
+    let widths = |wide: f32| {
+        let all = boxes(move |ui| {
+            ui.column(move |ui| {
+                ui.tree_row(|ui| {
+                    ui.label(NAME).cut();
+                    ui.label(FOLDER).cut();
+                });
+            })
+            .width(Lp(wide));
+        });
+        let w = |t: &str| text(&all, t).rect.w.0;
+        (w(NAME), w(FOLDER))
+    };
+    let (name, folder) = widths(600.0);
+    let narrow = widths(140.0);
+    assert_eq!(narrow.0, name, "the name is cut before the folder");
+    assert!(narrow.1 < folder, "{narrow:?}");
+}
+
 #[test]
 fn only_a_link_that_can_be_pressed_is_a_link_to_the_pointer() {
     saman::entry(|b| {

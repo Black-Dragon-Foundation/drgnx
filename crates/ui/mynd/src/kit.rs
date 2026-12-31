@@ -378,10 +378,12 @@ impl Ui<'_> {
     pub fn command_button(&mut self, cmd: &str) -> BlockRef<'_> {
         self.button_any(cmd, None)
     }
-    /// A tree's row: indent, chevron column, icon, name, then the end column after a spacer.
+    /// A tree's row: indent, chevron column, icon, name, then the end column after a spacer. In too little room what
+    /// stands beside the name (a folder, a value, a branch) is cut before the name.
     pub fn tree_row(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         let mut b = self.row(f);
-        b.pad(Pad::xy(size::TREE_PAD, 0.0))
+        b.first_kept()
+            .pad(Pad::xy(size::TREE_PAD, 0.0))
             .gap(Lp(size::TREE_GAP))
             .height(Lp(size::TREE_ROW))
             .centre()
@@ -429,10 +431,11 @@ impl Ui<'_> {
         });
     }
 
-    /// A list's row (an icon, a name, what it is, a key at the end).
+    /// A list's row (an icon, a name, what it is, a key at the end). In too little room what it is goes before its name.
     pub fn list_row(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         let mut b = self.row(f);
-        b.pad(Pad::xy(size::S2, 0.0))
+        b.first_kept()
+            .pad(Pad::xy(size::S2, 0.0))
             .gap(Lp(size::S2))
             .height(Lp(size::LIST_ROW))
             .centre()

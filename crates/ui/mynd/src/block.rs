@@ -354,6 +354,8 @@ pub(crate) struct Mods {
     pub cut_at: Cut,
     /// The most of its row (0 to 1) that a block has while the row is too narrow for all of its blocks.
     pub share: Option<f32>,
+    /// A row whose first text that may be cut is cut last: the ones after it give up their room first.
+    pub first_kept: bool,
     /// The most width that a block of a row has when it has no width of its own.
     pub at_most: Option<Lp>,
     /// How high a line of words of several looks is; else as its letters say.

@@ -31,7 +31,8 @@ The editor has no hidden field yet, so it does not ask for a password.
 
 ## In a stop
 
-The file opens at the stopped line.
+The file opens at the stopped line. While a session runs, its buttons are on a row under the title of the view:
+continue or pause, the three steps, restart and stop.
 
 ### Values in the text
 
