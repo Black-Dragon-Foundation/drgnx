@@ -462,6 +462,18 @@ max = 2.0
 doc = "The app's zoom: 1.0 is 100 %, up to 2.0."
 
 [[setting]]
+name = "format.on-save"
+kind = "bool"
+default = false
+doc = "Format a file with its language server after each save and save it again. A server that does not answer never holds the save back. A change works at once."
+
+[[setting]]
+name = "format.on-save-languages"
+kind = "list"
+default = []
+doc = "The languages that are formatted on save when `format.on-save` is off, by their pack names."
+
+[[setting]]
 name = "editor.wrap"
 title = "Wrap long lines"
 group = "Editor"
@@ -488,10 +500,60 @@ reach = "app"
 unit = "lines"
 words = "scroll speed mouse"
 kind = "int"
-default = 5
-min = 1
+default = 0
+min = 0
 max = 30
-doc = "How many lines one notch of the mouse wheel moves a file, a list or another view. A change works at once."
+doc = "How many lines one notch of the mouse wheel moves a file, a list or another view; 0 moves as far as other programs of the desktop do (by the height of the view). A change works at once."
+
+[[setting]]
+name = "ui.scroll.glide"
+kind = "bool"
+default = true
+doc = "Scrolling glides: a notch of the wheel goes its way in a short time, and a touchpad runs on after the fingers lift. Off: a notch jumps and the text stops with the fingers. A change works at once."
+
+[[setting]]
+name = "completion.list"
+kind = "str"
+default = "typing"
+doc = "When the list of completions opens: `typing` while you type, `key` only at its key. A change works at once."
+
+[[setting]]
+name = "completion.enter"
+kind = "str"
+default = "chosen"
+doc = "When Enter takes the marked row of the list of completions: `chosen` only after you moved in the list, `always` at each time."
+
+[[setting]]
+name = "completion.ai"
+kind = "bool"
+default = false
+doc = "AI text at the cursor from a model on this machine, while you type. Off until you turn it on."
+
+[[setting]]
+name = "completion.ai-tokens"
+kind = "int"
+default = 3000
+doc = "The most tokens of a question for AI text."
+
+[[setting]]
+name = "completion.ai-first-tokens"
+kind = "int"
+default = 1200
+doc = "The most tokens of the first question for AI text at a new place: a shorter question answers sooner."
+
+[[setting]]
+name = "completion.prose"
+kind = "bool"
+default = false
+doc = "The list of completions opens while you type also in Markdown and plain text."
+
+[[setting]]
+name = "ui.scroll.glide-time"
+kind = "int"
+default = 150
+min = 0
+max = 1000
+doc = "How long a notch of the wheel glides, in milliseconds; 0 jumps. A change works at once."
 
 [[setting]]
 name = "ui.scroll.touchpad-speed"
@@ -500,10 +562,10 @@ group = "Workbench"
 reach = "app"
 words = "scroll speed"
 kind = "float"
-default = 1.5
+default = 1.0
 min = 0.1
 max = 10.0
-doc = "How far a file, a list or another view moves for the movement of your fingers on a touchpad: 1.0 is as far as the fingers go. A change works at once."
+doc = "How far a file, a list or another view moves for the movement of your fingers on a touchpad: 1.0 is as far as in other programs of the desktop, 2.0 twice as far. A change works at once."
 
 [[setting]]
 name = "ui.theme"
@@ -624,6 +686,13 @@ reach = "project"
 kind = "list"
 default = []
 doc = "Language packs, by name, that the strip over a text does not ask to install. In a project's own file it counts for that project: Not for this project writes it there."
+
+[[setting]]
+name = "packs.off"
+kind = "list"
+default = []
+doc = "Extensions that are turned off, by id. In a project's own file it counts for that project: Turn off in this project writes it there."
+
 [[setting]]
 name = "agents.panel.group-after"
 title = "Group agents after"

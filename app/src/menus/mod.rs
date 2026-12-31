@@ -20,7 +20,8 @@ use crate::chrome::LayerKind;
 use crate::frame::{App, Changed};
 use crate::models::{Keep, order};
 use at::Found;
-use place::{At, MOVED};
+pub(crate) use place::At;
+use place::MOVED;
 pub(crate) use rows::{NOTHING_SELECTED, READ_ONLY, Row, Target, nothing_to_compare, takes_tab};
 
 /// The document, the group of its rows, and the tag of its list.
@@ -160,6 +161,21 @@ impl Menus {
         self.shown = rows.len();
     }
 
+    /// Row MARK of a list that takes no key is lit, strongly when the user chose it.
+    fn light_at(&self, e: &mut Engine, mark: Option<usize>, chosen: bool) {
+        let lit = if chosen {
+            State::MenuOn
+        } else {
+            State::MenuHover
+        };
+        e.write(Origin::Model, |w| {
+            for (i, o) in self.items.iter().take(self.shown).enumerate() {
+                let now = Keep((mark == Some(i)).then_some(lit));
+                o.update(w, |m| m.lit = now);
+            }
+        });
+    }
+
     /// The marked row is drawn so.
     fn light(&self, e: &mut Engine) {
         let Some(open) = &self.open else { return };
@@ -231,6 +247,7 @@ fn step(at: Option<usize>, n: usize, up: bool) -> usize {
 impl App {
     /// The one way to put WHAT over window OS: the menu ends, and so does another layer that was there.
     pub(crate) fn lay_over(&mut self, os: u64, what: LayerKind) {
+        self.complete_close(os);
         self.close_menu_of(os, Why::Replaced);
         if what != LayerKind::Letters {
             self.end_tiles();
@@ -311,6 +328,7 @@ impl App {
 
     /// The menu of FOUND opens at AT over window OS.
     fn open_menu(&mut self, b: &saman::Blocking, os: u64, found: Found, at: At) -> Changed {
+        self.complete_close(os);
         let rows = self.rows_on(os, &found.on);
         let rows = rows::with_acts(found.on.place(), rows);
         if rows.is_empty() {
@@ -328,7 +346,7 @@ impl App {
         let rect = place::place(at, size, self.palette_area(os), &reds);
         let press = match at {
             At::Pointer(at) => Some(at),
-            At::Row(_) | At::Thing(_) => None,
+            At::Row(_) | At::Thing(_) | At::Over(_) => None,
         };
         let under = press.filter(|p| rect.contains(*p)).and_then(|p| {
             let y = p.1.0 - rect.y.0;
@@ -357,6 +375,43 @@ impl App {
         docs.hover(os, None);
         // it is there from now, not from the next frame: the next key is for it
         docs.sync(&mut self.engine);
+        self.all_dirty()
+    }
+
+    /// ROWS stand under CARET in window OS as a list that takes no key (`app::complete`), MARK of them lit. False when
+    /// a menu is there, or it cannot be drawn.
+    pub(crate) fn show_list(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        rows: &[MenuRow],
+        at: At,
+        mark: Option<usize>,
+        chosen: bool,
+    ) -> bool {
+        if self.menus.open.is_some() {
+            return false;
+        }
+        let size = self.menu_size(b, os, rows);
+        let rect = place::place(at, size, self.palette_area(os), &[]);
+        self.menus.write(&mut self.engine, rows);
+        self.menus.light_at(&mut self.engine, mark, chosen);
+        self.docs.close_menu(&mut self.engine, os);
+        if let Err(e) = self.docs.open_menu(&mut self.engine, os, rect) {
+            tracing::warn!("the list could not be opened: {e}");
+            return false;
+        }
+        self.docs.documents().sync(&mut self.engine);
+        true
+    }
+
+    /// The list of [`App::show_list`] goes away.
+    pub(crate) fn hide_list(&mut self, os: u64) -> Changed {
+        if self.menus.open.is_some() {
+            return Changed::Nothing;
+        }
+        self.docs.close_menu(&mut self.engine, os);
+        self.docs.documents().sync(&mut self.engine);
         self.all_dirty()
     }
 
@@ -407,6 +462,9 @@ impl App {
 
     /// Row I of the menu of window OS runs on what the menu is about. One that cannot run does nothing, and the menu stays.
     fn menu_run(&mut self, b: &saman::Blocking, os: u64, i: usize) -> Changed {
+        if self.completing(os) {
+            return self.complete_take(b, os, Some(i));
+        }
         let open = self.menus.open.as_ref().filter(|o| o.os == os);
         let row = open.and_then(|o| Some((o.on.clone(), o.rows.get(i)?.clone())));
         let Some((on, row)) = row.filter(|(_, r)| r.off.is_none()) else {
@@ -462,6 +520,8 @@ impl App {
     /// when no menu takes the press.
     pub(crate) fn menu_pressed(&mut self, os: u64, at: WindowPos) -> Option<Changed> {
         self.menus.swallow = None;
+        self.complete_pressed(os, at);
+        self.code_pressed(os, at);
         if !self.menu_over(os) {
             // a press in another window does there what it always does
             self.close_menu(Why::Left);

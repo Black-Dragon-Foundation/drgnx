@@ -21,6 +21,8 @@ pub(crate) enum At {
     Row(LpRect),
     /// The same with the start of the menu under the start of the thing.
     Thing(LpRect),
+    /// Over the thing, with its start over the start of the thing; under it where there is no room.
+    Over(LpRect),
 }
 
 fn rect(x: f32, y: f32, (w, h): (f32, f32)) -> LpRect {
@@ -36,6 +38,16 @@ pub(super) fn place(at: At, size: (f32, f32), window: (f32, f32), reds: &[(f32, 
     let into = |x: f32, y: f32| (x.clamp(EDGE, last.0), y.clamp(EDGE, last.1));
     let (px, py) = match at {
         At::Pointer((x, y)) => (x.0, y.0),
+        At::Over(r) => {
+            let over = r.y.0 - UNDER - size.1;
+            let y = if over < EDGE {
+                r.y.0 + r.h.0 + UNDER
+            } else {
+                over
+            };
+            let (x, y) = into(r.x.0, y);
+            return rect(x, y, size);
+        }
         At::Row(r) | At::Thing(r) => {
             let x = match at {
                 At::Row(_) => r.x.0 + IN,

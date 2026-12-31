@@ -1,4 +1,4 @@
-{"scenario": "extensions/an-agent-cannot-install", "requires": ["v1", "test-hooks"], "doc": "A fresh hub of a build with no list has no extension. An agent reads the shelf and can neither install, update, remove, refresh nor stop. The user's install with no list is refused with words."}
+{"scenario": "extensions/an-agent-cannot-install", "requires": ["v1", "test-hooks"], "doc": "A fresh hub of a build with no list has no extension. An agent reads the shelf and a page, and can neither install, update, remove, refresh, stop, go back, read an address nor add one. The user's install with no list is refused with words."}
 {"do": "root"}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
 {"do": "connect", "conn": "c", "hub": "h"}
@@ -19,5 +19,13 @@
 {"do": "expect", "conn": "a", "json": {"id": 7, "error": {"code": "not-allowed"}}}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "extensions/install", "params": {"ids": ["rust"]}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "error": {"code": "invalid-params"}}}
+{"do": "send", "conn": "a", "json": {"id": 9, "method": "extensions/inspect", "params": {"address": "https://example.org/far"}}}
+{"do": "expect", "conn": "a", "json": {"id": 9, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 10, "method": "extensions/add", "params": {"address": "https://example.org/far", "commit": "0123456789012345678901234567890123456789", "hash": "0", "endings": []}}}
+{"do": "expect", "conn": "a", "json": {"id": 10, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 11, "method": "extensions/back", "params": {"id": "rust"}}}
+{"do": "expect", "conn": "a", "json": {"id": 11, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 12, "method": "extensions/page", "params": {"id": "rust"}}}
+{"do": "expect", "conn": "a", "json": {"id": 12, "error": {"code": "invalid-params"}}}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}

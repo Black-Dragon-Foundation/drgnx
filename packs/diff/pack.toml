@@ -1,0 +1,17 @@
+# The language part of the Diff and patch extension.
+schema = 1
+summary = "Diff and patch support"
+
+[files]
+extensions = ["diff", "patch"]
+
+[[grammars]]
+name = "diff"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-diff"
+commit = "3f1a49f4033c037654cae6c5826d0d4a447f53cc"
+tree_sha256 = "a26dd1b2390174385f24bb6594f46113f8ffc9af23b611f9e1eb2ccfbad1f6b1"
+src = "src"
+required = true
+
+[mode]
+generic = true

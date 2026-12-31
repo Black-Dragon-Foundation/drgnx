@@ -1,0 +1,22 @@
+# The language part of the Just extension.
+schema = 1
+summary = "Just support"
+
+[files]
+extensions = ["just"]
+names = ["justfile", "Justfile", ".justfile"]
+
+[[grammars]]
+name = "just"
+repo = "https://github.com/casey/tree-sitter-just"
+commit = "5685543a6e64f66335e25518c9ae8ffa1dae3d01"
+tree_sha256 = "85ffc69269ff620c53b4b3cf4440e5190870f34385a8b2e041b43f4386e36114"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

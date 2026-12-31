@@ -78,6 +78,25 @@ pub struct ActionsParams {
     pub end_column: u32,
 }
 
+/// `lsp/rename`'s params. Without a `name`: whether the thing at the place can be renamed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameParams {
+    pub root: AbsPath,
+    pub path: AbsPath,
+    pub line: u32,
+    pub column: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// A file that edits are for, and the mark of the text that the server read of it (`eitri::text_mark`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct FileVersion {
+    pub path: String,
+    pub mark: String,
+}
+
 /// `lsp/hold`'s params: an open file keeps its server from ending for no use.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -127,8 +146,42 @@ pub struct Item {
     pub label: String,
     pub detail: Option<String>,
     pub insert: String,
+    /// What kind of thing it is, in words.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// The text that the typed part is compared with, and the one that the rows are ordered by, when not the label.
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    /// The server would mark this row.
+    #[serde(default)]
+    pub preselect: bool,
+    #[serde(default)]
+    pub deprecated: bool,
+    /// What `insert` takes the place of; none: the word before the cursor.
+    #[serde(default)]
+    pub range: Option<Span>,
+    /// What it changes besides (an import), all or none.
+    #[serde(default)]
+    #[schemars(length(max = 100_000))]
+    pub edits: Vec<TextEdit>,
+    #[serde(default)]
+    pub doc: Option<String>,
     /// What `lsp/resolve` takes back.
     pub resolve: serde_json::Value,
+    /// The places of a snippet in `insert`, in the order of Tab: stop 1, 2, ..., 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 257))]
+    pub places: Vec<SnippetPlace>,
+}
+
+/// A place of a snippet: the characters `at..at + len` of the inserted text. Places of one stop get the same letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct SnippetPlace {
+    pub stop: u32,
+    pub at: u32,
+    pub len: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -136,7 +189,12 @@ pub struct Item {
 pub struct Action {
     pub title: String,
     pub kind: Option<String>,
+    /// All the edits of the action, never a part of them.
+    #[schemars(length(max = 100_000))]
     pub edits: Vec<TextEdit>,
+    /// Why it has no edits: it is not to be applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// The answer of a question. It has the field of what was asked; a list ends at 256 entries, and then `cut` is true.
@@ -151,6 +209,9 @@ pub struct LspAnswer {
     pub not_seen: Vec<String>,
     #[serde(default)]
     pub cut: bool,
+    /// Of a completion: the client asks again when more is typed.
+    #[serde(default)]
+    pub incomplete: bool,
     #[serde(default)]
     pub places: Vec<Span>,
     #[serde(default)]
@@ -163,12 +224,20 @@ pub struct LspAnswer {
     pub signature: Option<u64>,
     #[serde(default)]
     pub parameter: Option<u64>,
+    /// The words of the active parameter of the active signature.
+    #[serde(default)]
+    pub argument: Option<String>,
     #[serde(default)]
     pub problems: Vec<Problem>,
     #[serde(default)]
+    #[schemars(length(max = 100_000))]
     pub edits: Vec<TextEdit>,
     #[serde(default)]
     pub actions: Vec<Action>,
+    /// Of a rename: each file of `edits` as the server read it. One that changed since then takes no edit of any.
+    #[serde(default)]
+    #[schemars(length(max = 100_000))]
+    pub versions: Vec<FileVersion>,
 }
 
 /// A server that was asked for.
@@ -278,6 +347,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false, program: Free,
             doc: "the server's actions for a range, each with its edits; nothing is written",
+        ),
+        method!(
+            "lsp/rename", LspRename(RenameParams) -> LspAnswer,
+            size: Small,
+            classes: [User], writes: false, program: Free,
+            doc: "the edits that would rename the thing at a place in every file, or none of them; nothing is written",
         ),
         method!(
             "lsp/hold", LspHold(HoldParams) -> Taken,

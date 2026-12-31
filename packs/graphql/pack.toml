@@ -1,0 +1,21 @@
+# The language part of the GraphQL extension.
+schema = 1
+summary = "GraphQL support"
+
+[files]
+extensions = ["graphql", "gql"]
+
+[[grammars]]
+name = "graphql"
+repo = "https://github.com/joowani/tree-sitter-graphql"
+commit = "53ca05c707af1d1d01185452378006881815a203"
+tree_sha256 = "23a8c6da4d5bf570069d325f792e06e735be93cceaab191cae79191da7430955"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

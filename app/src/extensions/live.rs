@@ -390,6 +390,8 @@ mod tests {
             needs_compiler: false,
             reason: (state == ShelfState::Failed).then(|| "no answer".to_owned()),
             address: None,
+            asks_more: None,
+            got: None,
         }
     }
 

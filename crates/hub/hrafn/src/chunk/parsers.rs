@@ -82,6 +82,20 @@ pub struct ParserSet {
     version: u64,
 }
 
+/// The stack of the thread on which this process parses a text that a parse worker read: not smaller than the
+/// worker's, so a text that the worker lived through cannot overflow here.
+const PARSE_STACK: usize = 64 << 20;
+
+/// WORK on a thread with [`PARSE_STACK`]; none when the thread did not start or did not end well.
+pub(crate) fn on_parse_stack<T: Send + 'static>(
+    b: &saman::Blocking,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let thread =
+        saman::spawn_thread_with_stack("grammar-parse", Some(PARSE_STACK), move |_| work());
+    saman::join(b, thread.ok()?).ok()
+}
+
 /// A launcher for a set with no fetched pack: it has nothing to start.
 struct NoLaunch;
 
@@ -162,6 +176,34 @@ impl ParserSet {
     ) -> Option<T> {
         let kind = registry::langs().iter().position(|l| *l == lang)?;
         self.pool.as_ref()?.with(b, kind, step)
+    }
+
+    /// Whether a parse worker reads TEXT of LANG and lives (task bl-x2trc); SHAPE asks also for a tree shaped like
+    /// code. This process parses a text of an action only after a yes. A set with no workers (a tool, a test) has
+    /// nothing to ask. `Err` says why not.
+    pub(crate) fn probe(
+        &self,
+        b: &saman::Blocking,
+        lang: Lang,
+        text: &str,
+        shape: bool,
+    ) -> Result<(), String> {
+        match self.with_worker(b, lang, |w| w.probe(b, text, shape)) {
+            None | Some(Ok(())) => Ok(()),
+            Some(Err(e)) => Err(e.to_string()),
+        }
+    }
+
+    /// TEXT's tree in LANG, parsed here, for a set with no workers; none for the hub's set, whose grammars read a
+    /// text in their own processes.
+    pub fn tree_without_workers(&self, lang: Lang, text: &str) -> Option<tree_sitter::Tree> {
+        if self.pool.is_some() {
+            return None;
+        }
+        let language = crate::structural::language(self, lang)?;
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).ok()?;
+        parser.parse(text, None)
     }
 
     /// The workers of the built-in kind LANG with its number in them, for a caller that asks them after this call.

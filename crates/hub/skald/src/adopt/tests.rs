@@ -1,0 +1,231 @@
+use super::*;
+use std::path::PathBuf;
+
+/// A release folder, a config and a data folder under ROOT.
+fn places(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    (root.join("release"), root.join("config"), root.join("data"))
+}
+
+/// The languages that a release had in its binary (xtask/runner-bundle.sh copies these).
+const HAD: [&str; 30] = [
+    "c",
+    "cpp",
+    "csharp",
+    "css",
+    "dart",
+    "dockerfile",
+    "elisp",
+    "elixir",
+    "go",
+    "haskell",
+    "html",
+    "java",
+    "javascript",
+    "json",
+    "kotlin",
+    "lua",
+    "markdown",
+    "php",
+    "python",
+    "ruby",
+    "rust",
+    "shell",
+    "sql",
+    "swift",
+    "terraform",
+    "toml",
+    "tsx",
+    "typescript",
+    "yaml",
+    "zig",
+];
+
+/// The release with the texts of those, as they are.
+fn release(b: &saman::Blocking, at: &Path) {
+    for (name, folder) in crate::builtin::FOLDERS
+        .iter()
+        .filter(|(name, _)| HAD.contains(name))
+    {
+        for (file, text) in *folder {
+            let path = at.join(TEXTS).join(name).join(file);
+            eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+            eitri::fs::write(b, path, text).unwrap();
+        }
+    }
+}
+
+fn old_lock(b: &saman::Blocking, config: &Path, rest: &str) {
+    eitri::fs::create_dir_all(b, config).unwrap();
+    eitri::fs::write(b, config.join(lock::FILE), format!("schema = 1\n{rest}")).unwrap();
+}
+
+#[test]
+fn each_of_30_languages_keeps_its_server_and_adapter() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        old_lock(b, &config, "");
+        compare(b, &data, &config, &from).unwrap();
+        let record = store::read(b, &config).unwrap();
+        let installed = store::installed(b, &data, &record);
+        assert_eq!(installed.len(), HAD.len());
+        let had = crate::builtin::manifests()
+            .iter()
+            .filter(|m| HAD.contains(&m.pack.as_str()));
+        for built_in in had {
+            let now = installed.iter().find(|i| i.manifest.pack == built_in.pack);
+            let now = &now
+                .unwrap_or_else(|| panic!("{} is lost", built_in.pack))
+                .manifest;
+            assert_eq!(now.servers, built_in.servers, "{}", built_in.pack);
+            assert_eq!(now.adapters, built_in.adapters, "{}", built_in.pack);
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_fresh_install_takes_nothing() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        assert!(compare(b, &data, &config, &from).unwrap().is_empty());
+        assert!(store::read(b, &config).unwrap().extensions.is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_way_back_keeps_every_language() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        old_lock(b, &config, "");
+        compare(b, &data, &config, &from).unwrap();
+        let first = store::read(b, &config).unwrap();
+        // the older release changed nothing: the next start of the newer one does nothing
+        assert!(compare(b, &data, &config, &from).unwrap().is_empty());
+        assert_eq!(store::read(b, &config).unwrap(), first);
+        // the older release removed one
+        old_lock(b, &config, "removed_packs = [\"yaml\"]\n");
+        let changed = compare(b, &data, &config, &from).unwrap();
+        assert_eq!(changed, BTreeSet::from(["yaml".to_owned()]));
+        let record = store::read(b, &config).unwrap();
+        assert!(record.get("yaml").is_none());
+        assert_eq!(record.extensions.len(), first.extensions.len() - 1);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_language_added_in_the_old_release_comes_over() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        old_lock(b, &config, "");
+        compare(b, &data, &config, &from).unwrap();
+        // removed in the newer release: it stays away while the older one says nothing new of it
+        let mut record = store::read(b, &config).unwrap();
+        record.remove("lua");
+        store::write(b, &config, &record).unwrap();
+        old_lock(b, &config, "removed_packs = [\"yaml\"]\n");
+        compare(b, &data, &config, &from).unwrap();
+        assert!(store::read(b, &config).unwrap().get("lua").is_none());
+        old_lock(b, &config, "[[packs]]\nname = \"lua\"\nwanted = true\n");
+        compare(b, &data, &config, &from).unwrap();
+        assert!(store::read(b, &config).unwrap().get("lua").is_some());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_stop_in_the_move_loses_nothing() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        old_lock(b, &config, "");
+        compare(b, &data, &config, &from).unwrap();
+        let whole = store::read(b, &config).unwrap();
+        // a stop before the record was written: the folders are there, the record is not
+        eitri::fs::remove_file(b, config.join(store::FILE)).unwrap();
+        compare(b, &data, &config, &from).unwrap();
+        assert_eq!(store::read(b, &config).unwrap(), whole);
+    })
+    .unwrap();
+}
+
+/// The release brings the texts of its own pins only (docs/develop/packs.md): a parser at an older commit stays
+/// behind, also when its library is whole. The language keeps its text.
+#[test]
+fn a_parser_of_an_older_commit_does_not_come_over() {
+    // the YAML parser of the releases before, which wrote past the runtime's buffer
+    const OLDER: &str = "b733d3f5f5005890f324333dd57e1f0badec5c87";
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        let lib = registry::lib_path(&data.join("grammars"), "yaml", OLDER);
+        eitri::fs::create_dir_all(b, lib.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &lib, b"made").unwrap();
+        let sum = job::sha256(b"made");
+        old_lock(
+            b,
+            &config,
+            &format!(
+                "[[grammars]]\nname = \"yaml\"\ncommit = \"{OLDER}\"\nlib_sha256 = \"{sum}\"\n"
+            ),
+        );
+        compare(b, &data, &config, &from).unwrap();
+        let record = store::read(b, &config).unwrap();
+        assert!(record.get("yaml").unwrap().parsers.is_empty());
+        let installed = store::installed(b, &data, &record);
+        let yaml = installed
+            .iter()
+            .find(|i| i.manifest.pack == "yaml")
+            .unwrap();
+        let built_in = crate::builtin::get("yaml").unwrap();
+        assert_eq!(yaml.manifest.grammars, built_in.grammars);
+        // the old library stays for the older release
+        assert!(eitri::fs::exists(b, &lib).unwrap());
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_move_downloads_nothing_and_takes_only_a_library_with_its_hash() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        let rust = crate::builtin::get("rust").unwrap();
+        let commit = rust.grammars[0].commit.clone().unwrap();
+        let lib = registry::lib_path(&data.join("grammars"), "rust", &commit);
+        eitri::fs::create_dir_all(b, lib.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &lib, b"made").unwrap();
+        let row = |sum: &str| {
+            format!(
+                "[[grammars]]\nname = \"rust\"\ncommit = \"{commit}\"\nlib_sha256 = \"{sum}\"\n"
+            )
+        };
+        old_lock(b, &config, &row("0"));
+        compare(b, &data, &config, &from).unwrap();
+        let parsers = |b| {
+            store::read(b, &config)
+                .unwrap()
+                .get("rust")
+                .unwrap()
+                .parsers
+                .len()
+        };
+        assert_eq!(parsers(b), 0);
+        old_lock(b, &config, &row(&job::sha256(b"made")));
+        compare(b, &data, &config, &from).unwrap();
+        assert_eq!(parsers(b), 1);
+    })
+    .unwrap();
+}

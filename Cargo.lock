@@ -9007,6 +9007,7 @@ dependencies = [
  "proptest",
  "raun",
  "rayon",
+ "regex",
  "saman",
  "stig",
  "stund",

@@ -208,6 +208,7 @@ fn python_before_3_12_gets_labelled_candidates() {
             );
             // a plain name, augmented assignments included
             let c = origin::candidates(
+                b,
                 &crate::test_set(b),
                 &[("/p/a.py".into(), "x = 1\ny = x\nx += 2\n".into())],
                 "x",
@@ -313,9 +314,10 @@ fn a_js_files_stores_name_their_target_reads_and_pure_value() {
         let files = vec![("/p/stock.js".to_owned(), text.to_owned())];
         let lang = origin::lang_of("/p/stock.js").unwrap();
         let got: Vec<(u32, String, Vec<String>, Option<String>)> =
-            origin::stores(&crate::test_set(b), lang, &files, "shortfall")
+            origin::stores(b, &crate::test_set(b), lang, &files, "shortfall")
                 .into_iter()
                 .chain(origin::stores(
+                    b,
                     &crate::test_set(b),
                     lang,
                     &files,
@@ -337,7 +339,7 @@ fn a_js_files_stores_name_their_target_reads_and_pure_value() {
             ]
         );
         // a call is never logged again: no value, only what it reads
-        let item = origin::stores(&crate::test_set(b), lang, &files, "item");
+        let item = origin::stores(b, &crate::test_set(b), lang, &files, "item");
         assert_eq!(item.len(), 1, "{item:?}");
         assert_eq!((item[0].line, item[0].pure.clone()), (10, None));
     })
@@ -352,7 +354,7 @@ fn a_cpp_files_stores_are_declarations_and_assignments() {
     let lang = origin::lang_of("/p/m.cpp").unwrap();
     assert_eq!(lang, hrafn::Lang::parse("cpp"));
     let got: Vec<(u32, Vec<String>, Option<String>)> =
-        origin::stores(&crate::test_set(b), lang, &files, "x")
+        origin::stores(b, &crate::test_set(b), lang, &files, "x")
             .into_iter()
             .map(|s| (s.line, s.operands, s.pure))
             .collect();
@@ -375,7 +377,7 @@ fn a_csharp_files_stores_are_declarations_and_assignments() {
     let lang = origin::lang_of("/p/M.cs").unwrap();
     assert_eq!(lang, hrafn::Lang::parse("csharp"));
     let got: Vec<(u32, Vec<String>, Option<String>)> =
-        origin::stores(&crate::test_set(b), lang, &files, "x")
+        origin::stores(b, &crate::test_set(b), lang, &files, "x")
             .into_iter()
             .map(|s| (s.line, s.operands, s.pure))
             .collect();
@@ -397,7 +399,7 @@ fn a_go_files_stores_are_assignments_and_short_declarations() {
     let files = vec![("/p/m.go".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/m.go").unwrap();
     let got: Vec<(u32, Vec<String>, Option<String>)> =
-        origin::stores(&crate::test_set(b), lang, &files, "x")
+        origin::stores(b, &crate::test_set(b), lang, &files, "x")
             .into_iter()
             .map(|s| (s.line, s.operands, s.pure))
             .collect();

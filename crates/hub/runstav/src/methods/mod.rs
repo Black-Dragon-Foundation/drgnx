@@ -10,6 +10,7 @@ pub mod agent_talk;
 pub mod agents;
 pub mod bus;
 pub mod comments;
+pub mod complete;
 pub mod config;
 pub mod coord;
 pub mod debug;
@@ -604,7 +605,11 @@ params! {
     ExtensionsRefresh(Empty),
     ExtensionsMissing(shelf::ProjectParams),
     ExtensionsInstall(shelf::ShelfInstall),
-    ExtensionsUpdate(shelf::ShelfId),
+    ExtensionsUpdate(shelf::ShelfUpdate),
+    ExtensionsInspect(shelf::ShelfInspect),
+    ExtensionsAdd(shelf::ShelfAdd),
+    ExtensionsPage(shelf::ShelfId),
+    ExtensionsBack(shelf::ShelfId),
     ExtensionsRemove(shelf::ShelfId),
     ExtensionsStop(Empty),
     LspDefinition(lsp::PlaceParams),
@@ -616,6 +621,9 @@ params! {
     LspDiagnostics(lsp::FileParams),
     LspFormat(lsp::FormatParams),
     LspActions(lsp::ActionsParams),
+    LspRename(lsp::RenameParams),
+    CompleteText(complete::TextParams),
+    CompleteCancel(Empty),
     LspHold(lsp::HoldParams),
     ServersList(Empty),
     ServersStart(lsp::ServerParams),
@@ -755,6 +763,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(packs::methods());
     v.extend(shelf::methods());
     v.extend(lsp::methods());
+    v.extend(complete::methods());
     v.extend(plugins::methods());
     v.extend(history::methods());
     v.extend(review::methods());

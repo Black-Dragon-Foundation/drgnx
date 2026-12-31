@@ -11,7 +11,7 @@ use crate::block::{BlockId, Kind};
 use crate::host::Documents;
 use crate::layout::LpRect;
 
-use super::{Seen, Source, Start, ViewModel};
+use super::{Seen, Source, Start, Under, ViewModel};
 
 /// How many lines above and below the old place are looked at to find a line again: the UI thread looks.
 const NEAR: usize = 500;
@@ -259,19 +259,66 @@ impl Documents {
         }
     }
 
-    /// The wheel over view V: PX logical px, or LINES rows; whether it moved. A touchpad's part of a line is kept for
-    /// the next step.
+    /// The wheel over view V: PX logical px and LINES rows more, down when positive; whether what it shows moved. The
+    /// view stands at any device pixel; at the first and the last row it stands on a whole one.
     pub(crate) fn wheel_view(&mut self, v: Obj<ViewModel>, px: f32, lines: f32) -> bool {
+        let Some((seen, was)) = self.rows_now(v) else {
+            return false;
+        };
+        let held = self.text.panes.get(&v.key()).map(|p| p.under);
+        let Some(held) = held else {
+            return false;
+        };
+        let held = if held.top == was { held.px } else { 0.0 };
+        let lh = seen.line_h.max(1.0);
+        let all = held + lines * lh + px;
+        let mut rows = (all / lh).floor();
+        let mut rest = all - rows * lh;
+        // a sum of floats just under a whole row is that row
+        if lh - rest < 0.01 {
+            rows += 1.0;
+            rest = 0.0;
+        }
+        let last = seen.total.saturating_sub(seen.rows);
+        let to = (was as i64).saturating_add(rows as i64);
+        if to < 0 {
+            rest = 0.0;
+        }
+        let to = u64::try_from(to.max(0)).unwrap_or(0);
+        if to >= last {
+            rest = 0.0;
+        }
+        let to = to.min(last);
+        self.end_target(v);
+        let rowed = self.scroll_to_row(v, i64::try_from(to).unwrap_or(i64::MAX));
+        let head = self.main_head(v);
         let Some(p) = self.text.panes.get_mut(&v.key()) else {
-            return false;
+            return rowed;
         };
-        let Some(seen) = p.seen else {
-            return false;
+        let dots = |px: f32| (px / seen.px).round();
+        let moved = rowed || dots(rest) != dots(held);
+        p.under = Under {
+            px: rest,
+            top: to,
+            head,
         };
-        let all = p.wheel_rest + lines + px / seen.line_h.max(1.0);
-        let whole = all.trunc();
-        p.wheel_rest = all - whole;
-        whole != 0.0 && self.scroll_view(v, ScrollBy::Lines(whole as i64))
+        moved
+    }
+
+    /// The height of a row of view V and of the view, as the last frame drew them.
+    pub(crate) fn view_sizes(&self, v: Obj<ViewModel>) -> Option<(f32, f32)> {
+        let (_, seen) = self.seen(v.key())?;
+        Some((seen.line_h, seen.height))
+    }
+
+    /// The char of the user's main cursor in view V.
+    fn main_head(&self, v: Obj<ViewModel>) -> Option<usize> {
+        let n = self.text.panes.get(&v.key())?.n;
+        let st = self.text.store.state();
+        let view = st.view(n).ok()?;
+        let buf = st.docs.get(view.doc).ok()?.buffer();
+        let own = view.cursors.get(st.me, buf).ok()?;
+        own.first().map(|s| s.head)
     }
 
     /// The user's main cursor in view V: its line in the file and its column, from 0. While the text at the place of an
@@ -301,9 +348,9 @@ impl Documents {
             let rect = |y: f32, h: f32| LpRect::new(Lp(seen.x), Lp(y), Lp(seen.width), Lp(h));
             let row = t.map.to_display(t.buf, t.sels[0].head).row;
             let down = row.checked_sub(t.top_row());
-            let row = down.map(|down| seen.y + down as f32 * seen.line_h);
+            let row = down.map(|down| seen.y - seen.up + down as f32 * seen.line_h);
             let ends = seen.y + seen.height;
-            let shows = row.filter(|y| y + seen.line_h <= ends + 0.5);
+            let shows = row.filter(|y| *y >= seen.y && y + seen.line_h <= ends + 0.5);
             (
                 rect(seen.y, seen.height),
                 shows.map(|y| rect(y, seen.line_h)),
@@ -428,7 +475,9 @@ impl Documents {
         let map = p.through.as_ref().map(|t| &t.map).or(p.map.as_ref())?;
         let st = self.text.store.state();
         let view = st.view(p.n).ok()?;
-        let row = ((at.1.0 - seen.y) / seen.line_h.max(1.0)).floor().max(0.0) as u64;
+        let row = ((at.1.0 - seen.y + seen.up) / seen.line_h.max(1.0))
+            .floor()
+            .max(0.0) as u64;
         let top = p.words_top();
         let top = top.unwrap_or_else(|| map.top_row(&view.scroll));
         let row = (top + row).min(map.display_lines().max(1) - 1);

@@ -11,7 +11,7 @@ use runstav::methods::packs::{
     AddParams, InstallParams, MissingPacks, MissingParams, PackList, PackOffer, PackRow,
     PackSource, PackState, RemoveParams,
 };
-use runstav::methods::shelf::{ProjectParams, ShelfId, ShelfInstall};
+use runstav::methods::shelf::{ProjectParams, ShelfId};
 use runstav::methods::{Empty, Params};
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
@@ -156,8 +156,7 @@ impl Packs {
                 store: straumr::Volatile::new(bus, STORE, instance),
                 env: OnceLock::new(),
                 turn: tokio::sync::Semaphore::new(1),
-                // the list of the release comes with the move of the packs out of the binary
-                shelf: crate::shelf::Shelf::new(skald::signature::RELEASE_KEYS, None, told),
+                shelf: crate::shelf::Shelf::new(skald::signature::RELEASE_KEYS, release(), told),
             }
         })
     }
@@ -581,13 +580,14 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
             own(async move { packs.remove(name, index).await }).await
         }
         Params::ExtensionsInstall(p) => packs.shelf.install(p).await.map(|r| json!(r)),
-        Params::ExtensionsUpdate(ShelfId { id }) => {
-            let p = ShelfInstall {
-                ids: vec![id],
-                servers: Vec::new(),
-                folder: None,
-            };
-            packs.shelf.install(p).await.map(|r| json!(r))
+        Params::ExtensionsUpdate(p) => packs.shelf.update(p).await.map(|r| json!(r)),
+        Params::ExtensionsInspect(p) => on_shelf(&packs, move |b, shelf| shelf.inspect(b, p)).await,
+        Params::ExtensionsAdd(p) => on_shelf(&packs, move |b, shelf| shelf.add(b, p)).await,
+        Params::ExtensionsPage(ShelfId { id }) => {
+            on_shelf(&packs, move |b, shelf| shelf.page(b, &id)).await
+        }
+        Params::ExtensionsBack(ShelfId { id }) => {
+            on_shelf(&packs, move |b, shelf| shelf.back(b, &id)).await
         }
         Params::ExtensionsShelf(Empty {}) => on_shelf(&packs, |b, shelf| shelf.shelf(b)).await,
         Params::ExtensionsRefresh(Empty {}) => on_shelf(&packs, |b, shelf| shelf.refresh(b)).await,
@@ -604,6 +604,13 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
         }
         p => return Err(Box::new(p)),
     })
+}
+
+/// `share/extensions` of the version folder that this program runs from (`bin/drgnx` is in it); a build that is no
+/// release has no such folder.
+fn release() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    Some(program.parent()?.parent()?.join("share").join("extensions"))
 }
 
 /// DO on the extensions' owner, on a blocking thread.

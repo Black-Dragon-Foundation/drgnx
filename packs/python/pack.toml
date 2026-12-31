@@ -47,6 +47,11 @@ tested = true
 find = { python_module = "debugpy" }
 start = { stdio = ["{python}", "-m", "debugpy.adapter"] }
 install = { pip = "debugpy==1.8.22", hash = "sha256:a9e9d3550e15ca479c59333e90845029190531f0cacfedab3b815a57bd913947" }
+records = true
+# the program may not import `threading`: reach it through `__import__`
+thread = "__import__('threading').get_ident()"
+value = "repr({expr})"
+helpers = ["helpers/debug-origin.py", "helpers/debug-hot-reload.py", "helpers/debug-fork-shim.py"]
 
 [[adapters.defaults]]
 name = "Python: Current File"
@@ -64,3 +69,7 @@ find = { path = "pyright-langserver" }
 ready = { rule = "initialized" }
 project_code = "nothing"
 memory = 768
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

@@ -79,8 +79,15 @@ fn invalid(path: &str, line: u32, why: &str) -> villa::Error {
     villa::Error::invalid(format!("{path}:{line}: {why}. Nothing is changed"))
 }
 
-fn parsed(set: &ParserSet, path: &str, line: u32, text: &str) -> villa::Result<Parsed> {
-    Parsed::of(set, text).ok_or_else(|| invalid(path, line, "no Rust grammar is installed"))
+fn parsed(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    line: u32,
+    text: &str,
+) -> villa::Result<Parsed> {
+    Parsed::of(b, set, path, text)?
+        .ok_or_else(|| invalid(path, line, "no Rust grammar is installed"))
 }
 
 /// The smallest node that begins at LINE and COL (from 1, the column in bytes).
@@ -124,14 +131,14 @@ fn rewritten(p: &Parsed, list: Node<'_>, items: &[&str]) -> String {
 /// TEXT, the file PATH, with the parameter list of the function named at LINE and COL after EDITS, and whether the
 /// function takes `self`. A method of a trait or of its `impl` is refused: its other forms need the types.
 pub fn rewrite_params(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     text: &str,
     (line, col): (u32, u32),
     edits: &[ParamEdit],
 ) -> villa::Result<(String, bool)> {
-    let p = parsed(set, path, line, text)?;
+    let p = parsed(b, set, path, line, text)?;
     let Some(function) = at(&p, line, col)
         .and_then(|n| n.parent())
         .filter(|f| matches!(f.kind(), "function_item" | "function_signature_item"))
@@ -218,13 +225,13 @@ fn call_of(name: Node<'_>) -> Option<(Node<'_>, bool)> {
 
 /// What stands at LINE and COL of TEXT, a use of the function.
 pub fn use_at(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     text: &str,
     (line, col): (u32, u32),
 ) -> villa::Result<Use> {
-    let p = parsed(set, path, line, text)?;
+    let p = parsed(b, set, path, line, text)?;
     let Some(name) = at(&p, line, col) else {
         return Err(invalid(path, line, "no name is there"));
     };
@@ -239,7 +246,7 @@ pub fn use_at(
 /// TEXT, the file PATH, with the argument list of the call of the name at LINE and COL after EDITS; RECEIVER says
 /// whether the function takes `self`, which a call by path gives as its first argument.
 pub fn rewrite_call(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     text: &str,
@@ -247,7 +254,7 @@ pub fn rewrite_call(
     edits: &[ParamEdit],
     receiver: bool,
 ) -> villa::Result<(String, Vec<String>)> {
-    let p = parsed(set, path, line, text)?;
+    let p = parsed(b, set, path, line, text)?;
     let Some((call, method)) = at(&p, line, col).and_then(call_of) else {
         return Err(invalid(
             path,

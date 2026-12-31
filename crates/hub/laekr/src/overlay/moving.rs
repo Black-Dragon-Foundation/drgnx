@@ -119,7 +119,7 @@ pub(super) fn plan(
     let (line, name, end) = def_line(b, set, &text, &moving.def, moving.name.as_deref(), checkout)?;
     let (def, _) = def_at(b, set, path, &text, line, name.as_deref(), end)?;
     // a move that cannot be made is refused for that, before any question about a use
-    can_move(set, view, &def, &moving.to)?;
+    can_move(b, set, view, &def, &moving.to)?;
 
     let sites = uses_of(b, set, view, &def)?;
     let mut texts: BTreeMap<String, String> = BTreeMap::new();

@@ -8,9 +8,11 @@
 //! - [`Rate`]: the per-adapter rate cap and its thinning (none in forks). delve and lldb-dap stop, evaluate and resume
 //!   at every hit, so their cap is lower and the lane says so ([`stops_to_probe`]).
 
+use crate::adapters::{Adapter, Table};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 /// What starts a probe's output.
@@ -37,14 +39,18 @@ pub fn lang(adapter_id: &str) -> Lang {
     }
 }
 
+/// The adapter that the folders name for the launch type TY.
+fn named(ty: &str) -> Option<&'static Adapter> {
+    static TABLE: LazyLock<Table> = LazyLock::new(Table::builtin);
+    TABLE.for_type(ty).ok()
+}
+
 /// The expression for the current thread in ADAPTER_ID's language, or "" where there is none (the hit's thread is
 /// then unknown).
 pub fn thread_expr(adapter_id: &str) -> &'static str {
-    match lang(adapter_id) {
-        // the program may not import `threading`: reach it through `__import__`
-        Lang::Python => "__import__('threading').get_ident()",
-        _ => "",
-    }
+    named(adapter_id)
+        .and_then(|a| a.thread.as_deref())
+        .unwrap_or_default()
 }
 
 /// PROBE's marker message with THREAD_EXPR (may be empty) and EXPR, each interpolated by the adapter (`{…}`).
@@ -57,12 +63,12 @@ pub fn marker(probe: &str, thread_expr: &str, expr: &str) -> String {
     format!("{MARK}{probe}:{thread}:{{{expr}}}")
 }
 
-/// The `logMessage` of PROBE recording EXPR for ADAPTER_ID: Python's value is its `repr`, others the adapter's own
-/// text of the value (js-debug's preview, delve's and lldb's summaries).
+/// The `logMessage` of PROBE recording EXPR for ADAPTER_ID: the value text of its folder (Python's `repr`), else
+/// the adapter's own text of the value (js-debug's preview, delve's and lldb's summaries).
 pub fn log_message(adapter_id: &str, probe: &str, expr: &str) -> String {
-    let value = match lang(adapter_id) {
-        Lang::Python => format!("repr({expr})"),
-        _ => expr.to_owned(),
+    let value = match named(adapter_id).and_then(|a| a.value.as_deref()) {
+        Some(text) => text.replace("{expr}", expr),
+        None => expr.to_owned(),
     };
     marker(probe, thread_expr(adapter_id), &value)
 }

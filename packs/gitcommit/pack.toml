@@ -1,0 +1,21 @@
+# The language part of the Git commit message extension.
+schema = 1
+summary = "Git commit message support"
+
+[files]
+names = ["COMMIT_EDITMSG", "MERGE_MSG", "TAG_EDITMSG", "SQUASH_MSG"]
+
+[[grammars]]
+name = "gitcommit"
+repo = "https://github.com/gbprod/tree-sitter-gitcommit"
+commit = "55a265cf763ec15d6e2d96bb206e3f5e30d82bae"
+tree_sha256 = "7eed75e5d2412283532c18536892366e9e2b4c0c20b000f4ac5e2926ee14e805"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

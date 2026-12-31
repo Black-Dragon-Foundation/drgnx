@@ -26,8 +26,9 @@ fn invalid(why: impl std::fmt::Display) -> villa::Error {
     villa::Error::invalid(format!("{why}. Nothing is changed"))
 }
 
-fn parsed(set: &ParserSet, path: &str, text: &str) -> villa::Result<Parsed> {
-    Parsed::of(set, text).ok_or_else(|| invalid(format!("{path}: no Rust grammar is installed")))
+fn parsed(b: &saman::Blocking, set: &ParserSet, path: &str, text: &str) -> villa::Result<Parsed> {
+    Parsed::of(b, set, path, text)?
+        .ok_or_else(|| invalid(format!("{path}: no Rust grammar is installed")))
 }
 
 fn top(p: &Parsed) -> Vec<Node<'_>> {
@@ -73,10 +74,16 @@ fn relative_path(n: Node<'_>) -> bool {
 }
 
 /// Whether the file of TEXT declares or imports NAME at its top.
-pub fn binds(set: &ParserSet, text: &str, name: &str) -> bool {
-    Parsed::of(set, text).is_some_and(|p| {
+pub fn binds(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    text: &str,
+    name: &str,
+) -> villa::Result<bool> {
+    Ok(Parsed::of(b, set, path, text)?.is_some_and(|p| {
         declared(&p).iter().any(|(n, _)| *n == name) || imports(&p).iter().any(|i| i.local == name)
-    })
+    }))
 }
 
 /// The bytes of ITEM with its doc comments and attributes, in whole lines.
@@ -292,7 +299,7 @@ fn repoint(
     new_module: &str,
     again: &mut Vec<(String, String)>,
 ) -> villa::Result<String> {
-    let p = parsed(set, path, text)?;
+    let p = parsed(b, set, path, text)?;
     let start = Point::new(line as usize - 1, col as usize - 1);
     let Some(name) = p
         .tree
@@ -368,6 +375,7 @@ fn text_of(view: &impl ResolveView, path: &str) -> villa::Result<String> {
 /// Whether the item of DEF can go to the file TO at all, whatever its uses are: the refusals that come before any
 /// question about a use.
 pub fn can_move(
+    b: &saman::Blocking,
     set: &ParserSet,
     view: &impl ResolveView,
     def: &DefRef,
@@ -386,7 +394,7 @@ pub fn can_move(
         )));
     }
     let new_text = text_of(view, to)?;
-    let new = parsed(set, to, &new_text)?;
+    let new = parsed(b, set, to, &new_text)?;
     let name = def.name.as_str();
     let mut target = module_of(from);
     target.push(name.to_owned());
@@ -411,10 +419,10 @@ pub fn move_item(
     to: &str,
     sites: &BTreeMap<String, BTreeSet<(u32, u32)>>,
 ) -> villa::Result<Moved> {
-    can_move(set, view, def, to)?;
+    can_move(b, set, view, def, to)?;
     let from = def.path.as_str();
     let (old_text, new_text) = (text_of(view, from)?, text_of(view, to)?);
-    let old = parsed(set, from, &old_text)?;
+    let old = parsed(b, set, from, &old_text)?;
     let name = def.name.as_str();
     let mut target = module_of(from);
     target.push(name.to_owned());
@@ -450,7 +458,7 @@ pub fn move_item(
             text = repoint(b, set, path, &text, spot, &new_module, &mut again)?;
         }
         if path == from {
-            let p = parsed(set, path, &text)?;
+            let p = parsed(b, set, path, &text)?;
             let Some(range) = item_at(&p) else {
                 return Err(invalid(format!(
                     "{from}:{line}: `{name}` is not a top-level item"
@@ -467,7 +475,7 @@ pub fn move_item(
             }
             text = head + &rest;
         }
-        let p = parsed(set, path, &text)?;
+        let p = parsed(b, set, path, &text)?;
         if bare(&p, name) {
             used_elsewhere = true;
             if let Some(added) = add_use(b, set, path, &text, &new_path)? {
@@ -479,7 +487,7 @@ pub fn move_item(
             text = if vis.is_empty() {
                 add_use(b, set, path, &text, &item)?.unwrap_or(text)
             } else {
-                with_line(&parsed(set, path, &text)?, &vis, &item)
+                with_line(&parsed(b, set, path, &text)?, &vis, &item)
             };
         }
         used_elsewhere |= sites.contains_key(path) && path != from;
@@ -498,7 +506,7 @@ pub fn move_item(
         )));
     }
 
-    let alone = parsed(set, from, &moved_text)?;
+    let alone = parsed(b, set, from, &moved_text)?;
     let Some(item) = top(&alone).into_iter().find(|n| ITEMS.contains(&n.kind())) else {
         return Err(invalid(format!("{from}:{line}: the item does not parse")));
     };
@@ -569,7 +577,7 @@ pub fn move_item(
             maybe_traits.join(", ")
         ));
     }
-    let at = tests_start(&parsed(set, to, &dest)?);
+    let at = tests_start(&parsed(b, set, to, &dest)?);
     let tests = at.map(|at| dest.split_off(at));
     if !dest.is_empty() {
         if !dest.ends_with('\n') {
@@ -611,7 +619,7 @@ pub fn move_item(
         (own_fields, own_tuple) = private_fields(&alone, item);
     }
     for (path, text) in &stays {
-        let p = parsed(set, path, text)?;
+        let p = parsed(b, set, path, text)?;
         let mut read: BTreeSet<&str> = fields_named(&p, p.tree.root_node())
             .into_iter()
             .filter(|f| own_fields.contains(f))

@@ -328,14 +328,22 @@ fn parse_problems(
     lang: Lang,
     c: &Changed,
     after: &str,
-) -> Option<(Vec<Problem>, Option<&'static str>)> {
-    let faults = parse_faults(b, set, lang, after)?;
+) -> villa::Result<Option<(Vec<Problem>, Option<&'static str>)>> {
+    let read = |text: &str| {
+        parse_faults(b, set, lang, text)
+            .map_err(|e| villa::Error::invalid(format!("{}: {e}. Nothing is changed", c.path)))
+    };
+    let Some(faults) = read(after)? else {
+        return Ok(None);
+    };
     let mut old = Vec::new();
     let mut old_bracket = None;
     let mut was_valid = false;
     if let Some(before) = c.before.as_deref() {
         // the grammar's own faults, also those that the Rust parser did not count: a gap of the grammar was there before
-        let was = parse_faults(b, set, lang, before)?;
+        let Some(was) = read(before)? else {
+            return Ok(None);
+        };
         was_valid = was.accepted;
         old = was.list;
         move_faults(&mut old, before, after);
@@ -377,7 +385,7 @@ fn parse_problems(
             }
         }
     }
-    Some((problems, faults.unconfirmed))
+    Ok(Some((problems, faults.unconfirmed)))
 }
 
 /// Why no parser read a file of LANG; PACK: the fetched pack that claims the file, when one does.
@@ -412,7 +420,7 @@ pub fn check(
             continue;
         };
         let (lang, _) = hrafn::files::classify(&c.path, after.as_bytes());
-        let Some((parse, why)) = parse_problems(b, set, lang, c, after) else {
+        let Some((parse, why)) = parse_problems(b, set, lang, c, after)? else {
             let pack = set.claims(&c.path).map(|p| p.pack());
             not_checked.push((c.path.clone(), no_parser_for(lang, pack)));
             continue;

@@ -86,6 +86,45 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 - `tab` stays in the text. To move to the next part of the window press `f6`, and to go back `shift+f6`. These are the
   commands `focus.next` and `focus.previous`.
 
+## Move through the text
+
+Each move has a twin that selects: `cursor.NAME` and `select.NAME`. With several cursors each one moves.
+
+| To | Command | VS Code | Emacs |
+|---|---|---|---|
+| go to the first letter of the line, and from there to column 0 | `cursor.line-home` | `home` | |
+| go to the first letter of the line | `cursor.line-text` | | `M-m` |
+| go to the empty line above or below the paragraph | `cursor.paragraph-up`, `cursor.paragraph-down` | | `M-{`, `C-up`, `M-}`, `C-down` |
+| go to the other bracket | `cursor.bracket` | `ctrl+\|`, `ctrl+k b` | `C-c %` |
+| go to the other end of the selection | `cursor.swap-mark` | | `C-x C-x` |
+| show the line of the cursor in the middle, then at the top, then at the bottom | `view.recenter` | | `C-l` |
+| put the cursor in the middle of the view, then at the top, then at the bottom | `cursor.view-spot` | | `M-r` |
+| select the line | `select.line` | `ctrl+k l` | |
+| select the paragraph | `select.paragraph` | | `M-h` |
+| fold or unfold the block | `fold.toggle`, `fold.close`, `fold.open` | `ctrl+k ctrl+l`, `ctrl+{`, `ctrl+}` | `C-c C-f` |
+
+A bracket is found by the text alone: a bracket in a comment or in quotes counts too. With the cursor at no bracket,
+`cursor.bracket` goes to the end of the pair around it.
+
+## Exchange, case and delete up to a letter
+
+| To | Command | Emacs |
+|---|---|---|
+| exchange the two letters at the cursor | `edit.swap-letters` | `C-t` |
+| exchange the words at the cursor | `edit.swap-words` | `M-t` |
+| exchange the line with the one above it | `edit.swap-lines` | `C-x C-t` |
+| capital letters, small letters, first letter capital | `edit.upper`, `edit.lower`, `edit.capital` | `M-u`, `M-l`, `M-c` |
+| delete from the cursor up to and with a letter that you type next | `edit.kill-to-letter` | `M-z` |
+
+With VS Code keys these commands are in the command palette. Case changes the selection; with none, the rest of the
+word. In a one-line field these work too. yet.
+
+## Comment lines
+
+`edit.toggle-comment` (`ctrl+/`, `M-;` in Emacs keys) puts the comment sign of the language before each selected line that
+has text, at the smallest indent of them. When all of them are comments already, it takes the signs away. A language with
+no sign for one line, such as CSS or HTML, gets its two signs round the lines.
+
 ## Several cursors
 
 | To | Command | VS Code | Emacs |
@@ -94,8 +133,8 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 | add a cursor below | `cursor.add-below` | `ctrl+alt+down`, `alt+shift+down` | `C-M-down` |
 | select the word, then its next place too | `cursor.next-match` | `ctrl+d` | `C->` |
 | leave this place out and go to the next | `cursor.skip-match` | `ctrl+k ctrl+d` | `C-c C->` |
-| select all the places | `cursor.all-matches` | `alt+f3` | `C-c C-<` |
-| put a cursor at the end of each selected line | `cursor.each-line` | `ctrl+shift+l` | `C-c l` |
+| select all the places | `cursor.all-matches` | `ctrl+shift+l`, `alt+f3` | `C-c C-<` |
+| put a cursor at the end of each selected line | `cursor.each-line` | `alt+shift+i` | `C-c l` |
 | take the last change of the cursors back | `cursor.undo` | `ctrl+u` | `C-c u` |
 | go back to one cursor | `cursor.single` | `escape` | `C-g`, `escape` |
 
@@ -112,6 +151,29 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
   each.
 - The limit is 10,000 cursors. A command that asks for more adds none, and a notice says so.
 - Each pane has its own cursors, also when two panes show one file.
+
+## Find in a file
+
+Options, while the card has the keys: `alt+c` case, `alt+w` whole words, `alt+r` pattern (`M-s c`, `M-s w`, `M-s r` in
+Emacs keys). Small letters find both cases; a text with a capital letter is exact. A pattern looks at one line at a time.
+`ctrl+h` (`M-%`) shows the replace field: `enter` replaces the current match, `ctrl+alt+enter` (`C-M-RET`) replaces every
+one as one step. In the new text of a pattern `$1`, `${name}` and `\1` are its groups.
+`alt+l` (`M-s l`) counts and replaces only inside what was selected when the card opened.
+
+A small card at the top right of the text looks for a text in the file. No line moves when it opens. Text that is
+selected on one line is what it looks for; with no selection the field has the text of the last time.
+
+| To | VS Code | Emacs |
+|---|---|---|
+| open Find; with Find open, change between its field and the text | `ctrl+f` | `C-s` in the text |
+| next, previous match | `enter`, `shift+enter`, `f3`, `shift+f3` | `C-s`, `C-r` |
+| close and stay at the match, which is selected | `escape` | `RET` |
+| close and go back to where you were | `shift+escape` | `C-g`, `escape` |
+| a cursor at each match | `alt+enter` | `M-RET` |
+
+While you type, the file shows the first match at or after the place where you were, and marks the others. Your
+cursors do not move until you go. The card says which match this is of how many. With no match the text goes back to
+where you were. When the text has the keys, `escape` first makes one cursor of several, and then closes the card.
 
 ## Undo
 
@@ -148,14 +210,17 @@ The field of the palette, the filter of a view and the other one-line fields hav
 | take the last change back | `ctrl+z` | `C-/`, `C-x u` |
 | paste an older piece | `ctrl+shift+v` | `M-y` |
 
-- The cursor of a field stays at its end. A selection is all of the field: what you type or paste takes its place,
-  `backspace` deletes it, and a key that moves the cursor ends it. There is no selection of a part.
+- The keys that move the cursor in a file by a letter, by a word, and to the start or the end of a line move it in a
+  field too. With `shift` they select. A press puts the cursor where the pointer is, a drag selects, two presses
+  select the word and three the whole field. What you type or paste takes the place of what is selected.
+- `up` and `down` do not move the cursor of a field: they go to the list under it.
+- A text that is longer than its field moves, so that the cursor is always seen.
 - A pasted text goes in as one line: a line end and a tab become one blank, and other control characters go out. A paste
   gives a field 4,096 characters at most, and a notice says when the rest was left out.
 - When another program gives its text late, the text goes in only if the same field still has the keys.
 - With nothing selected, `ctrl+c` does what else it does there: in the Clipboard it copies the piece.
-- There is no redo in a field. In the filter of the History, `ctrl+z` takes back what you typed while there is something
-  to take back. Then it goes to an older change, as it does elsewhere in that view.
+- The redo key does again what you took back. In the filter of the History, `ctrl+z` takes back what you typed while
+  there is something to take back. Then it goes to an older change, as it does elsewhere in that view.
 - The right button on the filter of a view opens a menu with the same rows. The fields of the palette and of the small
   list of older pieces have no menu.
 

@@ -19,6 +19,8 @@ pub enum Deco {
     Link,
     /// The item is its type's object: drawn underlined, with its type's menu and default command.
     Presented,
+    /// A place that a language server reports: a line under it, red for an error and yellow for a warning.
+    Problem,
 }
 
 /// A position in a document, held as an anchor: a model field (`Mark { from: TextPos, to: TextPos }`) that edits move.

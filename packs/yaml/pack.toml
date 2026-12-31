@@ -19,3 +19,7 @@ required = true
 ts = "yaml-ts-mode"
 builtin = true
 classic = "yaml-mode"
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

@@ -1,0 +1,22 @@
+# The language part of the Environment file extension.
+schema = 1
+summary = "Environment file support"
+
+[files]
+extensions = ["env"]
+names = [".env", ".env.example", ".env.sample", ".env.local", ".env.development", ".env.production", ".env.test"]
+
+[[grammars]]
+name = "dotenv"
+repo = "https://github.com/pnx/tree-sitter-dotenv"
+commit = "a8c8c604a4a63f670199bd55c09cebb4b3f5a9b3"
+tree_sha256 = "cb76f6c62025716e346048134fc532cf76a394adc14f32fcbedb299710cd988e"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

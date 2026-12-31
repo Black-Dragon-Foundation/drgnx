@@ -45,6 +45,8 @@ pub(crate) enum Held {
         grip: Grip,
         at: WindowPos,
     },
+    /// The text of a one-line field: the selection goes from where the press put the cursor to the pointer.
+    Field { field: mynd::BlockId },
     /// The words of the list of this group (a conversation), with the pointer last seen at `at` (window px).
     Words { group: String, at: WindowPos },
     /// The title row, pressed at `from` where it is free, on the project's name or on the search field: a move takes the
@@ -226,23 +228,37 @@ impl App {
                 .divider()
                 .map_or(NHSHELL_CURSOR_DEFAULT, crate::pointer::resize_shape),
             Held::Thumb { .. } | Held::Title { .. } => NHSHELL_CURSOR_DEFAULT,
-            Held::Select { .. } | Held::Words { .. } => NHSHELL_CURSOR_TEXT,
+            Held::Select { .. } | Held::Words { .. } | Held::Field { .. } => NHSHELL_CURSOR_TEXT,
             // the window's edge under the pointer says it
             Held::Given => return None,
         })
     }
 
     /// The primary button went down at AT in window OS on a file's view: what is held there is held at once, and the
-    /// release is no click. None when AT is on no view (the click's path takes it).
+    /// release is no click. None when AT is on no view (the click's path takes it). A field is held too, and its
+    /// release is still a click: what a click outside of another thing does stays.
     pub(crate) fn view_press(&mut self, os: u64, at: WindowPos, time_ns: u64) -> Option<Changed> {
-        if self.covered(os) || self.docs.docs().picking().is_some() {
-            return None;
-        }
         // a divider whose hit area reaches over the view's edge wins
-        if self.active_drag.is_some() {
+        if self.active_drag.is_some() || self.docs.docs().picking().is_some() {
             return None;
         }
         let lp = self.lp_at(os, at);
+        // also the field of a card that lies over the views
+        if self.docs.docs().field_lies_at(os, lp) {
+            let count = self.press_count(os, at, time_ns);
+            let extend = self.mods & NHSHELL_MOD_SHIFT != 0;
+            let field = self
+                .docs
+                .documents()
+                .press_field(&self.engine, os, lp, count, extend)?;
+            let held = Held::Field { field };
+            self.active_drag = Some(Active { os, held });
+            self.sync_chrome();
+            return Some(self.dirty(os));
+        }
+        if self.covered(os) {
+            return None;
+        }
         let held = match self.docs.documents().press_bar(os, lp) {
             Some((view, grab)) => {
                 let n = self.docs.docs().view_number(view);
@@ -280,7 +296,11 @@ impl App {
         };
         let view = match held {
             Held::Thumb { view, .. } | Held::Select { view, .. } => view,
-            Held::Workbench(_) | Held::Words { .. } | Held::Title { .. } | Held::Given => {
+            Held::Workbench(_)
+            | Held::Words { .. }
+            | Held::Field { .. }
+            | Held::Title { .. }
+            | Held::Given => {
                 return None;
             }
         };
@@ -439,6 +459,13 @@ impl App {
                 }
                 hovered
             }
+            &mut Held::Field { field } => {
+                self.docs
+                    .documents()
+                    .drag_field(&self.engine, field, (x, y));
+                self.active_drag = Some(a);
+                self.dirty(os)
+            }
             &mut Held::Title { from } => {
                 self.active_drag = Some(a);
                 self.title_dragged(os, from, at).unwrap_or(hovered)
@@ -501,7 +528,7 @@ impl App {
             Held::Thumb { .. } | Held::Select { .. } => {
                 return Some(Changed::Nothing);
             }
-            Held::Title { .. } => return None,
+            Held::Title { .. } | Held::Field { .. } => return None,
             Held::Given => {
                 self.frame_released(os);
                 return Some(Changed::Nothing);

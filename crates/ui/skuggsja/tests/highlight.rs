@@ -122,7 +122,7 @@ fn every_builtin_pack_has_highlights_that_compile() {
     saman::entry(|b| {
         let g = grammars(b);
         let all = builtin_queries();
-        assert_eq!(all.len(), 29, "every built-in pack");
+        assert_eq!(all.len(), 49, "every built-in pack");
         let mut compiled = Vec::new();
         for (pack, text) in &all {
             assert!(!text.trim().is_empty(), "{pack}: empty highlights.scm");
@@ -387,6 +387,10 @@ async fn hostile_text_in_toml_is_coloured_with_bounded_work(tok) {
 
 async fn hostile_text_in_yaml_is_coloured_with_bounded_work(tok) {
     hostile(&grammars(tok), "yaml").await;
+}
+
+async fn hostile_text_in_dart_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "dart").await;
 }
 
 // The scanner keeps one entry for each open block; more than 253 of them do not fit the runtime's buffer.

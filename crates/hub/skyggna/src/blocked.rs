@@ -8,7 +8,7 @@
 //!   adapter listens there (debugpy connects once, without retrying). Children connect to the same port.
 //! - **js-debug:** the hub starts `node RUNTIME-ARGS… --inspect-brk=127.0.0.1:SECOND PROGRAM ARGS…`, which waits at
 //!   its first line, and the attach names that port. Children call `inspector.open(0)`: the preload
-//!   (`etc/debug-node-preload.js`, first in `NODE_OPTIONS`) maps it to the block's remaining ports, each claimed
+//!   (`packs/javascript/helpers/debug-node-preload.js`, first in `NODE_OPTIONS`) maps it to the block's remaining ports, each claimed
 //!   with an O_EXCL file under the session's tmp; a seventh child runs without the debugger and says so. js-debug's
 //!   bootloader reaches the program only after the attach, while it runs: the preload makes a child started before
 //!   that wait for it (`DRGNX_DEBUG_WAIT_BOOTLOADER`).
@@ -278,7 +278,9 @@ pub fn plan(
 }
 
 /// The Node preload, written into each session's tmp (the program reads it there, inside the sandbox).
-pub const PRELOAD: &str = include_str!("../../../../etc/debug-node-preload.js");
+pub fn preload() -> &'static str {
+    skald::builtin::helper("javascript", "debug-node-preload.js")
+}
 /// Its name in the session's tmp.
 pub const PRELOAD_NAME: &str = "drgnx-debug-preload.js";
 /// The process groups of the adapters and programs of the sessions that were given it ([`Blocked::recording`]), as

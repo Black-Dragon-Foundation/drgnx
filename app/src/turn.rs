@@ -127,12 +127,15 @@ impl App {
             self.take_settings(b) | self.sync_settings() | self.sync_readings() | self.sync_work();
         if settings
             | self.sync_clipboard(b)
+            | self.code_sync(b)
+            | self.offer_sync()
             | self.sync_forgets()
             | self.sync_rules()
             | self.sync_extensions()
             | self.sync_terms(b)
             | self.sync_pasts(b)
             | self.sync_reviews()
+            | self.sync_find()
         {
             let drawn = self.all_dirty();
             if out == Changed::Nothing {

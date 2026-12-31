@@ -8,8 +8,11 @@ use runstav::wire::{Error, ErrorCode};
 
 /// The acts that are refused to a program of an agent although the setting only counts: what was closed before the
 /// count began.
-const CLOSED_ALWAYS: [&str; 10] = [
+const CLOSED_ALWAYS: [&str; 13] = [
     "cards/hidden",
+    "extensions/inspect",
+    "extensions/add",
+    "extensions/back",
     "extensions/install",
     "extensions/update",
     "extensions/remove",
@@ -78,9 +81,8 @@ fn act(method: &str) -> (String, Option<&'static str>) {
         "pair/answer" => ("answer this question", None),
         "tasks/approve" => ("approve a task", Some("drgnx task approve TASK spec|plan")),
         "cards/hidden" => ("read the command of a card", Some("drgnx card list")),
-        "extensions/install" | "extensions/update" | "extensions/remove" => {
-            ("install or remove an extension", None)
-        }
+        "extensions/inspect" | "extensions/add" | "extensions/back" | "extensions/install"
+        | "extensions/update" | "extensions/remove" => ("install or remove an extension", None),
         "agents/rules/list" => ("read the rules of a project", None),
         "agents/rules/forget" => ("forget the answers of a project", None),
         "agents/rules/add" | "agents/rules/remove" | "agents/rules/restore" => {

@@ -214,7 +214,7 @@ pub fn parse(cwd: &Path, args: impl Iterator<Item = std::ffi::OsString>) -> vill
 
 /// DIR as the user typed it, read from the folder CWD the command runs in (eitri takes absolute paths only): a build
 /// folder named `install-build` in a job's own folder is that folder's.
-fn from_cwd(cwd: &Path, dir: &Path) -> PathBuf {
+pub(crate) fn from_cwd(cwd: &Path, dir: &Path) -> PathBuf {
     cwd.join(dir)
 }
 

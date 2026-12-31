@@ -120,6 +120,7 @@ pub mod editor;
 pub use kvedja::embed_serve;
 pub use muninn::embed_direct;
 pub use muninn::eval_cli;
+pub mod complete_text;
 pub mod exec;
 pub mod explorer;
 pub mod extensions;

@@ -35,6 +35,7 @@ pub mod eval_cli;
 pub mod far;
 pub mod host;
 pub mod index;
+pub mod infill;
 pub mod parse_worker;
 pub mod process;
 pub mod search;

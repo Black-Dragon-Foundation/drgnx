@@ -54,6 +54,8 @@ mod index_host_tests;
 pub(crate) mod open_projects_tests;
 mod opens;
 #[cfg(test)]
+mod route_tests;
+#[cfg(test)]
 mod routing_tests;
 mod rules;
 mod settings_methods;
@@ -1630,11 +1632,13 @@ impl Front {
             | Params::LspDiagnostics(_)
             | Params::LspFormat(_)
             | Params::LspActions(_)
+            | Params::LspRename(_)
             | Params::LspHold(_)
             | Params::ServersList(_)
             | Params::ServersStart(_)
-            | Params::ServersStop(_)) => {
-                // the arm's future takes what it names: the number, not the session
+            | Params::ServersStop(_)
+            | Params::CompleteText(_)
+            | Params::CompleteCancel(_)) => {
                 let (conn, replaced) = (s.conn, s.replaced.clone());
                 arm!(
                     crate::language_servers::serve(self, conn, replaced, p)
@@ -1653,6 +1657,10 @@ impl Front {
             | Params::ExtensionsMissing(_)
             | Params::ExtensionsInstall(_)
             | Params::ExtensionsUpdate(_)
+            | Params::ExtensionsInspect(_)
+            | Params::ExtensionsAdd(_)
+            | Params::ExtensionsPage(_)
+            | Params::ExtensionsBack(_)
             | Params::ExtensionsRemove(_)
             | Params::ExtensionsStop(_)) => arm!(
                 crate::packs::serve(self, p)

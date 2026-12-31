@@ -30,6 +30,13 @@ pub trait Host: hattr::host::Base + 'static {
     /// Why the user keeps each of PATHS out, in their order (none: it may be read). An error: the deny list is broken.
     fn refusals<'a>(&'a self, paths: Vec<PathBuf>)
     -> Boxed<'a, villa::Result<Vec<Option<String>>>>;
+    /// Why each of PATHS is not to be written by a change of more than one file in the project ROOT: it is outside the
+    /// project, or generated, or ignored (none: it may be written).
+    fn unwritable<'a>(
+        &'a self,
+        root: &'a Path,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<Option<String>>>>;
     /// Changes of the deny list.
     fn deny_changes(&self) -> Option<watch::Receiver<u64>>;
     fn memory(&self) -> Boxed<'_, Memory>;

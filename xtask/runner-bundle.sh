@@ -114,6 +114,16 @@ if [ -n "$install" ]; then
   "$here/$target/release/drgnx" version --stamp "$here/$target/release/drgnx" --out "$out_dir/bin/drgnx" \
     --commit "$commit" --build-id "$(date +%s)" --checkout "${DRGNX_CHECKOUT:-}"
   for a in "${built[@]}"; do cp -R "$target/bundle/$a" "$install/bundle/$a"; done
+  # For an install of a release that had its languages in the binary: the texts of those 30, and no other folder
+  # (docs/develop/packs.md). The signed list goes beside them when the build has one (DRGNX_LIST: its folder).
+  mkdir -p "$install/share/extensions/adopt"
+  for id in c cpp csharp css dart dockerfile elisp elixir go haskell html java javascript json kotlin lua markdown \
+    php python ruby rust shell sql swift terraform toml tsx typescript yaml zig; do
+    cp -R "packs/$id" "$install/share/extensions/adopt/$id"
+  done
+  if [ -n "${DRGNX_LIST:-}" ]; then
+    cp "$DRGNX_LIST/list.toml" "$DRGNX_LIST/list.toml.sig" "$install/share/extensions/"
+  fi
   if [ -n "$editor" ]; then
     cp "$target/release/drgnx-editor" "$install/bin/drgnx-editor"
     chmod 755 "$install/bin/drgnx-editor"

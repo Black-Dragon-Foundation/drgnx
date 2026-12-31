@@ -87,6 +87,12 @@ pub enum Motion {
     DocEnd,
     PageUp,
     PageDown,
+    /// The first letter of the line.
+    LineText,
+    /// The first letter; from there column 0, and back.
+    LineHome,
+    ParagraphUp,
+    ParagraphDown,
 }
 
 /// What a press on a text does to the cursors that are there.
@@ -288,7 +294,23 @@ impl<'a> Body<'a> {
             Erase::LineEnd if head < end => head..end,
             Erase::Forward | Erase::WordForward | Erase::LineEnd => head..self.right(head),
             Erase::Line => start..self.right(end),
+            Erase::Through(letter) => head..self.past(head, letter).unwrap_or(head),
         }
+    }
+
+    /// The place behind the first LETTER from FROM.
+    fn past(&self, from: usize, letter: char) -> Option<usize> {
+        let mut at = from;
+        while at < self.buf.len_chars() {
+            let part = self
+                .buf
+                .slice(at..self.buf.len_chars().min(at + super::lines::PIECE));
+            if let Some(i) = part.chars().position(|c| c == letter) {
+                return Some(at + i + 1);
+            }
+            at += part.chars().count();
+        }
+        None
     }
 
     /// The word at AT, else the one that ends there; none between two blanks or signs.
@@ -393,6 +415,20 @@ impl Text<'_> {
             }
             Motion::DocStart => 0,
             Motion::DocEnd => self.end(),
+            Motion::LineText => self.first_letter(self.line_of(head)),
+            // of a wrapped line first the row's start
+            Motion::LineHome => {
+                let line = self.line_of(head);
+                let start = self.range(line).start;
+                let first = self.first_letter(line);
+                match self.row_ends(head) {
+                    Some((row, _)) if row > start && row != head => row,
+                    _ if head == first => start,
+                    _ => first,
+                }
+            }
+            Motion::ParagraphUp => self.paragraph_up(head),
+            Motion::ParagraphDown => self.paragraph_down(head),
             Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
                 let col = col.unwrap_or_else(|| self.map.to_display(self.buf, head).col);
                 let up = matches!(motion, Motion::Up | Motion::PageUp);
@@ -450,7 +486,7 @@ impl Text<'_> {
 }
 
 /// The class of a character for a move by words: a blank, a letter of a word, or another sign.
-pub(super) fn class(c: char) -> u8 {
+pub(crate) fn class(c: char) -> u8 {
     if c.is_whitespace() {
         0
     } else if c.is_alphanumeric() || c == '_' {

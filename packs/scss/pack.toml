@@ -1,0 +1,22 @@
+# The language part of the SCSS extension.
+schema = 1
+summary = "SCSS support"
+
+[files]
+extensions = ["scss"]
+
+[[grammars]]
+name = "scss"
+repo = "https://github.com/simeonoff/tree-sitter-scss"
+commit = "db0072fc9af1a2b488b646b4e6360e96541f495d"
+tree_sha256 = "10d1990d1d8eabe493a7f3c85ecdba9c900f9871ae6eced27fd7f45ff5b41bd2"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "//"
+block = ["/*", "*/"]

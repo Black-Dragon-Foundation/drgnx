@@ -484,6 +484,11 @@ fn the_parts_of_an_adapter_say_what_is_pinned_and_what_is_installed() {
             defaults: vec![],
             install: Some(recipe.clone()),
             not_built_in: false,
+            records: false,
+            memory: false,
+            thread: None,
+            value: None,
+            helpers: Vec::new(),
         };
         let status = |tools: &Path| {
             let (a, tools) = (a.clone(), tools.to_path_buf());

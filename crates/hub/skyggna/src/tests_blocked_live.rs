@@ -172,7 +172,7 @@ async fn run(
     let tmp = dir.join("tmp");
     eitri::fs::create_dir_all_async(&tmp).await.unwrap();
     let preload = tmp.join(blocked::PRELOAD_NAME);
-    eitri::fs::write_async(&preload, blocked::PRELOAD)
+    eitri::fs::write_async(&preload, blocked::preload())
         .await
         .unwrap();
     let env = Env {

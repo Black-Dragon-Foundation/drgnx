@@ -132,8 +132,9 @@ token is `NotKept::Secret`, whatever its file.
 
 `app/src/field_edit.rs` is the one place that takes the edit commands for every field (the palette, the filters of the
 views, the names): the keys come through `App::field_edit_key`, a chord or a menu row through `App::run_id`. A field's
-value, selection (all of it or nothing) and undo steps are `mynd`'s (`field.rs`), keyed by the value, so a value that the
-program wrote since has neither.
+value, cursor, selection and undo steps are `mynd`'s (`field.rs`, with the moves in `line.rs`), keyed by the value, so a
+value that the program wrote since has its cursor at the end and no steps. The pointer finds a place in a field by the
+stops that the last frame drew (`layout::Layout::stops`).
 
 - **Paste** takes what a paste into a file takes (the chosen piece, a newer kill, else the clipboard) as one line
   (`one_line`, `FIELD_MAX` characters). Another program's text is read on a thread, and goes in only while the same field

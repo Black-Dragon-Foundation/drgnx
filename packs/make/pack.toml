@@ -1,0 +1,22 @@
+# The language part of the Make extension.
+schema = 1
+summary = "Make support"
+
+[files]
+extensions = ["mk"]
+names = ["Makefile", "makefile", "GNUmakefile"]
+
+[[grammars]]
+name = "make"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-make"
+commit = "b96175ccd8f5419a1b781db4551b19bce7540f5a"
+tree_sha256 = "54a4a669f581212a6aaae8ada4a7577fa7e272e223c738dc6af7e17d3bcd8e2d"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

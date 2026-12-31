@@ -13,8 +13,10 @@
 //! state says what came of it.
 
 mod compare;
+mod document;
 
 pub(crate) use compare::{CompareRow, shown as shown_line};
+use document::install;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -81,6 +83,10 @@ tafl::model! {
         pub sentence: String,
         /// The file that a page of [`crate::restore::page`] is of.
         pub of: Keep<Of>,
+        /// The card of Find in file (`crate::find`): whether it is open and what it counts.
+        pub find: bool,
+        pub replace: bool,
+        pub count: String,
     }
 }
 
@@ -731,146 +737,6 @@ bod::command! {
     handler: |_cx, _args| Ok(serde_json::json!({})),
 }
 
-/// The document of a tab's place: the view of its file, or the compare view with ROWS, or the History of the file; what it
-/// waits for while the file is read, with "Try again" and "Cancel" (the look's `opening.html`); else the kit's empty state
-/// with the reason.
-fn install(
-    docs: &mut mynd::Documents,
-    tab: u64,
-    model: Obj<Source>,
-    view: Rc<Cell<Option<Obj<ViewModel>>>>,
-    rows: tafl::List<CompareRow>,
-) {
-    docs.register(&source_name(tab), move |ui, _| {
-        let view = view.clone();
-        ui.column(move |ui| {
-            ui.switch(
-                move |r| {
-                    let s = model.get(r);
-                    s.round * 8 + s.status
-                },
-                move |ui, key| {
-                    let status = key % 8;
-                    if status == HISTORY {
-                        // it has a breadcrumb of its own at the top
-                        if let Err(e) = ui.embed(&crate::history::page::name_of(tab)) {
-                            tracing::error!("the history of a file has no place: {e}");
-                        }
-                        return;
-                    }
-                    let view = view.get();
-                    ui.column(move |ui| place(ui, status, model, view, rows))
-                        // the look's `.code`: 4 px above the lines; at the bottom the last one is cut at the card's edge
-                        .pad(mynd::Pad {
-                            left: 0.0,
-                            top: 4.0,
-                            right: 0.0,
-                            bottom: 0.0,
-                        })
-                        .width(mynd::Size::Fill(1.0))
-                        .height(mynd::Size::Fill(1.0));
-                },
-            );
-        })
-        .width(mynd::Size::Fill(1.0))
-        .height(mynd::Size::Fill(1.0));
-        Ok(())
-    });
-}
-
-/// The place of a file whose STATUS is not its history.
-fn place(
-    ui: &mut mynd::Ui,
-    status: u64,
-    model: Obj<Source>,
-    view: Option<Obj<ViewModel>>,
-    rows: tafl::List<CompareRow>,
-) {
-    match (status, view) {
-        (READY, Some(v)) => {
-            ui.view(v)
-                // its caret blinks only where the settings say so: an idle editor wakes for nothing
-                .file_text()
-                .width(mynd::Size::Fill(1.0))
-                .height(mynd::Size::Fill(1.0));
-        }
-        (COMPARE, _) => {
-            ui.column(move |ui| {
-                ui.list(rows, |ui, it| {
-                    ui.show(it);
-                })
-                .label("The lines that are different")
-                .width(mynd::Size::Fill(1.0))
-                .height(mynd::Size::Fill(1.0));
-            })
-            // 6 px above the first row (`typing.css`, `.dvw`): the place has 4 of them
-            .pad(mynd::Pad {
-                left: 0.0,
-                top: 2.0,
-                right: 0.0,
-                bottom: 0.0,
-            })
-            .width(mynd::Size::Fill(1.0))
-            .height(mynd::Size::Fill(1.0));
-        }
-        (HELD | NOT_THERE | NO_RIGHT, _) => {
-            let page = match status {
-                HELD => Page::Held,
-                NOT_THERE => Page::NotThere,
-                _ => Page::NoRight,
-            };
-            ui.switch(
-                move |r| model.of(r).0,
-                move |ui, of| page.draw(ui, of, model.erase()),
-            );
-        }
-        (LOADING, _) => waiting(ui, model),
-        (FAILED, _) => {
-            ui.centred_state("file", move |r| model.get(r).sentence)
-                .width(mynd::Size::Fill(1.0))
-                .height(mynd::Size::Fill(1.0));
-        }
-        _ => {}
-    }
-}
-
-/// The quiet line of a file that is still read, and its two words; nothing before the place knows its file.
-fn waiting(ui: &mut mynd::Ui, model: Obj<Source>) {
-    ui.when(
-        move |r| !model.get(r).sentence.is_empty(),
-        move |ui| {
-            ui.column(move |ui| {
-                // two lines, 21 px from one to the next (`opening.html`, `.waits`)
-                ui.row(move |ui| {
-                    ui.text(move |r| format!("Waiting for {}", model.get(r).sentence))
-                        .colour(mot::Token::Muted)
-                        .cut();
-                })
-                .centre()
-                .height(Lp(21.0));
-                ui.row(move |ui| {
-                    for (words, command) in [
-                        ("Try again", "file.read-again"),
-                        ("Cancel", "file.stop-wait"),
-                    ] {
-                        ui.text(move |_| words.to_owned())
-                            .press(command, Some(model.erase()));
-                    }
-                })
-                .centre()
-                .gap(Lp(14.0))
-                .height(Lp(21.0));
-            })
-            .pad(mynd::Pad {
-                left: 53.0,
-                top: 0.0,
-                right: 16.0,
-                bottom: 0.0,
-            });
-        },
-    );
-}
-
 /// What a work on another thread gives goes to the UI thread through this.
 #[derive(Clone)]
 pub(crate) struct Back {
@@ -983,6 +849,11 @@ impl App {
         let path = self.panes.tabs.get(&tab.0)?.path.as_deref()?;
         let file = self.panes.files.get(path)?;
         (matches!(file.shows, Shows::Nothing) && !file.reads.is_empty()).then_some(path)
+    }
+
+    /// What tab TAB's place shows, for its find card.
+    pub(crate) fn find_model(&self, tab: u64) -> Option<Obj<Source>> {
+        self.panes.tabs.get(&tab).map(|t| t.model)
     }
 
     /// Where tab TAB's view is, once the tab has one.
@@ -1748,6 +1619,7 @@ impl App {
         self.view_goes(id, path.as_deref());
         self.end_past(id);
         self.restore.no_read(id);
+        self.finds.drop_tab(id);
         let Some(t) = self.panes.tabs.remove(&id) else {
             return;
         };
@@ -1920,7 +1792,11 @@ impl App {
     pub(crate) fn text_again(&mut self, id: u64) {
         if let Some(t) = self.panes.tabs.get(&id) {
             let (model, view, list) = (t.model, t.view.clone(), t.rows.list);
-            install(self.docs.documents(), id, model, view, list);
+            let words = (
+                self.finds.words(&mut self.engine, id),
+                self.finds.with(&mut self.engine, id),
+            );
+            install(self.docs.documents(), id, model, view, (list, words));
         }
     }
 
@@ -1958,13 +1834,26 @@ impl App {
                                 round: 0,
                                 sentence: String::new(),
                                 of: Keep(Of::default()),
+                                find: false,
+                                replace: false,
+                                count: String::new(),
                             })
                         });
                         (model, compare::Rows::new(&mut self.engine))
                     }
                 };
                 let view = Rc::new(Cell::new(None));
-                install(self.docs.documents(), id, model, view.clone(), rows.list);
+                let words = (
+                    self.finds.words(&mut self.engine, id),
+                    self.finds.with(&mut self.engine, id),
+                );
+                install(
+                    self.docs.documents(),
+                    id,
+                    model,
+                    view.clone(),
+                    (rows.list, words),
+                );
                 let tab = Tab {
                     path: path.clone(),
                     guide: None,
@@ -2052,6 +1941,8 @@ impl App {
                 s.round += 1;
                 s.sentence = String::new();
                 s.of = Keep(Of::default());
+                s.find = false;
+                s.count = String::new();
             });
         });
     }

@@ -635,6 +635,22 @@ impl tulkr::host::Host for Front {
                 .map_err(|e| villa::Error::unavailable(e.message))
         })
     }
+    fn unwritable<'a>(
+        &'a self,
+        root: &'a Path,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<Option<String>>>> {
+        Box::pin(async move {
+            let root = root.to_path_buf();
+            crate::clock::blocking(move |b| {
+                paths
+                    .iter()
+                    .map(|path| unwritable(b, &root, path))
+                    .collect()
+            })
+            .await
+        })
+    }
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.search.deny_changes()
     }
@@ -686,6 +702,32 @@ impl tulkr::host::Host for Front {
                 .extend(editor.unknown.into_iter().map(|(rel, _)| root.join(rel)));
             Ok(lies)
         })
+    }
+}
+
+/// Why a change of several files of the project ROOT does not write PATH: the file is outside it (also by a link), or
+/// the project's rules leave it out (generated, ignored by git, a secret, over the size that is read).
+fn unwritable(b: &saman::Blocking, root: &Path, path: &Path) -> Option<String> {
+    let real = |p: &Path| eitri::fs::canonicalize(b, p);
+    let (Ok(root), Ok(real)) = (real(root), real(path)) else {
+        return Some("it is not there".into());
+    };
+    let Some(rel) = real.strip_prefix(&root).ok().and_then(Path::to_str) else {
+        return Some("it is outside the project".into());
+    };
+    // only a repository says what is generated or ignored
+    let has_git = |a: &Path| eitri::fs::exists(b, a.join(".git")).unwrap_or(true);
+    if !root.ancestors().any(has_git) {
+        return None;
+    }
+    let allow = |_: &saman::Blocking, _: &str| true;
+    match hrafn::files::why(b, &root, &hrafn::GitCli, &Default::default(), &allow, rel) {
+        Ok(d) if d.verdict == hrafn::rules::Verdict::Ignored => Some(format!(
+            "the project leaves it out ({})",
+            d.rule.unwrap_or_else(|| "a rule".into())
+        )),
+        Ok(_) => None,
+        Err(e) => Some(format!("the project's rules cannot be read: {e}")),
     }
 }
 

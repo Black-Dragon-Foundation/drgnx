@@ -67,6 +67,20 @@ pub enum Msg {
     Pasted(u64),
     /// The look of this number through a large file ended (`app::matches`).
     Matched(u64),
+    /// The look of this number for the words of a completion list ended (`app::complete`).
+    Words(u64),
+    /// A language server answered the question of this number (`app::complete`).
+    ServerWords(u64),
+    /// The same of the question for the signature of a call.
+    ServerSignature(u64),
+    /// The hub answered the question for AI text with this number.
+    AiText(u64),
+    /// The hub answered the question of this number about the code (`app::code`).
+    Code(u64),
+    /// A language server reported problems by itself (a bus change of `diagnostics`).
+    Problems,
+    /// The look of this number for a find card ended (`app::find`).
+    Found(u64),
     /// The log of the clipboard's pieces answered (`app::clipboard`): the list has what it says now.
     Pieces,
     /// A thread of a Clipboard view has its rows or its text (`app::clipboard::view`).

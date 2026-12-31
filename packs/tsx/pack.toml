@@ -34,3 +34,8 @@ names = ["identifier", "shorthand_property_identifier"]
 
 [origin]
 decls = ["const {t} = $V", "let {t} = $V", "var {t} = $V"]
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "//"
+block = ["/*", "*/"]

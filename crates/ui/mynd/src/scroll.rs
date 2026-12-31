@@ -9,8 +9,17 @@ use crate::host::Documents;
 use crate::keys::group_name;
 use crate::layout::Anchor;
 
-/// How far the wheel moves a list.
+/// What a scroll at a point of a window moves.
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Target {
+    pub block: BlockId,
+    /// The height of one of its lines, and of what it shows, logical px.
+    pub line: f32,
+    pub high: f32,
+}
+
+/// What a wheel or a touchpad asks of what is under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wheel {
     /// Logical px (a touchpad); positive moves down the list.
     Px(f32),
@@ -257,6 +266,26 @@ impl Documents {
     }
 
     /// Move the list under AT in window WINDOW by BY; whether it moved (the next frame places its rows).
+    /// What a scroll at AT of window WINDOW would move: a view of a text, or a list; none where nothing scrolls.
+    pub fn scroll_target(&self, window: u64, at: (Lp, Lp)) -> Option<Target> {
+        let hit = self.hit(window, at)?;
+        let view = |b: &BlockId| Some((*b, self.view_at_block(*b)?));
+        if let Some((block, v)) = hit.blocks.iter().find_map(view) {
+            let (line, high) = self.view_sizes(v)?;
+            return Some(Target { block, line, high });
+        }
+        let windowed = |b: &&BlockId| {
+            let kind = self.tree.get(**b).map(|n| &n.kind);
+            matches!(kind, Some(Kind::Each { windowed: true, .. }))
+        };
+        let b = *hit.blocks.iter().find(windowed)?;
+        Some(Target {
+            block: b,
+            line: self.lay.heights.get(&b)?.estimate().0.max(1.0),
+            high: self.lay.placed.get(&b)?.rect.h.0,
+        })
+    }
+
     pub fn wheel(&mut self, e: &mut Engine, window: u64, at: (Lp, Lp), by: Wheel) -> bool {
         let Some(hit) = self.hit(window, at) else {
             return false;

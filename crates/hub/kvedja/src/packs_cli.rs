@@ -40,6 +40,7 @@
 //! `--other`). Needs no hub. Exit 0 when the pack passes, 1 when it does not (a line per problem on stderr), 2 for
 //! arguments that do not parse.
 
+use crate::update::from_cwd;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -97,6 +98,8 @@ pub enum PacksCommand {
         dir: PathBuf,
         builtin: bool,
         others: Vec<PathBuf>,
+        /// `--sources DIR`: as for `sync`, so that the parser test needs no network.
+        sources: Option<PathBuf>,
     },
 }
 
@@ -276,11 +279,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<PacksCom
         }
     }
     let (mut dir, mut builtin, mut others) = (None, false, Vec::new());
+    let mut sources = None;
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
             Word(v) if dir.is_none() => dir = Some(PathBuf::from(v)),
             Long("builtin") => builtin = true,
             Long("other") => others.push(PathBuf::from(p.value().map_err(e)?)),
+            Long("sources") => sources = Some(PathBuf::from(p.value().map_err(e)?)),
             Long(name) => {
                 return Err(villa::Error::invalid(format!(
                     "packs check: unknown option --{name}"
@@ -290,23 +295,41 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<PacksCom
         }
     }
     let dir = dir.ok_or_else(|| {
-        villa::Error::invalid("usage: packs check DIR [--builtin] [--other DIR]…")
+        villa::Error::invalid("usage: packs check DIR [--builtin] [--other DIR]… [--sources DIR]")
     })?;
     Ok(PacksCommand::Check {
         dir,
         builtin,
         others,
+        sources,
     })
 }
 
 /// `packs …`: the exit code.
 pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
-    let (dir, builtin, others) = match cmd {
+    let (dir, builtin, others, sources) = match cmd {
         PacksCommand::Check {
             dir,
             builtin,
             others,
-        } => (dir, builtin, others),
+            sources,
+        } => {
+            let cwd = match std::env::current_dir() {
+                Ok(cwd) => cwd,
+                Err(e) => {
+                    annall::err_line(&format!("packs check: the folder the command runs in: {e}"));
+                    return 1;
+                }
+            };
+            // the readers of a folder's files take absolute paths only
+            let absolute = |p: PathBuf| from_cwd(&cwd, &p);
+            (
+                absolute(dir),
+                builtin,
+                others.into_iter().map(absolute).collect::<Vec<_>>(),
+                sources.map(absolute),
+            )
+        }
         PacksCommand::SyncBuiltin {
             out,
             packs,
@@ -418,12 +441,22 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
     for q in &report.problems {
         annall::err_line(&format!("{}: {:?}: {}", q.path, q.kind, q.message));
     }
-    if report.problems.is_empty() {
-        let name = report.manifest.map(|m| m.pack).unwrap_or_default();
-        annall::out_line(&format!("{name}: ok"));
-        0
-    } else {
-        1
+    let Some(manifest) = report.manifest.filter(|_| report.problems.is_empty()) else {
+        return 1;
+    };
+    let env = runstav::paths::Env::process();
+    let staging = runstav::paths::data_dir(&env).join(format!(".check-{}", std::process::id()));
+    let mut opts = job_options(b, &env, &staging);
+    opts.sources = sources;
+    match skald::operate::check_grammars(b, &dir, &manifest, &opts) {
+        Ok(n) => {
+            annall::out_line(&format!("{}: ok ({n} grammars parsed)", manifest.pack));
+            0
+        }
+        Err(e) => {
+            annall::err_line(&format!("{}: {e}", manifest.pack));
+            1
+        }
     }
 }
 
@@ -1177,7 +1210,8 @@ mod tests {
             Ok(PacksCommand::Check {
                 dir: "p".into(),
                 builtin: true,
-                others: vec!["q".into()]
+                others: vec!["q".into()],
+                sources: None
             })
         );
         assert!(parse(args(&["check"])).is_err());
@@ -1216,6 +1250,7 @@ mod tests {
                 dir: dir.into(),
                 builtin: false,
                 others: vec![],
+                sources: None,
             };
             assert_eq!(run(b, cmd(&d)), 1);
             eitri::fs::write(
@@ -1225,6 +1260,20 @@ mod tests {
             )
             .unwrap();
             assert_eq!(run(b, cmd(&d)), 0);
+            // a folder that is named from the current one, with a query file to read
+            eitri::fs::create_dir_all(b, d.join("queries")).unwrap();
+            eitri::fs::write(b, d.join("queries/highlights.scm"), "; none\n").unwrap();
+            let here = std::env::current_dir().unwrap();
+            let mut relative: std::path::PathBuf =
+                here.components().skip(1).map(|_| "..").collect();
+            relative.push(d.strip_prefix("/").unwrap());
+            assert_eq!(run(b, cmd(&relative)), 0);
+            // and the folder the command runs in, as each README says: `packs check .`
+            assert_eq!(run(b, cmd(&from_cwd(&d, std::path::Path::new(".")))), 0);
+            assert_eq!(
+                from_cwd(&d, std::path::Path::new(".")).join("pack.toml"),
+                d.join("pack.toml")
+            );
             eitri::fs::remove_dir_all(b, &d).unwrap();
         })
         .unwrap();

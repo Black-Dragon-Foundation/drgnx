@@ -1,4 +1,5 @@
-//! The adapter table (`etc/debug-adapters.toml`, read as data), `type` → adapter, discovery, the command line, ports.
+//! The adapter table (the folders' `adapters` and the setting's, data), `type` → adapter, discovery, the command line,
+//! ports.
 use super::adapters::{self, Env, Found, Table, Transport};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
@@ -88,12 +89,29 @@ fn the_table_is_data_and_nothing_in_it_is_evaluated() {
     );
 }
 
-/// The shipped table reads from `etc/debug-adapters.toml`, with more than three adapters.
+/// Each adapter comes from an extension's folder. One that is not drgnx's own gives nothing that would run in the
+/// user's program or as drgnx's helper.
 #[test]
-fn the_adapter_table_reads_from_toml() {
-    let t = Table::read(include_bytes!("../../../../etc/debug-adapters.toml"))
-        .expect("the shipped table reads");
-    assert!(t.0.len() > 3);
+fn only_our_own_folders_give_expressions_and_helpers() {
+    let ours = Table::builtin();
+    let debugpy = ours.for_type("debugpy").expect("debugpy");
+    assert!(debugpy.thread.is_some() && debugpy.value.is_some());
+    assert!(!debugpy.helpers.is_empty());
+    assert!(ours.for_type("lldb-dap").expect("lldb-dap").memory);
+    for m in skald::builtin::manifests() {
+        for helper in m.adapters.iter().flat_map(|a| &a.helpers) {
+            let text = skald::builtin::file(&m.pack, helper);
+            assert!(text.is_some(), "{}: {helper} is not compiled in", m.pack);
+        }
+    }
+    let python = skald::builtin::manifests()
+        .iter()
+        .find(|m| m.pack == "python")
+        .expect("python");
+    let theirs = Table(Vec::new()).with_pack(python);
+    let debugpy = theirs.for_type("debugpy").expect("debugpy");
+    assert!(debugpy.thread.is_none() && debugpy.value.is_none());
+    assert!(debugpy.helpers.is_empty());
 }
 
 #[test]
