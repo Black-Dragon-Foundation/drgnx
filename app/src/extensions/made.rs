@@ -129,11 +129,25 @@ fn coming(name: &str, size: &str, done: u32, of: u32) -> Offered {
     }
 }
 
-fn late(name: &str, state: &str, size: &str) -> Offered {
-    Offered {
-        warn: true,
-        ..line(name, state, size)
-    }
+/// The question after failed installations, made as the program makes it from what the hub says.
+fn offline() -> Option<Offer> {
+    let failed = |id: &str, name: &str, size: u64, reason: &str| Language {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        size,
+        stands: Stands::Failed,
+        reason: reason.to_owned(),
+        ..Language::default()
+    };
+    let parser = "the list has no ready parser for this computer";
+    let files = "the files are not those that were named for the yes";
+    let all = [
+        failed("rust", "Rust", 1_100_000, parser),
+        failed("typescript", "TypeScript", 2_900_000, files),
+        failed("cpp", "C++", 3_500_000, files),
+    ];
+    let ids: Vec<String> = all.iter().map(|l| l.id.clone()).collect();
+    super::live::progress(&all, &ids)
 }
 
 fn offer(state: &str) -> Option<Offer> {
@@ -167,19 +181,7 @@ fn offer(state: &str) -> Option<Offer> {
             primary: String::new(),
             close: "Stop".to_owned(),
         },
-        "offline" => Offer {
-            kind: "offline",
-            title: "3 languages are not installed".to_owned(),
-            lead: "drgnx got no answer from github.com. It does not try again by itself. Python and Go are ready. Nothing is half installed.".to_owned(),
-            lines: vec![
-                late("Rust", "not downloaded", "1.1 MB"),
-                late("TypeScript", "stopped", "2.9 MB"),
-                late("C++, C, Java", "not downloaded", "4.5 MB"),
-            ],
-            note: "You can edit, save and search text. The search for definitions tells you, and tells each agent, that it does not know these languages. A download that stopped starts again from zero.".to_owned(),
-            primary: "Try again".to_owned(),
-            close: "Close".to_owned(),
-        },
+        "offline" => return offline(),
         _ => return None,
     };
     Some(offer)

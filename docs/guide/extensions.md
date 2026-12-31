@@ -18,6 +18,7 @@ Run **Extensions** from the command palette. It opens a page in a tab.
 - In a narrow tile one of the list and the page shows. **Back to the list** goes back.
 - The x of a question, or `Esc`, takes the question away. An installation that runs goes on; only **Stop** ends it,
   and a press on its words in the status bar shows the question again.
+- When an installation fails, the question says why, one time for the languages that failed for the same reason.
 
 The list comes from the hub. **Install**, **Update**, **Remove**, **Stop** and the button that gets the list again
 change what is on this machine.

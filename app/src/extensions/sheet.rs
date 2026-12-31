@@ -32,6 +32,8 @@ pub(crate) struct Offered {
     pub done: u32,
     pub of: u32,
     pub warn: bool,
+    /// Why it failed, whole, under this line; lines with one reason stand together and the last one says it.
+    pub why: String,
 }
 
 /// A question as the view holds it.
@@ -103,6 +105,7 @@ tafl::model! {
         pub done: u32,
         pub of: u32,
         pub warn: bool,
+        pub why: String,
     }
 }
 
@@ -140,6 +143,7 @@ pub(super) fn parts(offer: Option<&Offer>) -> (Sheet, Vec<(u64, Item)>) {
                 done: l.done,
                 of: l.of,
                 warn: l.warn,
+                why: l.why.clone(),
             };
             (id, item)
         })
@@ -164,73 +168,91 @@ fn tick_box(ui: &mut Ui, row: Obj<Item>) {
 
 impl mynd::Present for Item {
     fn present(ui: &mut Ui, row: Obj<Self>) {
-        ui.row(move |ui| {
-            tick_box(ui, row);
-            ui.row(move |ui| {
-                ui.text(move |r| row.get(r).name).cut();
-            })
-            .width(Lp(NAME));
-            ui.column(move |ui| {
-                ui.when(
-                    move |r| row.get(r).of > 0,
-                    move |ui| {
-                        ui.switch(
-                            move |r| {
-                                let i = row.get(r);
-                                (i.done, i.of)
-                            },
-                            |ui, (done, of)| {
-                                ui.progress(*done, *of);
-                            },
-                        );
-                    },
-                );
-                ui.switch(
-                    move |r| {
-                        let i = row.get(r);
-                        (i.warn, i.state == READY, i.of > 0)
-                    },
-                    move |ui, (warn, ready, bar)| {
-                        // the line of the bytes says it
-                        if *bar {
-                            return;
-                        }
-                        let tone = match (*warn, *ready) {
-                            (true, _) => T::Warn,
-                            (_, true) => T::Ok,
-                            _ => T::Muted,
-                        };
-                        let ready = *ready;
-                        ui.row(move |ui| {
-                            if ready {
-                                ui.icon(|_| mynd::Icon("check"))
-                                    .width(Lp(size::CHEVRON))
-                                    .height(Lp(size::CHEVRON))
-                                    .colour(tone);
-                            }
-                            ui.text(move |r| row.get(r).state)
-                                .style(Style::Small)
-                                .colour(tone)
-                                .cut();
-                        })
-                        .gap(Lp(size::S1))
-                        .centre();
-                    },
-                );
-            })
-            .width(Size::Fill(1.0));
-            ui.row(move |ui| {
-                ui.spacer();
-                ui.text(move |r| row.get(r).size).style(Style::Small);
-            })
-            .width(Lp(NUMBER));
+        ui.column(move |ui| {
+            line(ui, row);
+            ui.when(
+                move |r| !row.get(r).why.is_empty(),
+                move |ui| {
+                    ui.text(move |r| row.get(r).why)
+                        .style(Style::Small)
+                        .colour(T::Warn)
+                        .width(Size::Fill(1.0))
+                        .wrap();
+                },
+            );
         })
-        .gap(Lp(size::S2))
-        // the state's column takes the room that is left: without this it has none
-        .width(Size::Fill(1.0))
-        .height(Lp(ROW))
-        .centre();
+        .width(Size::Fill(1.0));
     }
+}
+
+/// The columns of one line.
+fn line(ui: &mut Ui, row: Obj<Item>) {
+    ui.row(move |ui| {
+        tick_box(ui, row);
+        ui.row(move |ui| {
+            ui.text(move |r| row.get(r).name).cut();
+        })
+        .width(Lp(NAME));
+        ui.column(move |ui| {
+            ui.when(
+                move |r| row.get(r).of > 0,
+                move |ui| {
+                    ui.switch(
+                        move |r| {
+                            let i = row.get(r);
+                            (i.done, i.of)
+                        },
+                        |ui, (done, of)| {
+                            ui.progress(*done, *of);
+                        },
+                    );
+                },
+            );
+            ui.switch(
+                move |r| {
+                    let i = row.get(r);
+                    (i.warn, i.state == READY, i.of > 0)
+                },
+                move |ui, (warn, ready, bar)| {
+                    // the line of the bytes says it
+                    if *bar {
+                        return;
+                    }
+                    let tone = match (*warn, *ready) {
+                        (true, _) => T::Warn,
+                        (_, true) => T::Ok,
+                        _ => T::Muted,
+                    };
+                    let ready = *ready;
+                    ui.row(move |ui| {
+                        if ready {
+                            ui.icon(|_| mynd::Icon("check"))
+                                .width(Lp(size::CHEVRON))
+                                .height(Lp(size::CHEVRON))
+                                .colour(tone);
+                        }
+                        ui.text(move |r| row.get(r).state)
+                            .style(Style::Small)
+                            .colour(tone)
+                            .cut();
+                    })
+                    .gap(Lp(size::S1))
+                    .centre();
+                },
+            );
+        })
+        .width(Size::Fill(1.0));
+        ui.row(move |ui| {
+            ui.spacer();
+            ui.text(move |r| row.get(r).size).style(Style::Small);
+        })
+        .width(Lp(NUMBER));
+    })
+    .gap(Lp(size::S2))
+    // the state's column takes the room that is left: without this it has none
+    .width(Size::Fill(1.0))
+    .height(Lp(ROW))
+    .centre();
 }
 
 /// The question, over the page.

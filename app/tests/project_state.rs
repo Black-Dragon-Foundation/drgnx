@@ -355,6 +355,86 @@ fn the_x_and_escape_take_the_question_away_and_the_installation_goes_on() {
     .unwrap();
 }
 
+#[test]
+fn each_reason_of_a_failed_installation_is_read_whole_and_said_one_time() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let stub = Wire::start(&rt);
+        let long = "github.com did not give the repository: fatal: unable to access \
+            'https://github.com/black-dragon-foundation/drgnx-ext-madeup/': Could not resolve host: github.com";
+        let short = "the list has no ready parser for this computer";
+        let languages = [("mu", "Madeup", long), ("nu", "Othery", short), ("xi", "Thirdly", long)];
+        let shelf = |failed: bool| {
+            let rows: Vec<_> = languages
+                .iter()
+                .map(|(id, name, reason)| {
+                    let state = if failed { "failed" } else { "absent" };
+                    json!({ "id": id, "name": name, "ours": true, "state": state,
+                        "reason": failed.then_some(reason), "size": 2_000_000, "needs_compiler": false })
+                })
+                .collect();
+            json!({ "rows": rows })
+        };
+        let missing: Vec<_> = languages
+            .iter()
+            .map(|(id, name, _)| {
+                json!({ "id": id, "name": name, "files": 1, "size": 2_000_000, "needs_compiler": false })
+            })
+            .collect();
+        stub.answer("extensions/shelf", shelf(false));
+        stub.answer("extensions/missing", json!({ "languages": missing }));
+        stub.answer("extensions/install", shelf(true));
+        let root = folder(b, dir.path(), "proj");
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, &root).unwrap();
+        let run = |app: &mut App, id: &str| {
+            app.run_id(b, 1, id, serde_json::Value::Null);
+            common::turn(app, b, 1);
+        };
+        let says = |app: &mut App, words: &str| {
+            until_app(b, &rt, app, |app: &mut App| {
+                common::turn(app, b, 1);
+                app.window_text(1).contains(words)
+            });
+        };
+        run(&mut app, "extensions.open");
+        says(&mut app, "Install the languages of this project?");
+        stub.answer("extensions/shelf", shelf(true));
+        run(&mut app, "extensions.sheet-go");
+        let title = "Some languages are not installed";
+        says(&mut app, title);
+        common::draw(&mut app, b, 1);
+        let boxes = app.window_boxes(1);
+        let left = boxes.iter().find(|x| x.text == title).unwrap().rect.x.0;
+        let of = |words: &str| -> Vec<_> {
+            boxes
+                .iter()
+                .filter(|x| x.text == words && x.rect.x.0 >= left)
+                .map(|x| x.rect)
+                .collect()
+        };
+        for reason in [long, short] {
+            let at = of(reason);
+            assert_eq!(at.len(), 1, "{reason}: {at:?}");
+            let r = at[0];
+            assert!(r.w.0 > 100.0 && r.x.0 + r.w.0 <= left + 369.0, "{reason}: {r:?}");
+        }
+        // the long one takes the lines that it needs
+        assert!(of(long)[0].h.0 > 30.0, "{:?}", of(long));
+        // the two that share it stand together, and it is under the second
+        let (first, second, other) = (of("Madeup")[0], of("Thirdly")[0], of("Othery")[0]);
+        assert!(first.y.0 < second.y.0 && second.y.0 < of(long)[0].y.0);
+        assert!(of(long)[0].y.0 < other.y.0 && other.y.0 < of(short)[0].y.0);
+        let states = of("not installed");
+        assert_eq!(states.len(), 3);
+        assert!(states.iter().all(|r| r.w.0 > 20.0), "{states:?}");
+        drop((app, stub, rt));
+    })
+    .unwrap();
+}
+
 fn problem(file: &Path, severity: &str) -> Problem {
     Problem {
         place: Span {

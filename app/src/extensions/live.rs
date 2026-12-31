@@ -210,7 +210,23 @@ pub(super) fn status_words(all: &[Language], ids: &[String]) -> String {
 /// The question while IDS are installed, as ALL says they stand: how each does, then what failed. None when all of
 /// them are there.
 pub(super) fn progress(all: &[Language], ids: &[String]) -> Option<Offer> {
-    let of: Vec<&Language> = all.iter().filter(|l| ids.contains(&l.id)).collect();
+    let mut of: Vec<&Language> = all.iter().filter(|l| ids.contains(&l.id)).collect();
+    // those that failed for one reason stand together, where the first of them stood
+    let why = |l: &Language| (l.stands == Stands::Failed).then(|| l.reason.clone());
+    let places: Vec<usize> = of
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            why(l).map_or(i, |w| {
+                of.iter()
+                    .position(|o| why(o).as_ref() == Some(&w))
+                    .unwrap_or(i)
+            })
+        })
+        .collect();
+    let mut placed: Vec<(usize, &Language)> = places.into_iter().zip(of).collect();
+    placed.sort_by_key(|(at, _)| *at);
+    of = placed.into_iter().map(|(_, l)| l).collect();
     let working = of.iter().any(|l| l.stands == Stands::Working);
     let failed = of.iter().any(|l| l.stands == Stands::Failed);
     if !working && !failed {
@@ -218,13 +234,17 @@ pub(super) fn progress(all: &[Language], ids: &[String]) -> Option<Offer> {
     }
     let lines = of
         .iter()
-        .map(|l| Offered {
+        .enumerate()
+        .map(|(i, l)| Offered {
             name: l.name.clone(),
             state: match l.stands {
                 Stands::Working => l.doing.clone(),
-                Stands::Failed => l.reason.clone(),
+                Stands::Failed => "not installed".to_owned(),
                 _ => READY.to_owned(),
             },
+            why: why(l)
+                .filter(|w| of.get(i + 1).and_then(|n| why(n)).as_ref() != Some(w))
+                .unwrap_or_default(),
             warn: l.stands == Stands::Failed,
             size: match l.got {
                 Some(got) if l.stands == Stands::Working => {
