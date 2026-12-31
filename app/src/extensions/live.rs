@@ -107,15 +107,17 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         ShelfState::Failed => Stands::Failed,
         ShelfState::Withdrawn => Stands::Withdrawn,
     };
+    // the second line: what the user must know, else what it gives, else the size of what a yes brings
     let size = size_words(row.size);
+    let gives = super::rows::gives(&row.kinds);
     let about = if row.newer {
         "A newer one comes with the download. Yours stays.".to_owned()
     } else if row.needs_compiler {
         "Not for this computer yet.".to_owned()
-    } else if stands == Stands::Available && !size.is_empty() {
+    } else if gives.is_empty() && stands == Stands::Available && !size.is_empty() {
         format!("A download of {size}.")
     } else {
-        String::new()
+        gives
     };
     let held = row.version.clone();
     Language {
@@ -511,6 +513,8 @@ mod tests {
         );
         assert_eq!(found(Tab::Available, "two"), [of("made-up-two", "Install")]);
         let mut r = row("made-up-far", ShelfState::Absent, None);
+        r.kinds = vec!["colours".to_owned()];
+        assert_eq!(language(&r).about, "Colours and folding.");
         r.needs_compiler = true;
         let far = language(&r);
         assert_eq!(far.about, "Not for this computer yet.");
