@@ -125,12 +125,12 @@ impl App {
             return None;
         }
         let takes = match does {
-            Does::SelectAll
-            | Does::Move(..)
-            | Does::Delete(_)
-            | Does::Tweak(_)
-            | Does::Zap
-            | Does::Paste => true,
+            Does::SelectAll | Does::Tweak(_) | Does::Zap | Does::Paste => true,
+            // an empty field has nowhere to go and nothing to delete: the arrows and Backspace are then for the list
+            // that the field stands over (the card's groups and its sign)
+            Does::Move(..) | Does::Delete(_) => docs
+                .field_value(&self.engine, field)
+                .is_some_and(|text| !text.is_empty()),
             Does::Copy | Does::Cut => docs.field_selected(&self.engine, field),
             Does::Undo => docs.field_can_undo(&self.engine, field),
             Does::Redo => docs.field_can_redo(&self.engine, field),

@@ -515,6 +515,12 @@ impl Documents {
             self.hold_thumb(v, at, true);
         } else if let Some(c) = self.view_char_at(v, at) {
             self.put_cursor(e, v, c);
+            // the click is on text that shows, so the view stays: also on the row that stands partly above it, which a
+            // key's move of the cursor shows whole
+            let head = self.main_head(v);
+            if let Some(p) = self.text.panes.get_mut(&v.key()) {
+                p.under.head = head;
+            }
         }
         true
     }
