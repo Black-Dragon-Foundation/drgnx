@@ -321,15 +321,17 @@ It runs nothing; it hands the host the plugins it would run.
 - **Install** is the CLI's: `drgnx plugins install PATH [--replace]` (`drgnx plugins …`) reads `plugin.json` and
   `plugin.wasm` of PATH through `eitri` (no link followed), parses the manifest, and copies both into
   `<data>/plugins/NAME/` (0700, files 0600) through a staging folder and a rename; an existing name is refused without
-  `--replace`, which puts the new files in the folder's place whole. `list` asks the hub; `remove NAME` deletes the
-  folder. A running hub is told afterwards (`plugins/list`), so its card appears at once.
+  `--replace`, which puts the new files in the folder's place whole (the two folders change places in one step, so no
+  look finds the plugin gone). `list` asks the hub; `remove NAME` deletes the folder and leaves the mark
+  `<data>/.plugin-removed-NAME` for the hub. A running hub is told afterwards (`plugins/list`), so its card appears at once.
 - **`Plugins::sync`** runs at hub start and at every `plugins/list`: `brokkr::scan` of the folder, the rows of
   the approvals (`decisions.db`, kind `approval`, one JSON row for each plugin: `approved_hash`, `approved_at`, `enabled`,
   `approved_reach`: a source store, so an update that makes `runtime.db` again keeps them; an older hub kept them in
   `runtime.db`'s `plugin` table, and the first start moves them), and the five states: `unapproved` (no `approved_hash`),
   `changed` (`approved_hash` is not the hash on disk), `disabled` (`enabled` is false), `approved`, and `broken` (the
   manifest does not read; `problem` says why). The hash on disk is stored at each look in `runtime.db`'s `plugin` table;
-  when a plugin's folder is gone, its approval, its row there and its `plugin_kv` rows are dropped.
+  when a plugin's folder is gone, its approval and its row there are dropped. Its `plugin_kv` rows are dropped only for a
+  plugin that `remove` marked; a folder that went by another way finds its data again when it comes back.
   It returns the rows and what changed since the last look; the methods turn changes into one `bus/change` of `plugins` and cards.
 - **`plugins/approve {name, hash}`** (user class only) reads the folder again and refuses a hash that is not the files'
   now (`invalid-params` at `hash`; a name not installed or broken at `name`). It stores the hash and the manifest's
