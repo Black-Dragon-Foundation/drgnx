@@ -103,7 +103,7 @@ fn keep_sends_no_removal_to_the_hub() {
         command(&mut app, b, "extensions.refresh");
         let mut asked = Vec::new();
         while asked.last().is_none_or(|m| m != "extensions/refresh") {
-            let call = rt.drive(stub.next()).expect("a call");
+            let call = rt.drive(stub.next());
             asked.extend(call["method"].as_str().map(str::to_owned));
         }
         assert!(!asked.iter().any(|m| m == "extensions/remove"), "{asked:?}");
