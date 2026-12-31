@@ -65,6 +65,27 @@ fn listed() -> Vec<Value> {
     ]
 }
 
+/// What a list announces of other people, as `extensions/shelf` says it.
+fn announced() -> Value {
+    let other = |id: &str, name: &str, summary: &str, address: &str, kinds: &[&str]| json!({ "id": id, "name": name, "summary": summary, "address": address, "kinds": kinds });
+    json!([
+        other(
+            "gleam",
+            "Gleam",
+            "Colours and definitions for Gleam files.",
+            "https://example.org/someone/drgnx-gleam",
+            &["colours", "definitions"],
+        ),
+        other(
+            "ledger",
+            "Ledger",
+            "Colours for the files of plain text accounting, with the dates and the sums in columns.",
+            "https://example.org/another-person/extensions-of-the-ledger-format",
+            &["colours"],
+        ),
+    ])
+}
+
 /// The languages that the made project lacks, as `extensions/missing` says them.
 fn lacking(of: &[(&str, &str, u32, u64)]) -> Value {
     let languages: Vec<Value> = of
@@ -225,6 +246,11 @@ impl App {
     /// The scenes of the list, of one page and of the card of a newer version.
     fn made_list(&mut self, os: u64, state: &str) -> villa::Result<()> {
         self.made_rows(&listed());
+        if state == "others" || state == "announced" {
+            let list = json!({ "number": 4, "date": "2026-12-28", "from_release": false });
+            let said = json!({ "rows": listed(), "list": list, "other": announced() });
+            self.extensions_told(&ExtMsg::Shelf(shelf_of(said)));
+        }
         // the window of the scene that has a project: the languages of its files stand first
         if let Some(root) = self.root_at(os).map(Path::to_path_buf) {
             self.made_lacking(
@@ -235,7 +261,7 @@ impl App {
             self.extensions_press(os, "extensions.sheet-hide", None);
         }
         self.extensions.tab = match state {
-            "available" => Tab::Available,
+            "available" | "others" | "announced" => Tab::Available,
             "updates" => Tab::Updates,
             _ => Tab::Installed,
         };
@@ -254,6 +280,7 @@ impl App {
                 Some(page("zig", "Zig", false, "Colours and folding.")),
             ),
             "more" => ("typescript", None),
+            "announced" => ("gleam", None),
             _ => ("", None),
         };
         picked.clone_into(&mut self.extensions.picked);

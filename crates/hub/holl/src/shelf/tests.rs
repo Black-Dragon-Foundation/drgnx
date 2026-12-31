@@ -261,6 +261,87 @@ fn a_new_pin_of_a_signed_list_loads_and_other_bytes_do_not() {
     .unwrap();
 }
 
+fn announced(id: &str) -> String {
+    format!(
+        "[[other]]\nid = \"{id}\"\nname = \"{id}\"\nsummary = \"Words.\"\n\
+         address = \"https://example.org/{id}\"\n"
+    )
+}
+
+/// Catches: an announced extension that counts as one of our list (a row, an update, an install by its id, a
+/// missing language), or that shows two times after it was added.
+#[test]
+fn an_announced_extension_is_not_in_our_list_and_shows_one_time() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = shelf(b, root.path());
+        let release = root.path().join("release");
+        let mut list = eitri::fs::read_to_string(b, release.join(store::LIST)).unwrap();
+        list.push_str(&announced("their"));
+        list.push_str(&announced("seen"));
+        eitri::fs::write(b, release.join(store::LIST), &list).unwrap();
+        let signature = testkey::sign(list.as_bytes());
+        eitri::fs::write(b, release.join(store::SIGNATURE), signature).unwrap();
+        // the second one was added by its address, under the id of its own file
+        let mut record = shelf.record(b).unwrap();
+        record.put(store::Entry {
+            id: "elsewhere".to_owned(),
+            version: "1".to_owned(),
+            hash: "0".to_owned(),
+            address: "https://example.org/seen.git".to_owned(),
+            commit: PARSER.to_owned(),
+            parsers: Vec::new(),
+            endings: Vec::new(),
+            previous: None,
+        });
+        store::write(b, &shelf.dirs().unwrap().config, &record).unwrap();
+
+        let said = shelf.shelf(b).unwrap();
+        let ids: Vec<&str> = said.other.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["their"]);
+        assert_eq!(said.rows.len(), 10);
+        let added = said.rows.iter().find(|r| r.id == "elsewhere").unwrap();
+        assert_eq!((added.ours, added.update.as_deref()), (false, None));
+        assert!(said.rows.iter().all(|r| r.id != "their" && r.id != "seen"));
+        assert!(shelf.start(b, &["their".to_owned()], None).is_err());
+        let files = ["a.m1".to_owned()];
+        assert_eq!(shelf.missing(b, &files).unwrap().languages.len(), 1);
+    })
+    .unwrap();
+}
+
+/// Catches: the list that Refresh took deleted at the next start with no record of it, more than the list's two
+/// files kept, or a list that is gone with no word of it.
+#[test]
+fn the_newer_list_stays_and_one_that_is_gone_is_said() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = shelf(b, root.path());
+        let later = root.path().join("later");
+        nine(b, &later);
+        let list = eitri::fs::read_to_string(b, later.join(store::LIST)).unwrap();
+        let list = list.replace("number = 1\n", "number = 2\n");
+        eitri::fs::write(b, later.join(store::LIST), &list).unwrap();
+        let signature = testkey::sign(list.as_bytes());
+        eitri::fs::write(b, later.join(store::SIGNATURE), signature).unwrap();
+        eitri::fs::write(b, later.join("README.md"), "words").unwrap();
+        shelf.take(b, &later).unwrap();
+        let kept = shelf.dirs().unwrap().taken();
+        assert!(!eitri::fs::present(b, kept.join("README.md")));
+        // a start clears the folders that the record does not name, as an install and a remove do
+        let shelf = reopened(b, root.path());
+        assert_eq!(shelf.shelf(b).unwrap().list.map(|l| l.number), Some(2));
+
+        eitri::fs::remove_dir_all(b, &kept).unwrap();
+        let said = shelf.shelf(b).unwrap();
+        assert_eq!((said.list, said.gone), (None, true));
+        shelf.take(b, &later).unwrap();
+        let said = shelf.shelf(b).unwrap();
+        assert_eq!((said.list.map(|l| l.number), said.gone), (Some(2), false));
+    })
+    .unwrap();
+}
+
 fn only(rows: Rows) -> ShelfRow {
     assert_eq!(rows.rows.len(), 1);
     rows.rows.into_iter().next().unwrap()

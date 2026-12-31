@@ -13,6 +13,9 @@ Run **Extensions** from the command palette. It opens a page in a tab.
   and what it can reach. Nothing is looked at while you type, and nothing is installed before **Add**.
 - A newer version that asks for more, or for which drgnx does not know it, shows its card first, with what is new
   marked. It is installed only after your yes; **Keep** leaves the version that runs.
+- Under **Available**, the part **Not checked by drgnx** names extensions of other people that the signed list
+  announces, each with its address. drgnx did not check them. Nothing is fetched before you press **Add…**; then you
+  see the card, as with **Add by address**, and nothing is installed before your yes.
 - **Turn off in this project** writes the setting `packs.off` for this project. A window with no project has the same
   lists and pages, without this button.
 - In a narrow tile one of the list and the page shows. **Back to the list** goes back.

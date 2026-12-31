@@ -25,8 +25,8 @@ pub struct Part {
 }
 
 /// The longest name, summary, version and value of a stranger's extension, in characters.
-const MAX_NAME: usize = 80;
-const MAX_SUMMARY: usize = 300;
+pub(crate) const MAX_NAME: usize = 80;
+pub(crate) const MAX_SUMMARY: usize = 300;
 const MAX_VERSION: usize = 40;
 const MAX_VALUE: usize = 2000;
 const MAX_LINES: usize = 200;
@@ -39,7 +39,7 @@ fn hidden(c: char) -> bool {
             | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
-fn plain(what: &str, text: &str, max: usize) -> villa::Result<()> {
+pub(crate) fn plain(what: &str, text: &str, max: usize) -> villa::Result<()> {
     if text.chars().any(hidden) {
         return Err(villa::Error::invalid(format!(
             "{what} holds a character that cannot be shown"

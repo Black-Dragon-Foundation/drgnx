@@ -158,6 +158,45 @@ check "the signature is there" test -f "$T/sign/list.toml.sig"
 refused() { ! sign "$T/other" && says "is not one of" && [ ! -e "$T/sign/list.toml.sig" ]; }
 check "another key: refused, no signature stays" refused
 
+# rows of other people: announced, kept after ours, shown to the person who signs
+fresh
+printf '\n[[other]]\nid = "their"\nname = "Their"\nsummary = "Words."\naddress = "https://example.org/their"\n' \
+  >>"$T/p/drgnx-extensions/list.toml"
+commit_list
+of_theirs() { awk '/^\[/ { on = ($0 == "[[other]]") } on && NF' "$1/drgnx-extensions/list.toml"; }
+check "a new announced row" run "$T/o" --previous "$T/p" --key "$T/key"
+check "makes a new list" test -f "$T/o/drgnx-extensions/list.toml.sig"
+check "the row stays as it is" test "$(of_theirs "$T/o")" = "$(of_theirs "$T/p")"
+check "and no clone of it" test ! -e "$T/o/drgnx-ext-their"
+check "a later run" run "$T/o2" --previous "$T/o" --key "$T/key"
+check "no change" says "no change"
+mkdir "$T/shown"
+cp "$T/o/drgnx-extensions/list.toml" "$T/shown/"
+cp "$T/key.pub" "$T/shown/keys.pub"
+shows() { bash "$root/etc/extensions-sign.sh" "$T/key" "$T/shown/list.toml" >"$T/log" 2>&1; }
+check "signed with an announced row" shows
+check "the signer sees its address" says 'address = "https://example.org/their"'
+printf '\n[[ other ]]\nid = "hidden"\n' >>"$T/shown/list.toml"
+unknown() { ! shows && says "does not know" && [ ! -e "$T/shown/list.toml.sig" ]; }
+check "a table in another form is not signed" unknown
+fresh
+printf '\n[[other]]\nid = "x"\nname = "0NE"\n' >>"$T/p/drgnx-extensions/list.toml"
+commit_list
+check "stop: an announced row that reads like ours" stops "reads like one of ours" --previous "$T/p"
+
+# the words of the list repository: each goes when it is there
+mkdir "$T/tree/etc/extensions-list"
+echo readme >"$T/tree/etc/extensions-list/README.md"
+echo guide >"$T/tree/etc/extensions-list/AUTHORS.md"
+check "words: a first publication" run "$T/w"
+check "with the README and the guide" test -f "$T/w/drgnx-extensions/README.md" -a -f "$T/w/drgnx-extensions/AUTHORS.md"
+check "and no licence that is not there" test ! -e "$T/w/drgnx-extensions/LICENSE"
+echo licence >"$T/tree/etc/extensions-list/LICENSE"
+check "words alone: a run" run "$T/w2" --previous "$T/w"
+check "make no new list" says "no change"
+check "and are committed" test "$(git -C "$T/w2/drgnx-extensions" show HEAD:LICENSE)" = licence
+rm -r "$T/tree/etc/extensions-list"
+
 # hooks in the copied folders
 fresh
 for repo in drgnx-ext-one drgnx-extensions; do
