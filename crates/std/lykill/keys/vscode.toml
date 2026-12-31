@@ -528,6 +528,10 @@ keys = "ctrl+enter"
 when = "undoCard"
 
 [[bind]]
+command = "view.as-page"
+keys = "ctrl+k shift+v"
+
+[[bind]]
 command = "settings.open"
 keys = "ctrl+,"
 

@@ -94,6 +94,32 @@ fn a_text_has_the_tab_width_of_its_project_and_an_outside_file_the_users() {
 }
 
 #[test]
+fn a_markdown_file_shows_as_a_page_in_its_tab_and_follows_the_text() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_project(b, &rt, dir.path(), &["one"], &[]);
+        let file = dir.path().join("one").join("a.md");
+        eitri::fs::write(b, &file, "# One\n\ntwo\n").unwrap();
+        app.open_now(b, &file).unwrap();
+        common::settle(&mut app, b);
+        common::draw(&mut app, b, W);
+        assert_eq!(app.page_lines(W), None);
+        app.press(W, "view.as-page", None);
+        common::turn(&mut app, b, W);
+        common::draw(&mut app, b, W);
+        common::turn(&mut app, b, W);
+        assert_eq!(app.page_lines(W), Some(vec![(0, 1), (2, 3)]));
+        app.press(W, "view.as-page", None);
+        common::turn(&mut app, b, W);
+        common::draw(&mut app, b, W);
+        assert_eq!(app.page_lines(W), None);
+        drop((app, rt));
+    })
+    .unwrap();
+}
+
+#[test]
 fn the_name_opens_the_list_and_enter_opens_the_row() {
     saman::entry(|b| {
         let rt = saman::Executor::new(1).unwrap();

@@ -319,6 +319,16 @@ impl Draft {
         Ok(self.bump())
     }
 
+    /// Show what tab T shows as a tab of the kind KIND (another view of the same thing). It stays.
+    pub fn set_kind(&mut self, t: TabId, kind: &str, origin: Origin) -> Result<Version, Refusal> {
+        self.pin(t, origin)?;
+        let Some(tab) = self.tabs.get_mut(&t) else {
+            return refuse("no such tab");
+        };
+        tab.kind = kind.to_owned();
+        Ok(self.bump())
+    }
+
     /// Close a tab: the group's most recently used tab becomes active; an emptied group that is not the last goes
     /// and its space goes to its sibling; the last stays and shows Start.
     pub fn close(&mut self, t: TabId, origin: Origin) -> Result<Version, Refusal> {

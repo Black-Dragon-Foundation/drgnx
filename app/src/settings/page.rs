@@ -229,7 +229,7 @@ fn body(ui: &mut Ui, core: Core, tab: u64, wide: bool) {
         );
         if wide {
             ui.row(move |ui| {
-                ui.list(core.groups, |ui, it| group_row(ui, it))
+                ui.list(core.groups, group_row)
                     .label("Groups of settings")
                     .width(Lp(GROUPS))
                     .height(Size::Fill(1.0));
@@ -239,7 +239,7 @@ fn body(ui: &mut Ui, core: Core, tab: u64, wide: bool) {
             .width(Size::Fill(1.0))
             .height(Size::Fill(1.0));
         } else {
-            ui.list(core.groups, |ui, it| group_row(ui, it))
+            ui.list(core.groups, group_row)
                 .label("Groups of settings")
                 .width(Size::Fill(1.0))
                 .max_height(3.0 * size::MENU_ROW)

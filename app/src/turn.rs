@@ -98,7 +98,7 @@ impl App {
         self.read_offers(desk);
         // the Clipboard and the History show what all of this left, and where a paste goes in
         self.note_targets();
-        let settings = self.take_settings(b) | self.sync_settings();
+        let settings = self.take_settings(b) | self.sync_settings() | self.sync_readings();
         if settings
             | self.sync_clipboard(b)
             | self.sync_forgets()

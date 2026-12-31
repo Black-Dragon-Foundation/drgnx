@@ -1266,6 +1266,10 @@ impl App {
             i if i.starts_with("forget.") => self.forget_press(os, i, arg),
             i if i.starts_with("rules.") => self.rules_press(os, i, arg),
             i if i.starts_with("settings.") => self.settings_press(os, i, arg),
+            "view.as-page" => match self.as_page(os) {
+                Ok(()) => self.all_dirty(),
+                Err(e) => self.command_failed_in(os, id, &e),
+            },
             i if i.starts_with("history.") => self.past_press(os, i),
             i if i.starts_with("agent.") => self.agents_press(os, i, arg),
             i if crate::review::is_act(i) => self.review_press(os, i, arg),

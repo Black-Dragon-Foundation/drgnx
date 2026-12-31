@@ -1481,6 +1481,11 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.reading_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_reading(id);
+            }
+        }
         for id in self.settings_tabs() {
             if !parts.tabs.contains_key(&TabId(id)) {
                 self.unbind_settings(id);
@@ -1554,7 +1559,15 @@ impl App {
                     }
                     self.show_tab(id);
                 }
-                _ => self.bind_tab(id, os, path),
+                _ => {
+                    self.bind_tab(id, os, path);
+                    let kind = parts.tabs.get(&TabId(id)).map(|t| t.kind.as_str());
+                    if kind == Some(crate::markdown::page::KIND) {
+                        self.bind_reading(id, &source_name(id));
+                    } else if self.unbind_reading(id) {
+                        self.text_again(id);
+                    }
+                }
             }
         }
     }
@@ -1616,6 +1629,7 @@ impl App {
         self.forget_again(source_name);
         self.rules_again(source_name);
         self.settings_again(source_name);
+        self.readings_again(source_name);
         self.reviews_again(source_name);
         self.pasts_again(source_name);
         self.talks_again(source_name);
@@ -1836,6 +1850,14 @@ impl App {
 
     /// Tab ID, which shows PATH, has its place; its file is read when no read has started. A preview tab that shows
     /// another file now keeps its place (the window's view holds it) and lets the old view go.
+    /// The tab ID shows its text again, after it showed something else in its document.
+    pub(crate) fn text_again(&mut self, id: u64) {
+        if let Some(t) = self.panes.tabs.get(&id) {
+            let (model, view, list) = (t.model, t.view.clone(), t.rows.list);
+            install(self.docs.documents(), id, model, view, list);
+        }
+    }
+
     fn bind_tab(&mut self, id: u64, os: u64, path: Option<PathBuf>) {
         let fresh = self.panes.tabs.get(&id).is_none_or(|t| t.path != path);
         if fresh {

@@ -51,6 +51,9 @@ const KIND: &str = "kind:";
 /// The rows of one call of the list.
 const ASKED: u32 = 256;
 
+/// What a page shows, for a test: the chosen place, the strip, and each row's id and value.
+pub type PageShows = (u64, String, Vec<(String, String)>);
+
 /// What the hub answered to a call of a page.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Got {
@@ -555,7 +558,6 @@ impl App {
         let pool = link.pool().clone();
         pool.spawn("app:settings-list", async move {
             let mut rows = Vec::new();
-            let mut problems = Vec::new();
             let mut cursor = Value::Null;
             let got = loop {
                 let mut params = json!({ "limit": ASKED });
@@ -571,10 +573,9 @@ impl App {
                 match call.await {
                     Ok(answer) => {
                         rows.extend(answer.settings);
-                        problems = answer.problems;
                         match answer.page.next {
                             Some(next) => cursor = json!(next),
-                            None => break Ok((rows, problems)),
+                            None => break Ok((rows, answer.problems)),
                         }
                     }
                     Err(e) => break Err(e),
@@ -960,7 +961,7 @@ impl App {
     /// What the page of window OS shows, for a test and a picture: the chosen place, the strip and each row's id and
     /// value.
     #[doc(hidden)]
-    pub fn settings_rows(&self, os: u64) -> Option<(u64, String, Vec<(String, String)>)> {
+    pub fn settings_rows(&self, os: u64) -> Option<PageShows> {
         let v = self.setpages.open.values().find(|v| v.os == os)?;
         let rows = v.rows.iter().map(|r| (r.id.clone(), r.value.clone()));
         Some((v.head.place, v.head.strip.clone(), rows.collect()))

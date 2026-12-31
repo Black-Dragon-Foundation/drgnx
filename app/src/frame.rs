@@ -312,6 +312,7 @@ pub struct App {
     /// The pages of the rules of a project (`app::rules`).
     pub(crate) rules: crate::rules::Rules,
     pub(crate) setpages: crate::settings::view::Pages,
+    pub(crate) readings: crate::markdown::page::Readings,
     pub(crate) reviews: crate::review::Reviews,
     /// The History views (`app::history::view`).
     pub(crate) past: crate::history::view::Pasts,
@@ -632,6 +633,7 @@ impl App {
             forgets: Default::default(),
             rules: Default::default(),
             setpages: Default::default(),
+            readings: Default::default(),
             reviews: Default::default(),
             past: Default::default(),
             team: Default::default(),

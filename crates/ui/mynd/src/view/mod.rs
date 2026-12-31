@@ -351,6 +351,23 @@ impl Documents {
         changed
     }
 
+    /// The whole text of view V when it is another one than the one SEEN tells; SEEN then tells this one.
+    pub fn changed_text(&self, v: Obj<ViewModel>, seen: &mut u64) -> Option<String> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let n = self.pane(v).ok()?.n;
+        let st = self.text.store.state();
+        let view = st.view(n).ok()?;
+        let doc = st.docs.get(view.doc).ok()?;
+        let mut hasher = DefaultHasher::new();
+        (view.doc, doc.version()).hash(&mut hasher);
+        let now = hasher.finish().max(1);
+        if std::mem::replace(seen, now) == now {
+            return None;
+        }
+        let buf = doc.buffer();
+        Some(buf.slice(0..buf.len_chars()))
+    }
+
     /// The tab width of the open text of FILE, for a test.
     #[doc(hidden)]
     pub fn tab_of(&self, file: &std::path::Path) -> Option<u32> {

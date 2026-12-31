@@ -79,6 +79,7 @@
 - [Settings (contributors)](develop/settings.md)
 - [Live recordings](develop/recordings.md)
 - [Markdown: the editor's one reader](develop/markdown.md)
+- [Markdown as a page](guide/markdown.md)
 - [Writing style: how the text reaches an agent](develop/writing-style.md)
 - [The editor's text](develop/text.md)
 - [The text stack](develop/text-stack.md)

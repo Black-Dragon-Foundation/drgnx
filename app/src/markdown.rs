@@ -3,6 +3,8 @@
 //! many rows and only those in view are laid out. Nothing is loaded and nothing is run: a picture and a link are words
 //! and an address. Pure.
 
+pub(crate) mod page;
+
 use mynd::Ink;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 

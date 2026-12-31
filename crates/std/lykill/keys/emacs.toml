@@ -743,6 +743,10 @@ keys = "C-/"
 when = "fileText && selection"
 
 [[bind]]
+command = "view.as-page"
+keys = "C-c m"
+
+[[bind]]
 command = "settings.open"
 keys = "C-c ,"
 

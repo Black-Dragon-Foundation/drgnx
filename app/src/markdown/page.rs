@@ -1,0 +1,346 @@
+//! The page of a Markdown file (docs/guide/markdown.md): the tab of a file shows the rows of [`super::rows`] in place of
+//! the text, and follows the text at each change. The text stays open under it, so the page shows what is not saved.
+//! Nothing is loaded from anywhere for it: a picture and a link are words and an address.
+
+use std::collections::BTreeMap;
+
+use kvardi::Lp;
+use mot::Token as T;
+use mynd::kit::size;
+use mynd::{Ink, Obj, Pad, Role, Size, Style, Ui};
+use smidja::{Origin as By, TabId};
+use tafl::List;
+
+use super::{Block, Row};
+use crate::frame::App;
+use crate::models::Keep;
+
+/// The kind of a tab that shows its file as a page.
+pub(crate) const KIND: &str = "reading";
+
+/// The bytes of a text at most that is shown as a page.
+const MOST: usize = 2 << 20;
+
+tafl::model! {
+    /// One row of a page.
+    pub struct PageRow {
+        pub row: Keep<Row>,
+    }
+}
+
+impl mynd::Present for PageRow {
+    fn present(ui: &mut Ui, it: Obj<Self>) {
+        draw(ui, it);
+    }
+
+    fn commands(c: &mut mynd::Commands<Self>) {
+        c.user_only();
+    }
+}
+
+struct Reading {
+    list: List<PageRow>,
+    own: Vec<(u64, Obj<PageRow>)>,
+    rows: Vec<Row>,
+    seen: u64,
+}
+
+/// The tabs that show a page.
+#[derive(Default)]
+pub(crate) struct Readings {
+    open: BTreeMap<u64, Reading>,
+    spare: Vec<List<PageRow>>,
+    spare_rows: Vec<Obj<PageRow>>,
+}
+
+fn blank() -> PageRow {
+    PageRow {
+        row: Keep(Row {
+            block: Block::Rule,
+            from: 0,
+            to: 0,
+            quote: 0,
+            note: None,
+        }),
+    }
+}
+
+fn install(docs: &mut mynd::Documents, name: &str, list: List<PageRow>) {
+    docs.register(name, move |ui, _| {
+        ui.list(list, draw)
+            .label("Page")
+            .width(Size::Fill(1.0))
+            .height(Size::Fill(1.0))
+            .user_only();
+        Ok(())
+    });
+}
+
+fn draw(ui: &mut Ui, it: Obj<PageRow>) {
+    ui.switch(
+        move |r| it.row(r),
+        |ui, row| {
+            let Keep(row) = row;
+            let left = f32::from(row.quote) * size::S3;
+            ui.column(|ui| {
+                if let Some(note) = row.note {
+                    ui.label(note).style(Style::LabelStrong).colour(T::Accent);
+                }
+                block(ui, &row.block);
+            })
+            .pad(Pad {
+                left: size::S3 + left,
+                right: size::S3,
+                top: size::S1,
+                bottom: size::S1,
+            })
+            .width(Size::Fill(1.0))
+            .at_most(Lp(720.0));
+        },
+    );
+}
+
+fn words(ui: &mut Ui, runs: &[(Ink, String)]) {
+    ui.rich(runs)
+        .line_high(Lp(size::READ_LINE))
+        .width(Size::Fill(1.0))
+        .wrap()
+        .selectable(0);
+}
+
+fn lines(ui: &mut Ui, lines: &[String]) {
+    ui.column(|ui| {
+        for line in lines {
+            ui.label(line).style(Style::ListCode).cut();
+        }
+    })
+    .pad(Pad::all(size::S2))
+    .width(Size::Fill(1.0))
+    .fill(T::Panel)
+    .round(T::RBtn);
+}
+
+fn block(ui: &mut Ui, block: &Block) {
+    match block {
+        Block::Words {
+            head: head @ 1..,
+            runs,
+            ..
+        } => {
+            let text: String = runs.iter().map(|(_, t)| t.as_str()).collect();
+            let style = match head {
+                1 => Style::Display,
+                2 => Style::State,
+                _ => Style::LabelStrong,
+            };
+            ui.label(&text).style(style).role(Role::Heading).wrap();
+        }
+        Block::Words {
+            runs,
+            mark,
+            task,
+            deep,
+            ..
+        } => {
+            let Some(mark) = mark else {
+                words(ui, runs);
+                return;
+            };
+            let mark = match task {
+                Some(true) => "\u{2611}",
+                Some(false) => "\u{2610}",
+                None => mark.as_str(),
+            };
+            ui.row(|ui| {
+                ui.label(mark)
+                    .colour(T::Muted)
+                    .width(Lp(size::S6))
+                    .height(Lp(size::READ_LINE));
+                words(ui, runs);
+            })
+            .pad(Pad {
+                left: *deep as f32 * size::S4,
+                ..Pad::default()
+            })
+            .width(Size::Fill(1.0));
+        }
+        Block::Code { lines: code, .. } => lines(ui, code),
+        Block::Html(html) => lines(ui, html),
+        Block::Table(rows) => {
+            ui.column(|ui| {
+                for (i, row) in rows.iter().enumerate() {
+                    ui.row(|ui| {
+                        for cell in row {
+                            let style = if i == 0 {
+                                Style::LabelStrong
+                            } else {
+                                Style::Label
+                            };
+                            ui.label(cell).style(style).width(Size::Fill(1.0)).wrap();
+                        }
+                    })
+                    .gap(Lp(size::S3))
+                    .width(Size::Fill(1.0));
+                }
+            })
+            .gap(Lp(size::S1))
+            .width(Size::Fill(1.0));
+        }
+        Block::Picture { alt, target } => {
+            let name = if alt.is_empty() { "Picture" } else { alt };
+            ui.label(&format!("{name}: {target}"))
+                .style(Style::Small)
+                .role(Role::Status)
+                .wrap();
+        }
+        Block::Rule => {
+            ui.row(|_| {})
+                .height(Lp(1.0))
+                .width(Size::Fill(1.0))
+                .fill(T::BorderSubtle);
+        }
+    }
+}
+
+/// Whether the file at PATH can show as a page.
+fn is_markdown(path: &str) -> bool {
+    let end = std::path::Path::new(path).extension();
+    end.is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+}
+
+impl App {
+    /// `view.as-page`: the file of window OS from its text to its page and back, in the same tab.
+    pub(crate) fn as_page(&mut self, os: u64) -> villa::Result<()> {
+        let tab = self.current_tab(os);
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let found = tab.and_then(|t| Some((t, snap.parts().tabs.get(&t)?)));
+        let shown = found.and_then(|(id, t)| match &t.r {
+            smidja::Ref::File { path, .. } if is_markdown(path) => Some((id, t.kind == KIND)),
+            _ => None,
+        });
+        let Some((tab, reads)) = shown else {
+            return Err(villa::Error::invalid(
+                "Only a Markdown file shows as a page.",
+            ));
+        };
+        let kind = if reads { "text" } else { KIND };
+        self.intent(os, |d, _| d.set_kind(tab, kind, By::User).map(drop))
+            .map_err(|r| villa::Error::refused(r.to_string()))?;
+        Ok(())
+    }
+
+    /// Tab TAB, whose document is NAME, shows a page now.
+    pub(crate) fn bind_reading(&mut self, tab: u64, name: &str) {
+        if self.readings.open.contains_key(&tab) {
+            return;
+        }
+        let list = match self.readings.spare.pop() {
+            Some(list) => list,
+            None => self.engine.list::<PageRow>(),
+        };
+        install(self.docs.documents(), name, list);
+        let reading = Reading {
+            list,
+            own: Vec::new(),
+            rows: Vec::new(),
+            seen: 0,
+        };
+        self.readings.open.insert(tab, reading);
+    }
+
+    /// Tab TAB shows no page any more; whether it showed one.
+    pub(crate) fn unbind_reading(&mut self, tab: u64) -> bool {
+        let Some(v) = self.readings.open.remove(&tab) else {
+            return false;
+        };
+        self.engine.write(tafl::Origin::Model, |w| {
+            crate::models::order(w, v.list, &v.own, &[]);
+            for (_, o) in &v.own {
+                o.update(w, |m| *m = blank());
+            }
+        });
+        self.readings
+            .spare_rows
+            .extend(v.own.into_iter().map(|o| o.1));
+        self.readings.spare.push(v.list);
+        true
+    }
+
+    pub(crate) fn reading_tabs(&self) -> Vec<u64> {
+        self.readings.open.keys().copied().collect()
+    }
+
+    /// The documents were made again: each page is installed in the new ones.
+    pub(crate) fn readings_again(&mut self, name: impl Fn(u64) -> String) {
+        for (tab, v) in &self.readings.open {
+            install(self.docs.documents(), &name(*tab), v.list);
+        }
+    }
+
+    /// Each page has the rows of its text as it is now; whether one changed.
+    pub(crate) fn sync_readings(&mut self) -> bool {
+        let mut changed = false;
+        for tab in self.reading_tabs() {
+            let Some(view) = self.view_of_tab(TabId(tab)) else {
+                continue;
+            };
+            let Some(v) = self.readings.open.get_mut(&tab) else {
+                continue;
+            };
+            let Some(text) = self.docs.documents().changed_text(view, &mut v.seen) else {
+                continue;
+            };
+            let rows = if text.len() > MOST {
+                super::rows("This file is too large to show as a page.")
+            } else {
+                super::rows(&text)
+            };
+            if rows == v.rows {
+                continue;
+            }
+            v.rows.clone_from(&rows);
+            let (old, list, spare) = (&v.own, v.list, &mut self.readings.spare_rows);
+            let own = self.engine.write(tafl::Origin::Model, |w| {
+                let mut own = Vec::with_capacity(rows.len());
+                for (i, row) in rows.into_iter().enumerate() {
+                    let row = PageRow { row: Keep(row) };
+                    let held = old.get(i).map(|(_, o)| *o).or_else(|| spare.pop());
+                    let o = match held {
+                        Some(o) => {
+                            o.update(w, |m| *m = row);
+                            o
+                        }
+                        None => w.insert(row),
+                    };
+                    own.push((i as u64, o));
+                }
+                crate::models::order(w, list, old, &own);
+                for (_, o) in old.iter().skip(own.len()) {
+                    o.update(w, |m| *m = blank());
+                    spare.push(*o);
+                }
+                own
+            });
+            v.own = own;
+            changed = true;
+        }
+        changed
+    }
+
+    /// The source lines of the rows of the page in window OS, for a test.
+    #[doc(hidden)]
+    pub fn page_lines(&mut self, os: u64) -> Option<Vec<(u32, u32)>> {
+        let tab = self.current_tab(os)?;
+        let v = self.readings.open.get(&tab.0)?;
+        Some(v.rows.iter().map(|r| (r.from, r.to)).collect())
+    }
+}
+
+bod::command! {
+    id: "view.as-page",
+    title: "Show as page",
+    doc: "Show the Markdown file as a page, or as its text again, in the same tab.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(serde_json::json!({ "view": "as-page" })),
+}
