@@ -37,6 +37,8 @@ pub const LEFT_WIDTH: u32 = 248;
 
 /// The title of the left dock's card and of the right one's. The head of the Explorer has the left one.
 pub(crate) const LEFT_TITLE: &str = "Explorer";
+/// The Explorer's place in the left panel.
+pub(crate) const FILES: &str = "files";
 const RIGHT_TITLE: &str = "Agents";
 
 /// What the editor tells `smidja` it has: the left place that shows the project's files, and the right region's agent
@@ -45,7 +47,7 @@ pub fn declarations() -> Vec<Decl> {
     vec![
         // the left panel's views, in the order of the list: one line each
         place(
-            "files",
+            FILES,
             "files",
             "Explorer",
             "explorer.focus",

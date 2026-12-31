@@ -2270,7 +2270,7 @@ impl App {
                 "No project is open: there is no Explorer.",
             ));
         }
-        self.go_to_view(os, "files", true)
+        self.go_to_view(os, crate::workbench::FILES, true)
     }
     /// The user asked for a folder to open (the start page's action; the Explorer's own is `file.open-folder`).
     pub(crate) fn want_folder(&mut self) {
