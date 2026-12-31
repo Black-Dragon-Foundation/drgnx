@@ -16,10 +16,16 @@ use std::time::Duration;
 const HELPER: &str = env!("CARGO_BIN_EXE_drgnx");
 const CANARY: &str = "glp-parent-canary-5b7e";
 
+/// A test that cannot run on this machine says why and passes, but not in the `agent-sandbox` stage.
+fn skip(why: &str) {
+    stig::layer_missing(why);
+    annall::err_line(why);
+}
+
 fn landlock_here(test: &str) -> bool {
     let abi = landlock::kernel_abi();
     if abi == 0 {
-        annall::err_line(&format!("SKIP {test}: the kernel has no Landlock"));
+        skip(&format!("SKIP {test}: the kernel has no Landlock"));
     }
     abi > 0
 }
@@ -711,7 +717,7 @@ fn a_reduced_run_end_to_end() {
     saman::entry(|b| {
         let abi = landlock::kernel_abi();
         if abi < 9 {
-            annall::err_line(&format!(
+            skip(&format!(
                 "SKIP a_reduced_run_end_to_end: the kernel's Landlock ABI is {abi}, this needs 9"
             ));
             return;
@@ -808,7 +814,7 @@ fn a_reduced_run_end_to_end() {
 fn abi9_here(test: &str) -> bool {
     let abi = landlock::kernel_abi();
     if abi < 9 {
-        annall::err_line(&format!(
+        skip(&format!(
             "SKIP {test}: the kernel's Landlock ABI is {abi}, the browser needs 9"
         ));
     }
@@ -950,7 +956,7 @@ fn a_browser_host_is_ready_before_exec() {
 /// host, cannot connect to the session's `hub.sock` (the agent can) or create a file in the agent's write root, and
 /// can create one in its own dir; then it says `ready` and the agent's command runs.
 #[test]
-#[ignore = "needs the gleipnir-probe binary next to ratatoskr, and Landlock ABI 9 (the VM)"]
+#[ignore = "the sandbox lane: gleipnir-probe next to drgnx, and Landlock ABI 9"]
 fn a_browser_child_is_layered_before_it_runs() {
     saman::entry(|b2| {
     if !abi9_here("a_browser_child_is_layered_before_it_runs") {

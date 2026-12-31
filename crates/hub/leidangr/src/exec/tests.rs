@@ -969,7 +969,7 @@ fn a_user_jobs_base_environment_has_no_keys() {
 /// The row `exec/runs-in-the-starters-sandbox`: needs the real sandbox's bwrap tier, which the build container lacks
 /// (run it on a host with bwrap or in GitHub CI: `cargo test -p ratatoskr exec::tests -- --ignored`).
 #[test]
-#[ignore = "needs bwrap (the real sandbox): a host with bwrap or the GitHub CI lane"]
+#[ignore = "the sandbox lane: bwrap"]
 fn exec_runs_in_the_starters_sandbox() {
     // the hub's dirs (state, tmp) are a tempdir's, never $HOME's, and a process never changes its own environment: the
     // test runs in a child of this binary whose environment names them (and has no runtime dir)

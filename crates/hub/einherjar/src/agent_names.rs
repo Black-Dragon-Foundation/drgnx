@@ -43,12 +43,13 @@ pub fn base_of(profile: &AgentProfile) -> String {
         Some(Provider::Kimi) => "Kimi",
         Some(Provider::DeepSeek) => "DeepSeek",
         Some(Provider::Agy) => "Antigravity",
-        None if profile.command.iter().any(|a| {
-            std::path::Path::new(a)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains("opencode"))
-        }) =>
+        None if profile.extension.is_none()
+            && profile.command.iter().any(|a| {
+                std::path::Path::new(a)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains("opencode"))
+            }) =>
         {
             "opencode"
         }

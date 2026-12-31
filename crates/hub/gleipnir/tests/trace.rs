@@ -144,7 +144,9 @@ mod trace {
     fn landlock_still_refuses() {
         saman::entry(|b| {
             if gleipnir::landlock::kernel_abi() == 0 {
-                annall::cli_err("SKIP landlock_still_refuses: the kernel has no Landlock").unwrap();
+                let why = "SKIP landlock_still_refuses: the kernel has no Landlock";
+                stig::layer_missing(why);
+                annall::cli_err(why).unwrap();
                 return;
             }
             let s = Sup::new(b);

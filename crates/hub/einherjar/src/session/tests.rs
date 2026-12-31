@@ -31,6 +31,7 @@ fn a_claude_program_of_the_profile_or_the_plan_is_known_as_one_of_its_own() {
         doc: None,
         provider: None,
         job_safe: false,
+        extension: None,
         acp_v2: None,
         login: None,
     };
@@ -167,6 +168,7 @@ fn a_subscription_sessions_steps_name_its_cli() {
         doc: None,
         provider,
         job_safe: false,
+        extension: None,
         acp_v2: None,
         login: None,
     };

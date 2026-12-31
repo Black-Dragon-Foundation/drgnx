@@ -17,6 +17,7 @@ fn profile(
         doc: None,
         provider,
         job_safe: false,
+        extension: None,
         acp_v2: None,
         login: None,
     }

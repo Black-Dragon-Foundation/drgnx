@@ -341,7 +341,17 @@ impl Shelf {
         {
             let _turn = self.record.enter(b);
             let mut record = self.record(b)?;
+            // over a version whose parser never came, the version before stays: it has the parser that serves
+            let before = record
+                .get(&card.id)
+                .filter(|old| old.hash != placed.entry.hash)
+                .filter(|old| self.foreign_of(b, old, &[]).is_some_and(|f| !f.built()))
+                .and_then(|old| old.previous.clone());
             record.replace(placed.entry);
+            if let (Some(before), Some(mut entry)) = (before, record.get(&card.id).cloned()) {
+                entry.previous = Some(before);
+                record.put(entry);
+            }
             record.removed.retain(|id| *id != card.id);
             store::write(b, &dirs.config, &record).map_err(internal)?;
             store::clear(b, &dirs.data, &record);

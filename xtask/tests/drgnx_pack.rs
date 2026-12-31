@@ -1774,6 +1774,78 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
     }
 }
 
+/// The files of DIR and below that end in `.rs`.
+fn sources(b: &saman::Blocking, dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        if eitri::fs::is_dir(b, &path) {
+            sources(b, &path, out);
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// Catches: a test that needs the real sandbox and runs in no stage (the proof that a stranger's parser cannot write,
+/// read a secret or connect ran on no runner until 2026-12-31), or that passes without running. Each module with a test
+/// of "the sandbox lane", or with a test that returns early for a missing layer (`stig::layer_missing`), is named in
+/// the `agent-sandbox` stage, the one stage with the real sandbox: a file of `tests/` by its name, a module of a
+/// library by its path. A test that says "SKIP" calls that function.
+#[test]
+fn each_module_of_the_sandbox_lane_runs_in_the_agent_sandbox_stage() {
+    let run = strs(&pack().resolve("agent-sandbox").unwrap(), "run").join("\n");
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/hub");
+    let lane = |l: &str| {
+        let l = l.trim_start();
+        l.starts_with("#[ignore = \"") && l.contains("the sandbox lane")
+    };
+    // `out_line` is a program's own report, not a test that gives up
+    let says_skip =
+        |l: &str| (l.contains("\"SKIP ") || l.contains("\"SKIP:")) && !l.contains("out_line(");
+    let mut missing = Vec::new();
+    let mut unsaid = Vec::new();
+    let mut seen = 0;
+    saman::entry(|b| {
+        let mut files = Vec::new();
+        sources(b, &crates, &mut files);
+        for file in files {
+            let text = eitri::fs::read_to_string(b, &file).unwrap_or_default();
+            let gives_up = text.contains("layer_missing(");
+            if !gives_up && text.contains("#[test]") && text.lines().any(says_skip) {
+                unsaid.push(file.clone());
+            }
+            if !gives_up && !text.lines().any(lane) {
+                continue;
+            }
+            seen += 1;
+            let relative = file.strip_prefix(&crates).unwrap().with_extension("");
+            // PACKAGE/src/A/B or PACKAGE/tests/NAME
+            let parts: Vec<&str> = relative.iter().filter_map(|p| p.to_str()).collect();
+            let (package, module) = (parts[0], parts[2..].join("::"));
+            let line = run.lines().any(|l| {
+                l.contains(&format!(" {module}::"))
+                    && (l.contains(&format!("-p {package} "))
+                        || package == "ratatoskr" && l.contains("$hub "))
+            });
+            if !line {
+                missing.push(format!("{package}: {module}"));
+            }
+        }
+    })
+    .unwrap();
+    assert!(
+        seen > 3,
+        "only {seen} modules of the sandbox lane were found"
+    );
+    assert!(missing.is_empty(), "in no stage: {missing:?}");
+    assert!(
+        unsaid.is_empty(),
+        "a test says SKIP without stig::layer_missing: {unsaid:?}"
+    );
+}
+
 /// [D] pure (the switch proof run of 2026-12-11: conformance ran without the pack grammars that nextest got, and `deny` got
 /// a flag that cargo-deny 0.20 no longer has, and a report it never writes) each stage has the inputs and the arguments that
 /// its command needs:

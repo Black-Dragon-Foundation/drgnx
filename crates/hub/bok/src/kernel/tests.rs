@@ -485,6 +485,7 @@ fn plan(enforced: las::Enforced) -> las::LaunchPlan {
         gateway_url_env: vec![],
         secrets_bus: false,
         starts_apart: false,
+        own_home: None,
     }
 }
 

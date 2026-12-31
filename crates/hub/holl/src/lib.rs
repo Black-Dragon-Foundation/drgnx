@@ -175,10 +175,15 @@ pub use muninn::parse_worker;
 pub use spegill as recording;
 pub use stjorn::plugins;
 pub use stofn::peer;
+mod extension_agents;
 pub mod records;
 pub mod retention;
 pub mod runner;
+#[cfg(not(feature = "test-hooks"))]
 mod shelf;
+/// The sandbox lane's rows add an extension by its address and build its parser.
+#[cfg(feature = "test-hooks")]
+pub mod shelf;
 pub use kvedja::route;
 pub use kvedja::runner_cli;
 pub mod live_jobs;
@@ -189,6 +194,13 @@ pub mod runners_service;
 pub mod runs_disk;
 #[cfg(test)]
 mod test_jobs;
+
+/// Says that the made-up session SID of a test has a lock, by the entry that a start uses: a session that never
+/// started can only chat.
+#[cfg(test)]
+pub(crate) fn session_has_lock(front: &front::Front, sid: &str) {
+    front.core.matrix.set_cap(sid, false);
+}
 pub use dromi as sandbox;
 pub use dromi::sandbox_settings;
 pub use kvedja::store_cli;

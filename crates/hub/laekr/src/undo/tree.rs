@@ -156,6 +156,7 @@ async fn sandboxed_run(
         gateway_url_env: Vec::new(),
         secrets_bus: false,
         starts_apart: false,
+        own_home: None,
     };
     let req = SandboxReq {
         sid: sid.to_owned(),

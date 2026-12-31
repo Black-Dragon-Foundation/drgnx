@@ -309,7 +309,12 @@ pub struct LaunchPlan {
     /// status` in its own folder before a session, where a project's settings would change what it says.  The session's
     /// folder goes to it by `session/new`.
     pub starts_apart: bool,
+    /// The agent program's own folder, its `HOME` and writable ([`AGENT_HOMES`]): for one of an extension only.
+    pub own_home: Option<PathBuf>,
 }
+
+/// The folder of the data folder that holds the homes of extensions' agent programs, one for each extension.
+pub const AGENT_HOMES: &str = "agent-homes";
 
 /// Where a session's lock puts what it writes, and what it reads of the host.
 #[derive(Clone, Debug)]
@@ -566,6 +571,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
         gateway_url_env: Vec::new(),
         secrets_bus: keyring_sign_in(p),
         starts_apart: p.provider() == Some(Provider::Claude),
+        own_home: None,
     }
 }
 

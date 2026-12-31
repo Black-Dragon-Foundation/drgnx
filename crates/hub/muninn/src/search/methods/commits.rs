@@ -254,3 +254,18 @@ impl Hub {
         })
     }
 }
+
+#[cfg(test)]
+mod cut_tests {
+    //! test-pattern: table
+
+    use super::short_lines;
+
+    #[test]
+    fn a_changed_line_of_some_mb_is_sent_cut() {
+        let text = format!("+{}\n-short\n", "x".repeat(1 << 20));
+        let shown = short_lines(&text);
+        assert!(shown.len() < 500, "{}", shown.len());
+        assert!(shown.ends_with("\u{2026}\n-short\n"), "{shown}");
+    }
+}

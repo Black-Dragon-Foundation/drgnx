@@ -23,16 +23,47 @@ pub fn manifest_of(b: &saman::Blocking, dir: &Path) -> Result<Manifest, PackErro
         return read(&part);
     }
     let top = eitri::fs::read(b, dir.join(EXTENSION)).map_err(|e| unread(EXTENSION, e))?;
-    let named = extension_of(&top)?
+    let extension = extension_of(&top)?;
+    let mut refused = None;
+    let agent = extension.parts.agent.and_then(|named| {
+        let read = Some(named.as_str())
+            .filter(|p| crate::check::safe_rel(p) && inside(b, dir, &dir.join(p)))
+            .ok_or_else(|| "extension.toml names no agent part inside its folder".to_owned())
+            .and_then(|p| eitri::fs::read(b, dir.join(p)).map_err(|e| format!("{p}: {e}")))
+            .and_then(|bytes| {
+                crate::agent::read(&extension.id, &bytes).map_err(|e| e.message().to_owned())
+            });
+        match read {
+            Ok(agent) => Some(agent),
+            Err(why) => {
+                refused = Some(why);
+                None
+            }
+        }
+    });
+    let named = extension
         .parts
         .language
-        .filter(|p| crate::check::safe_rel(p))
-        .ok_or_else(|| PackError {
-            path: Some("parts.language".into()),
-            message: "extension.toml names no language part inside its folder".into(),
-        })?;
-    let part = eitri::fs::read(b, dir.join(&named)).map_err(|e| unread(&named, e))?;
-    read_extension(&top, &part)
+        .filter(|p| crate::check::safe_rel(p));
+    let mut manifest = match named {
+        Some(named) => {
+            let part = eitri::fs::read(b, dir.join(&named)).map_err(|e| unread(&named, e))?;
+            read_extension(&top, &part)?
+        }
+        // an extension that brings only an agent program has no language to describe
+        None if agent.is_some() || refused.is_some() => {
+            read_extension(&top, b"schema = 1\nsummary = \"An agent program.\"\n")?
+        }
+        None => {
+            return Err(PackError {
+                path: Some("parts.language".into()),
+                message: "extension.toml names no language part inside its folder".into(),
+            });
+        }
+    };
+    manifest.agent = agent;
+    manifest.agent_refused = refused;
+    Ok(manifest)
 }
 
 #[derive(Debug)]

@@ -364,19 +364,13 @@ fn hit_three_is_counted_by_the_hub_and_the_value_set_before_it_runs_on() {
         s.extend(exited(0));
         let m = Mocks::with(vec![s]);
         let out = fork::drive(Drive {
-            launcher: m.clone(),
-            start: start(),
-            adapter: "debugpy".into(),
-            texts: super::probes::texts_opened("debugpy"),
             target: target(3, &[]),
             probes: probes(),
             change: Change::Value {
                 path: vec!["item".into(), "reserve".into()],
                 text: "0".into(),
             },
-            until: Until::Exit,
-            later: vec![],
-            stop: Default::default(),
+            ..drive_of(m.clone(), "debugpy")
         })
         .await
         .unwrap();
@@ -417,20 +411,35 @@ fn counted_by_the_adapter() -> Vec<Value> {
     s
 }
 
-fn counted_drive(m: Arc<Mocks>, before: usize) -> Drive {
-    let mut t = target(3, &[]);
-    t.before = Some(before);
+/// A drive of the launch type ADAPTER_ID to hit 3 of line 20: its launch and its texts come from that one type.
+fn drive_of(m: Arc<Mocks>, adapter_id: &str) -> Drive {
+    let mut launch = start();
+    launch.adapter_id = adapter_id.into();
+    let adapter = match adapter_id {
+        "pwa-node" => "js-debug",
+        other => other,
+    };
     Drive {
         launcher: m,
-        start: start(),
-        adapter: "debugpy".into(),
-        texts: super::probes::texts_opened("debugpy"),
-        target: t,
-        probes: probes(),
+        start: launch,
+        adapter: adapter.into(),
+        texts: super::probes::texts_opened(adapter_id),
+        target: target(3, &[]),
+        probes: vec![],
         change: Change::Nothing,
         until: Until::Exit,
         later: vec![],
         stop: Default::default(),
+    }
+}
+
+fn counted_drive(m: Arc<Mocks>, before: usize) -> Drive {
+    let mut t = target(3, &[]);
+    t.before = Some(before);
+    Drive {
+        target: t,
+        probes: probes(),
+        ..drive_of(m, "debugpy")
     }
 }
 
@@ -482,13 +491,12 @@ fn js_debug_counts_the_passes_in_a_condition() {
         s.push(cont());
         s.extend(exited(0));
         let m = Mocks::with(vec![s]);
-        let mut st = start();
-        st.adapter_id = "pwa-node".into();
-        let mut d = counted_drive(m.clone(), 0);
-        d.start = st;
-        d.adapter = "js-debug".into();
-        d.texts = super::probes::texts_opened("pwa-node");
-        d.probes = vec![];
+        let mut t = target(3, &[]);
+        t.before = Some(0);
+        let d = Drive {
+            target: t,
+            ..drive_of(m.clone(), "pwa-node")
+        };
         let out = fork::drive(d).await.unwrap();
         assert_eq!(out.end, End::Exit { code: Some(0) });
         let log = &m.logs().await[0];
@@ -674,19 +682,13 @@ fn set_expression_is_preferred() {
         s.push(json!({"die": true}));
         let m = Mocks::with(vec![s]);
         let out = fork::drive(Drive {
-            launcher: m.clone(),
-            start: start(),
-            adapter: "debugpy".into(),
-            texts: super::probes::texts_opened("debugpy"),
             target: target(1, &[]),
-            probes: vec![],
             change: Change::Value {
                 path: vec!["n".into()],
                 text: "n + 1".into(),
             },
             until: Until::NextStop,
-            later: vec![],
-            stop: Default::default(),
+            ..drive_of(m.clone(), "debugpy")
         })
         .await
         .unwrap();
@@ -720,16 +722,8 @@ fn a_step_stop_is_reached_by_repeating_the_recorded_steps() {
         s.extend(exited(3));
         let m = Mocks::with(vec![s]);
         let out = fork::drive(Drive {
-            launcher: m.clone(),
-            start: start(),
-            adapter: "debugpy".into(),
-            texts: super::probes::texts_opened("debugpy"),
             target: target(2, &["next", "next"]),
-            probes: vec![],
-            change: Change::Nothing,
-            until: Until::Exit,
-            later: vec![],
-            stop: Default::default(),
+            ..drive_of(m.clone(), "debugpy")
         })
         .await
         .unwrap();
@@ -753,20 +747,9 @@ fn ending_before_hit_n_says_how_far_it_got() {
         }
         s.extend(exited(0));
         let m = Mocks::with(vec![s]);
-        let e = fork::drive(Drive {
-            launcher: m.clone(),
-            start: start(),
-            adapter: "debugpy".into(),
-            texts: super::probes::texts_opened("debugpy"),
-            target: target(3, &[]),
-            probes: vec![],
-            change: Change::Nothing,
-            until: Until::Exit,
-            later: vec![],
-            stop: Default::default(),
-        })
-        .await
-        .unwrap_err();
+        let e = fork::drive(drive_of(m.clone(), "debugpy"))
+            .await
+            .unwrap_err();
         assert!(e.message().contains("2 of 3"), "{e}");
         m.logs().await;
     })
@@ -817,16 +800,10 @@ fn a_probe_on_the_fork_line_is_read_at_its_stops() {
         s.push(json!({"die": true}));
         let m = Mocks::with(vec![s]);
         let out = fork::drive(Drive {
-            launcher: m.clone(),
-            start: start(),
-            adapter: "debugpy".into(),
-            texts: super::probes::texts_opened("debugpy"),
             target: target(2, &[]),
             probes: p,
-            change: Change::Nothing,
             until: Until::Probe("total".into()),
-            later: vec![],
-            stop: Default::default(),
+            ..drive_of(m.clone(), "debugpy")
         })
         .await
         .unwrap();
@@ -879,13 +856,7 @@ fn js_debugs_child_session_is_where_it_stops() {
             json!({"die": true}),
         ];
         let m = Mocks::with(vec![root, child]);
-        let mut st = start();
-        st.adapter_id = "pwa-node".into();
         let out = fork::drive(Drive {
-            launcher: m.clone(),
-            start: st,
-            adapter: "js-debug".into(),
-            texts: super::probes::texts_opened("pwa-node"),
             target: Target {
                 path: js.into(),
                 line: 4,
@@ -898,11 +869,9 @@ fn js_debugs_child_session_is_where_it_stops() {
                 varying: None,
                 anyway: false,
             },
-            probes: vec![],
-            change: Change::Nothing,
             until: Until::NextStop,
             later: vec![(js.into(), 9)],
-            stop: Default::default(),
+            ..drive_of(m.clone(), "pwa-node")
         })
         .await
         .unwrap();

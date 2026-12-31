@@ -64,6 +64,7 @@ impl Fx {
             gateway_url_env: Vec::new(),
             secrets_bus: false,
             starts_apart: false,
+            own_home: None,
         }
     }
 
@@ -1221,7 +1222,9 @@ fn the_cdp_secret_is_never_in_argv_or_logs() {
         // the prepared launch's argv (bwrap's, the helper's): where this host has a full tier to prepare it on
         let helper = crate::helper_at(&std::env::current_exe().unwrap());
         let Ok(sb) = Sandbox::detect(b2, Tier::Full, helper, None) else {
-            annall::err_line("no bubblewrap here: the argv half is the sandbox lane's");
+            let why = "no bubblewrap here: the argv half is the sandbox lane's";
+            stig::layer_missing(why);
+            annall::err_line(why);
             return;
         };
         // macOS's one backend is Seatbelt, whatever the tier, and the browser is bubblewrap's alone: the launch is

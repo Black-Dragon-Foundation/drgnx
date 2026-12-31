@@ -149,6 +149,17 @@ pub fn reset_for_test() {
     *FOR_TEST.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// The variable that the `agent-sandbox` stage sets: there, a test of the sandbox must run.
+pub const SANDBOX_LANE_VAR: &str = "DRGNX_TEST_SANDBOX_LANE";
+
+/// For tests. A test that returns early because this machine lacks a layer of the sandbox (Landlock, bubblewrap) calls
+/// this first, with why: elsewhere it does nothing, and in the `agent-sandbox` stage it is a failure, because a green
+/// test there means that it ran. xtask's `drgnx_pack` checks that each module that calls it is named in the stage.
+#[track_caller]
+pub fn layer_missing(why: &str) {
+    assert!(var_os(SANDBOX_LANE_VAR).is_none(), "{why}");
+}
+
 /// The name of the variable a child process needs to find its own home (a toolchain, a compiler cache). It is passed
 /// through to the child by name and never read here: the editor's own directories come from the functions below.
 pub const HOME_VAR: &str = "HOME";

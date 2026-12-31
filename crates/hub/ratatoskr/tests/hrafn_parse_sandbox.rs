@@ -388,6 +388,14 @@ fn a_library_in_the_default_data_folder_is_checked_and_parsed() {
     .unwrap();
 }
 
+/// No reduced tier on this machine: the test passes without a proof, but in the `agent-sandbox` stage (which sets the
+/// variable) that is a failure.
+fn no_reduced_tier() {
+    let why = "SKIP: no reduced tier here";
+    stig::layer_missing(why);
+    annall::err_line(why);
+}
+
 /// The same refusal as the worker's, in the same words, where the sandbox is not the full tier: the library is not
 /// loaded at all.
 #[test]
@@ -397,7 +405,7 @@ fn the_load_check_on_the_reduced_tier_starts_nothing_and_says_why() {
         let fx = Fx::new(b);
         let bin = PathBuf::from(BIN);
         let Ok(sb) = Sandbox::detect(b, Tier::Reduced, holl::sandbox::helper_at(&bin), None) else {
-            annall::err_line("SKIP: no reduced tier here");
+            no_reduced_tier();
             return;
         };
         let l = Sandboxed::new(b, sb, &fx.env(), bin);
@@ -426,7 +434,7 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
         let fx = Fx::new(b);
         let bin = PathBuf::from(BIN);
         let Ok(sb) = Sandbox::detect(b, Tier::Reduced, holl::sandbox::helper_at(&bin), None) else {
-            annall::err_line("SKIP: no reduced tier here");
+            no_reduced_tier();
             return;
         };
         let l = Sandboxed::new(b, sb, &fx.env(), bin);
@@ -804,15 +812,8 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// The job's run of the JSON grammar from a repository of the fixture's `parser.c` with EXTRA appended, in the sandbox.
-fn build_in_sandbox(
-    b: &saman::Blocking,
-    fx: &Fx,
-    name: &str,
-    extra: &str,
-) -> Result<Vec<skald::job::Staged>, skald::job::JobError> {
-    let repo = fx.p(name);
-    let src = repo.join("src");
+/// The source of the fixture's JSON grammar into the folder SRC.
+fn json_source(b: &saman::Blocking, src: &Path) {
     eitri::fs::create_dir_all(b, src.join("tree_sitter")).unwrap();
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../skald/tests/fixtures/json-grammar");
@@ -826,6 +827,18 @@ fn build_in_sandbox(
         )
         .unwrap();
     }
+}
+
+/// The job's run of the JSON grammar from a repository of the fixture's `parser.c` with EXTRA appended, in the sandbox.
+fn build_in_sandbox(
+    b: &saman::Blocking,
+    fx: &Fx,
+    name: &str,
+    extra: &str,
+) -> Result<Vec<skald::job::Staged>, skald::job::JobError> {
+    let repo = fx.p(name);
+    let src = repo.join("src");
+    json_source(b, &src);
     let mut c = eitri::read_string(b, &src.join("parser.c"), 8 << 20).unwrap();
     c.push_str(extra);
     eitri::replace_file(b, &src.join("parser.c"), c.as_bytes()).unwrap();
@@ -857,6 +870,113 @@ fn sandboxed_job(b: &saman::Blocking, fx: &Fx, name: &str) -> skald::job::Option
         holl::parse_worker::build_launch_on(launcher(b, fx)),
         holl::parse_worker::fetch_launch_on(launcher(b, fx)),
     )
+}
+
+/// An extension that is added by its address builds its parser into its own folder, in the sandbox, from a grammar's
+/// source on this computer; the search worker then finds a definition of its language, until it is removed.
+#[cfg(feature = "test-hooks")]
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_language_added_by_address_has_its_definitions_found_until_it_is_removed() {
+    use runstav::methods::shelf::{ShelfAdd, ShelfInspect};
+    use skald::signature::testkey;
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let commit = "1".repeat(40);
+        let source = fx.p("sources").join("json").join(&commit);
+        json_source(b, &source.join("src"));
+        let tree_sha256 = skald::job::tree_hash(b, &source).unwrap();
+        // the extension as it is at its address, in a copy of the repositories with a signed list
+        let copy = fx.p("copy");
+        let at = copy.join("made");
+        eitri::fs::create_dir_all(b, at.join("queries")).unwrap();
+        let write = |path: PathBuf, text: &str| eitri::fs::write(b, path, text).unwrap();
+        write(
+            at.join("extension.toml"),
+            "schema = 1\nid = \"made\"\nname = \"made\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+             [parts]\nlanguage = \"pack.toml\"\n",
+        );
+        write(
+            at.join("pack.toml"),
+            &format!(
+                "schema = 1\nsummary = \"s\"\n[files]\nextensions = [\"made\"]\n[[grammars]]\n\
+                 name = \"json\"\nrepo = \"https://example.org/tree-sitter-json\"\ncommit = \"{commit}\"\n\
+                 tree_sha256 = \"{tree_sha256}\"\n[hrafn]\nlang = \"made\"\n\
+                 chunks = \"queries/chunks.scm\"\n"
+            ),
+        );
+        write(
+            at.join("queries/chunks.scm"),
+            "(object) @container\n(pair key: (string) @name) @definition.constant\n",
+        );
+        let list = format!(
+            "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n[[extension]]\nid = \"own\"\nversion = \"1\"\n\
+             address = \"https://example.org/own\"\ncommit = \"{commit}\"\nhash = \"{}\"\nsize = 1\n",
+            "0".repeat(64)
+        );
+        write(copy.join(skald::store::LIST), &list);
+        eitri::fs::write(
+            b,
+            copy.join(skald::store::SIGNATURE),
+            testkey::sign(list.as_bytes()),
+        )
+        .unwrap();
+        let (data, config) = (fx.p("data"), fx.p("config"));
+        let s = |p: &Path| p.to_str().unwrap().to_owned();
+        let env = Env::new(
+            &[
+                (stig::HOME_VAR, &s(&fx.p("home"))),
+                ("DRGNX_DATA_DIR", &s(&data)),
+                ("DRGNX_CONFIG_DIR", &s(&config)),
+            ],
+            rustix::process::geteuid().as_raw(),
+        );
+        let shelf = holl::shelf::Shelf::new(&[testkey::key()], None, Box::new(|_| {}));
+        shelf.open(b, env.clone());
+        let folder = runstav::types::AbsPath::new(s(&copy)).unwrap();
+        let address = "https://example.org/made".to_owned();
+        let card = shelf
+            .inspect(
+                b,
+                ShelfInspect {
+                    id: None,
+                    address: Some(address.clone()),
+                    commit: Some(commit.clone()),
+                    folder: Some(folder.clone()),
+                },
+            )
+            .unwrap();
+        assert_eq!(card.refused, None);
+        let add = ShelfAdd {
+            address,
+            commit: commit.clone(),
+            hash: card.hash.clone(),
+            endings: Vec::new(),
+            folder: Some(folder),
+        };
+        shelf.add(b, add).unwrap();
+        let mut options = sandboxed_job(b, &fx, "made");
+        options.sources = Some(fx.p("sources"));
+        shelf.build_waiting(b, options);
+        let rows = shelf.shelf(b).unwrap().rows;
+        let row = rows.iter().find(|r| r.id == "made").unwrap();
+        let mut fetched = holl::parse_worker::fetched(b, &env);
+        assert_eq!(fetched.len(), 1, "{row:?}");
+        let f = fetched.remove(0);
+        let mut worker = Worker::new(f.spec, f.init, Arc::new(launcher(b, &fx)));
+        let (_, symbols, _) = worker
+            .chunk(b, "a.made", false, "{\"alpha\": 1}\n", BUDGET)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            symbols.iter().any(|s| s.name.contains("alpha")),
+            "{symbols:?}"
+        );
+        worker.stop();
+        shelf.remove(b, "made").unwrap();
+        assert!(holl::parse_worker::fetched(b, &env).is_empty());
+        assert!(!eitri::fs::exists(b, data.join("foreign-parsers").join("made")).unwrap());
+    })
+    .unwrap();
 }
 
 /// A few lines of a grammar's source can ask for a very large object: the compiler's child writes no file over the limit.

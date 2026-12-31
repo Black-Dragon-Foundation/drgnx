@@ -1523,6 +1523,7 @@ mod tests {
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
             let f = crate::runner::graph_plan_tests::front(d.path()).await;
+            crate::session_has_lock(&f, "s1");
             let root = d.path().join("alpha");
             eitri::fs::create_dir_async(&root).await.unwrap();
             let ok = crate::proc::Command::new("git")

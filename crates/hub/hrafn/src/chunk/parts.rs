@@ -437,6 +437,10 @@ mod tests {
             let found = items("a.py", "python", py, "f(a", Want::Params);
             assert_eq!(found, (vec!["a".to_owned(), "b".to_owned()], false));
             assert!(items("a.py", "python", py, "f(1", Want::Args).1);
+            // the text that the signature test of a list with no comma gives the grammar: two entries, nothing between
+            let none = "area(1 2)\n";
+            let found = items("a.py", "python", none, "area", Want::Args);
+            assert_eq!(found, (vec!["1".to_owned(), "2".to_owned()], true));
         })
         .unwrap();
     }

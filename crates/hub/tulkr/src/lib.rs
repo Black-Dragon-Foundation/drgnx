@@ -14,6 +14,8 @@ pub mod ready;
 pub mod server;
 pub mod service;
 pub mod snippet;
+#[cfg(any(test, feature = "test-hooks"))]
+mod stand_in;
 #[cfg(test)]
 mod tests_client;
 #[cfg(test)]

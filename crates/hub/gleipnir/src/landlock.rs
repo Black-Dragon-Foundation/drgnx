@@ -1452,11 +1452,12 @@ mod tests {
         }
         let k = kernel_abi();
         if k < need.max(1) {
-            annall::cli_err(&format!(
+            let why = format!(
                 "SKIP {name}: the kernel's Landlock ABI is {k}, this needs {}",
                 need.max(1)
-            ))
-            .unwrap();
+            );
+            stig::layer_missing(&why);
+            annall::cli_err(&why).unwrap();
             return;
         }
         let set: Vec<(&str, &std::ffi::OsStr)> =

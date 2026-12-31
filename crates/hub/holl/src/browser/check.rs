@@ -244,6 +244,7 @@ async fn session(
         gateway_url_env: Vec::new(),
         secrets_bus: false,
         starts_apart: false,
+        own_home: None,
     };
     let pinned = pins(&front.settings.current().loaded.values);
     let mut net = SessionNet::start(dir, sid, Vec::new(), pinned, None)

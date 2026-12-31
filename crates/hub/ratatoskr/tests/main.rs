@@ -28,6 +28,7 @@ mod hub_reads_its_clock;
 mod idle_minute;
 mod idle_restart;
 mod jobs_service;
+mod language_server_stand_in;
 mod launch_sandboxed;
 mod mac_runner;
 mod macos;
