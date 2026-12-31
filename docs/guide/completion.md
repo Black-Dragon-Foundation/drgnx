@@ -13,7 +13,8 @@ in a comment or a string, or while a paste waits to be taken.
 | `escape` | closes the list |
 
 The foot of the list says what `tab` and `enter` do now. A row has no mark when the letters before the cursor are a
-whole word already, unless you asked for the list with its key. A `tab` that you pressed before the list was on the
+whole word already, unless you asked for the list with its key, and when the list itself came after your key (a
+slow language server): `down` chooses its first row. A `tab` that you pressed before the list was on the
 screen indents. The commands `completion.take`, `completion.next`, `completion.previous` and `completion.close` do
 the same from the search field or a key of your own. With several cursors the word goes to each of them, and one undo takes all of it back.
 

@@ -199,6 +199,8 @@ fn tab_goes_through_the_places_of_a_snippet() {
         stub.push(&json!({"id": asked["id"], "result":
             {"server": "s", "view": 1, "items": [item]}}));
         until_app(b, rt, app, |app| words(app) == ["fill"]);
+        // the list came after the key: it has no mark until an arrow chooses its row
+        press(app, b, Named::Down);
         press(app, b, Named::Tab);
         assert_eq!(app.window_rows(1)[0], "fill(x, y)");
         typed(app, b, "a");
