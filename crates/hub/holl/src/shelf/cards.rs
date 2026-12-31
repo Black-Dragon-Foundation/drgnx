@@ -334,6 +334,10 @@ impl Shelf {
             })
         })?;
         placed.entry.endings = endings;
+        // its own parsers are built after the files are in place, into its own folder
+        let builds = self
+            .manifest_of(b, &placed.entry)
+            .is_ok_and(|m| !skald::foreign::units(&m, &placed.entry).is_empty());
         {
             let _turn = self.record.enter(b);
             let mut record = self.record(b)?;
@@ -341,6 +345,9 @@ impl Shelf {
             record.removed.retain(|id| *id != card.id);
             store::write(b, &dirs.config, &record).map_err(internal)?;
             store::clear(b, &dirs.data, &record);
+        }
+        if builds {
+            self.start_foreign(&card.id);
         }
         (self.told)(BTreeSet::from([card.id.clone()]));
         Ok(())

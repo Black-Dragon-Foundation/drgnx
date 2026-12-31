@@ -273,7 +273,7 @@ pub(super) fn plan(
 }
 
 /// The lines of BEFORE that CHANGE replaces, and their new text.
-fn shown(path: &str, before: &str, change: &Change) -> Shown {
+pub(super) fn shown(path: &str, before: &str, change: &Change) -> Shown {
     let (start, count) = match change.at {
         Target::Range { start, end, .. } => (start, end + 1 - start),
         _ => (1, 0),

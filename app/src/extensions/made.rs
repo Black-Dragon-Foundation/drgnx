@@ -253,6 +253,11 @@ impl App {
             }
         }
         self.made_rows(&rows);
+        if state == "gone" {
+            // the list that Refresh took is not here any more: only what is installed has a row
+            let said = json!({ "rows": [row("rust", "Rust", 0, "installed", here()), zig()], "gone": true });
+            self.extensions_told(&ExtMsg::Shelf(shelf_of(said)));
+        }
         if state == "others" || state == "announced" {
             let list = json!({ "number": 4, "date": "2026-12-28", "from_release": false });
             let said = json!({ "rows": listed(), "list": list, "other": announced() });
@@ -268,7 +273,7 @@ impl App {
             self.extensions_press(os, "extensions.sheet-hide", None);
         }
         self.extensions.tab = match state {
-            "available" | "others" | "announced" => Tab::Available,
+            "available" | "others" | "announced" | "gone" => Tab::Available,
             "updates" => Tab::Updates,
             _ => Tab::Installed,
         };

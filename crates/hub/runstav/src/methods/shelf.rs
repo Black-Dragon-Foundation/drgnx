@@ -68,6 +68,10 @@ pub struct ShelfRow {
     /// It is installed, and its parser is not on this computer: no colours and no definitions until an install.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parser_missing: bool,
+    /// Of an installed one that is not ours and has a parser of its own: how that parser runs on this computer, or why
+    /// it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Why it is `failed` or `withdrawn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,

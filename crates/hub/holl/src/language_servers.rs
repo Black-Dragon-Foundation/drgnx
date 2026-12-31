@@ -91,8 +91,13 @@ async fn asked_as(f: &Front, asked: ServerAsk, kind: Kind) -> villa::Result<Serv
         },
         ServerWhat::Hover => What::Hover(at),
         ServerWhat::Problems => What::Diagnostics,
+        ServerWhat::Source(kind) => What::Source(kind),
     };
-    let answer = service(f)?
+    let source = match &what {
+        What::Source(kind) => Some(kind.clone()),
+        _ => None,
+    };
+    let mut answer = service(f)?
         .ask(Ask {
             root: asked.root,
             path: asked.path,
@@ -103,7 +108,32 @@ async fn asked_as(f: &Front, asked: ServerAsk, kind: Kind) -> villa::Result<Serv
             over: Some(asked.texts),
         })
         .await?;
+    if let Some(kind) = source {
+        source_edits(&mut answer, &kind)?;
+    }
     said(&answer)
+}
+
+/// The edits of the first action of KIND in ANSWER become its edits. An action that has none (it only runs a command of
+/// the server, or it was refused) is an error: nothing says what it would change.
+fn source_edits(answer: &mut Value, kind: &str) -> villa::Result<()> {
+    let mut actions = answer["actions"].as_array().into_iter().flatten();
+    let of = |a: &&Value| a["kind"].as_str().is_some_and(|k| k.starts_with(kind));
+    let Some(action) = actions.find(of) else {
+        return Ok(());
+    };
+    if action["edits"].as_array().is_none_or(Vec::is_empty) {
+        let title = action["title"].as_str().unwrap_or(kind);
+        let why = action["refused"]
+            .as_str()
+            .unwrap_or("it gives no text edit");
+        return Err(villa::Error::unavailable(format!(
+            "the language server's action \"{title}\" cannot be taken: {why}"
+        )));
+    }
+    let edits = action["edits"].clone();
+    answer["edits"] = edits;
+    Ok(())
 }
 
 /// The answer of the service as the change tools take it.
@@ -276,6 +306,25 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Proves: the edits of a server's import action are taken only from an action of that kind that gives text.
+    #[test]
+    fn only_the_text_of_the_asked_action_is_taken() {
+        let edit = json!([{"path": "/p/a.ts"}]);
+        let mut answer = json!({"actions": [
+            {"title": "Fix", "kind": "quickfix", "edits": [1]},
+            {"title": "Imports", "kind": "source.organizeImports", "edits": edit},
+        ]});
+        source_edits(&mut answer, "source.organizeImports").unwrap();
+        assert_eq!(answer["edits"], edit);
+        let mut none = json!({"actions": []});
+        source_edits(&mut none, "source.organizeImports").unwrap();
+        assert_eq!(none.get("edits"), None);
+        let mut command = json!({"actions": [
+            {"title": "Imports", "kind": "source.organizeImports", "edits": []},
+        ]});
+        assert!(source_edits(&mut command, "source.organizeImports").is_err());
+    }
 
     // Proves: an answer of a server that is not whole is no answer for an agent's change.
     #[test]

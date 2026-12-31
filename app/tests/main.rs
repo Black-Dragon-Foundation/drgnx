@@ -21,6 +21,7 @@ mod debug;
 mod displays;
 mod embedder;
 mod explorer;
+mod extensions;
 mod fields;
 mod find;
 mod first_frame;

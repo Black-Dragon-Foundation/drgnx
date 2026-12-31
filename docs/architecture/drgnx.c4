@@ -1,5 +1,6 @@
 // The C4 model of drgnx, drawn by LikeC4 (https://likec4.dev). map.html beside it is built from this file:
-// likec4 build --output-single-file --use-hash-history
+// likec4 build --output-single-file --use-hash-history (LikeC4 1.62.0). The two pictures in docs/assets are its page
+// #/export/containers?theme=dark and ?theme=light, 2376 by 1177 px.
 specification {
   tag dev
   element person { style { shape person
