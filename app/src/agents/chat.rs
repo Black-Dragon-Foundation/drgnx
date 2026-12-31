@@ -433,7 +433,8 @@ pub(crate) fn follow(link: &Link) -> Option<saman::Task<()>> {
             if event.starts_with("debug-") {
                 let event = event.to_string();
                 let told = crate::debug::DebugMsg::Event { event, data };
-                link.tell(Msg::Debug(Box::new(told)));
+                // an event names no project
+                link.tell(Msg::Debug(Box::new((std::path::PathBuf::new(), told))));
                 continue;
             }
             if event != "agent-talk" {
@@ -587,9 +588,11 @@ impl App {
         self.team.chats.cores.push(c.core);
     }
 
-    /// Another project opens: what the panels showed of the one before it is let go.
-    pub(super) fn close_chats(&mut self) {
-        let places: Vec<Place> = self.team.chats.all.keys().copied().collect();
+    /// Another project opens in the windows CHANGED: what their panels showed of the one before it is let go.
+    pub(super) fn close_chats(&mut self, changed: &[u64]) {
+        let all = self.team.chats.all.iter();
+        let of_them = all.filter(|(_, c)| changed.contains(&c.os));
+        let places: Vec<Place> = of_them.map(|(place, _)| *place).collect();
         for place in places {
             let Some(mut c) = self.team.chats.all.remove(&place) else {
                 continue;

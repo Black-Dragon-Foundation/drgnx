@@ -92,10 +92,14 @@ fn marks_of<'a>(
 impl App {
     /// Each turn: the gutters show what the debugger holds now. Whether something changed on the screen.
     pub(crate) fn sync_marks(&mut self) -> bool {
-        let marks = match &self.debugger {
-            Some(d) => marks_of(&d.data, &d.root, &d.unbound, self.file_texts()),
-            None => HashMap::new(),
-        };
+        let mut marks: HashMap<DocId, Marks> = HashMap::new();
+        for d in self.debugger.values() {
+            for (doc, of) in marks_of(&d.data, &d.root, &d.unbound, self.file_texts()) {
+                let held = marks.entry(doc).or_default();
+                held.dots.extend(of.dots);
+                held.stops.extend(of.stops);
+            }
+        }
         self.docs.documents().set_marks(marks)
     }
 
@@ -106,9 +110,9 @@ impl App {
         view: Obj<ViewModel>,
         at: &Anchor,
     ) -> Option<(PathBuf, u32, bool)> {
-        self.debugger.as_ref()?;
         let tab = self.tab_of_view(view)?;
         let path = self.path_of_tab(tab)?;
+        let root = self.debug_root_of(&path)?;
         let language = skald::builtin::language_of(&path)?;
         let mut adapters = skald::builtin::manifests().iter().flat_map(|m| &m.adapters);
         adapters
@@ -121,7 +125,7 @@ impl App {
             Some(d.begins().line + line + 1)
         });
         let line = u32::try_from(line.ok()??).ok()?;
-        let d = self.debugger.as_ref()?;
+        let d = self.debugger.get(&root)?;
         let held = d.data.breakpoints.get(&path_text::encode(&path));
         let held = held.is_some_and(|list| list.iter().any(|p| p.line == line));
         Some((path, line, held))
@@ -129,15 +133,19 @@ impl App {
 
     /// A press on the column of marks at LINE of FILE: its breakpoint goes, or one comes.
     pub(crate) fn toggle_breakpoint(&mut self, file: &Path, line: u32) {
+        let Some(root) = self.debug_root_of(file) else {
+            return;
+        };
         let path = path_text::encode(file);
-        let held = self.debugger.as_ref().and_then(|d| {
+        let held = self.debugger.get(&root).and_then(|d| {
             let list = d.data.breakpoints.get(&path)?;
             list.iter().find(|p| p.line == line).map(|p| p.id)
         });
-        self.debug_breakpoint(match held {
+        let op = match held {
             Some(id) => serde_json::json!({ "op": "remove", "id": id }),
             None => serde_json::json!({ "op": "add", "path": path, "line": line }),
-        });
+        };
+        self.debug_breakpoint(&root, op);
     }
 }
 

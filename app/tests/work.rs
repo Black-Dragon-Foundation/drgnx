@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::agents::{Bench, WIDE};
 use crate::common;
+use crate::explorer::app_at;
 
 fn row(id: &str, title: &str, labels: &[&str]) -> OutlineRow {
     OutlineRow {
@@ -27,6 +28,57 @@ fn row(id: &str, title: &str, labels: &[&str]) -> OutlineRow {
         steps: None,
         from_file: false,
     }
+}
+
+/// The hub's tasks are the one task ID, named TITLE.
+fn hub_tasks(t: &mut Bench<'_>, id: &str, title: &str) {
+    let answer = OutlineAnswer {
+        version: 1,
+        rows: Capped::new(vec![row(id, title, &[])]).0,
+        ..OutlineAnswer::default()
+    };
+    let answer = serde_json::to_value(&answer).expect("an answer");
+    t.stub.answer("tasks/outline", answer);
+}
+
+/// The editor ends and starts again on the same project.
+fn restarts(t: Bench<'_>) -> Bench<'_> {
+    let b = t.b;
+    let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
+    let Bench {
+        app, stub, rt, dir, ..
+    } = t;
+    assert!(app.flush_places(b));
+    drop(app);
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, WIDE);
+    app.open_now(b, &root).unwrap();
+    Bench::over(b, app, stub, rt, dir)
+}
+
+// Proves: a Work tab comes back after a restart with what was kept of it; one whose selected task is gone shows the board
+// and says so.
+#[test]
+fn a_work_tab_comes_back_after_a_restart_and_says_that_its_task_is_gone() {
+    saman::entry(|b| {
+        let mut t = Bench::start(b, WIDE, &[]);
+        hub_tasks(&mut t, "task:a", "Release two");
+        t.press(1, "work.open");
+        t.until("the task", |app| app.window_text(1).contains("Release two"));
+        t.press(1, "work.next");
+        let mut t = restarts(t);
+        t.until("the task in the tab", |app| {
+            app.window_text(1).contains("Release two")
+        });
+        assert!(!t.app.window_text(1).contains("is gone"));
+        hub_tasks(&mut t, "task:b", "Release three");
+        let mut t = restarts(t);
+        t.until("that the task is gone", |app| {
+            let text = app.window_text(1);
+            text.contains("The task that this tab showed is gone")
+        });
+    })
+    .unwrap();
 }
 
 // Proves: the tasks of the hub show in the Work tab, the label of the selected one is offered to be taken off, and a click
@@ -54,6 +106,38 @@ fn a_label_is_taken_off_from_the_list_of_choices() {
         assert_eq!(sent["params"]["op"], "set");
         let item = &sent["params"]["items"][0];
         assert_eq!(*item, json!({ "id": "task:a", "ver": 3, "remove": ["ui"] }));
+    })
+    .unwrap();
+}
+
+fn outline(title: &str) -> serde_json::Value {
+    let answer = OutlineAnswer {
+        version: 1,
+        rows: Capped::new(vec![row("task:a", title, &[])]).0,
+        ..OutlineAnswer::default()
+    };
+    serde_json::to_value(&answer).expect("an answer")
+}
+
+// Proves: two windows on two projects: each Work tab shows the tasks of its window's project, and a window that goes
+// to another project leaves the tasks of the other window as they are.
+#[test]
+fn each_window_shows_the_tasks_of_its_own_project() {
+    saman::entry(|b| {
+        let mut t = Bench::start(b, WIDE, &[]);
+        t.stub.answer("tasks/outline", outline("Release two"));
+        t.press(1, "work.open");
+        t.until("the task", |app| app.window_text(1).contains("Release two"));
+        t.second_window();
+        t.stub.answer("tasks/outline", outline("Another plan"));
+        t.goes_to(2, "other");
+        t.press(2, "work.open");
+        t.until("its task", |app| {
+            app.window_text(2).contains("Another plan")
+        });
+        assert!(!t.app.window_text(2).contains("Release two"));
+        assert!(t.app.window_text(1).contains("Release two"));
+        assert!(!t.app.window_text(1).contains("Another plan"));
     })
     .unwrap();
 }

@@ -23,6 +23,8 @@ use tafl::{List, Obj, Origin, State};
 
 use crate::frame::{App, Changed};
 use crate::link::Msg;
+use crate::project::Project;
+use crate::side::{FIRST, SideView};
 
 use rows::{Ask, Data, Need, Point, Row};
 
@@ -40,17 +42,19 @@ fn why(e: villa::Error) -> Why {
     (e.kind(), e.message().to_owned())
 }
 
-/// Ask the hub METHOD with PARAMS for a TY; its answer comes back to [`App::debug_told`] as WRAP says.
+/// Ask the hub METHOD with PARAMS for a TY; its answer comes back to [`App::debug_told`] of the project at ROOT as
+/// WRAP says.
 macro_rules! ask {
-    ($app:expr, $ty:ty, $method:expr, $params:expr, $deadline:expr, $wrap:expr) => {
+    ($app:expr, $root:expr, $ty:ty, $method:expr, $params:expr, $deadline:expr, $wrap:expr) => {
         if let Some(link) = $app.link.as_ref() {
             let call = link.hub().call::<_, $ty>($method, &$params, $deadline);
             let link = link.clone();
             let pool = link.pool().clone();
             let wrap = $wrap;
+            let root: std::path::PathBuf = $root;
             pool.spawn("app:debug", async move {
                 let got = call.await.map_err(why);
-                link.tell(Msg::Debug(Box::new(wrap(got))));
+                link.tell(Msg::Debug(Box::new((root, wrap(got)))));
             })
             .detach("a read or a control of a debug session ends with the hub's answer");
         }
@@ -221,13 +225,15 @@ fn points(list: &Value) -> Vec<Point> {
 
 impl App {
     /// Run and Debug is made again for ROOT, the folder of the project that is open now.
-    pub(crate) fn open_debugger(&mut self, root: Option<std::path::PathBuf>) {
-        if self.debugger.as_ref().map(|d| &d.root) == root.as_ref() {
+    /// The project at ROOT has a Run and Debug (one that it has already stays); those of projects that are no longer
+    /// held are dropped.
+    pub(crate) fn open_debugger(&mut self, root: Option<PathBuf>) {
+        let held = &self.open_projects;
+        self.debugger.retain(|r, _| {
+            root.as_ref() == Some(r) || held.holding(r).is_some_and(|p| p.root() == r)
+        });
+        let Some(root) = root.filter(|r| !self.debugger.contains_key(r)) else {
             self.install_debugger();
-            return;
-        }
-        self.debugger = None;
-        let Some(root) = root else {
             return;
         };
         let e = &mut self.engine;
@@ -244,8 +250,8 @@ impl App {
         let answer = e.durable(slab, String::new());
         let list = e.list::<Row>();
         let head = e.write(Origin::Model, |w| w.insert(Head::default()));
-        self.debugger = Some(Box::new(Debugger {
-            root,
+        let debugger = Box::new(Debugger {
+            root: root.clone(),
             data: Data::default(),
             error: String::new(),
             at: None,
@@ -263,51 +269,91 @@ impl App {
             shown: Vec::new(),
             unbound: std::collections::HashSet::new(),
             configs: Configs::Unread,
-        }));
+        });
+        self.debugger.insert(root.clone(), debugger);
         self.install_debugger();
         // the breakpoints and the sessions: the gutter and the keys need them with the view closed
-        self.debug_state();
-        self.sync_debugger();
+        self.debug_state(&root);
+        self.sync_debugger(&root);
     }
 
-    /// The view's document, presentations and commands are in the documents.
+    /// The view's documents are in the documents: the bare one for the first window, and one for each other window, each
+    /// over the Run and Debug of the window's project.
     pub(crate) fn install_debugger(&mut self) {
-        if let Some(d) = &self.debugger {
-            let fields = page::Fields {
-                watch: d.watch,
-                eval: d.eval,
-                condition: d.condition,
-                log: d.log,
-                hit: d.hit,
-                function: d.function,
-                answer: d.answer,
-            };
-            page::install(self.docs.documents(), d.head, d.list, fields);
+        let first = self
+            .wins
+            .iter()
+            .find(|(_, w)| **w == FIRST)
+            .map(|(os, _)| *os);
+        let mut views = vec![(SideView::RunDebug.doc(FIRST), first)];
+        for (&os, &place) in &self.wins {
+            views.extend(SideView::RunDebug.own(place).map(|name| (name, Some(os))));
         }
+        for (name, os) in views {
+            let root = match os {
+                Some(os) => self.root_at(os),
+                None => self.open_projects.shown().map(Project::root),
+            };
+            match root.and_then(|r| self.debugger.get(r)) {
+                Some(d) => {
+                    let fields = page::Fields {
+                        watch: d.watch,
+                        eval: d.eval,
+                        condition: d.condition,
+                        log: d.log,
+                        hit: d.hit,
+                        function: d.function,
+                        answer: d.answer,
+                    };
+                    let (head, list) = (d.head, d.list);
+                    page::install(self.docs.documents(), &name, head, list, fields);
+                }
+                None => self.docs.documents().unregister(&name),
+            }
+        }
+    }
+
+    /// The root of window OS's project, when it has a Run and Debug.
+    fn debug_root(&self, os: u64) -> Option<PathBuf> {
+        let root = self.root_at(os)?;
+        self.debugger.contains_key(root).then(|| root.to_path_buf())
+    }
+
+    /// The held project that FILE is in, when it has a Run and Debug; for a file outside every one, the project that is
+    /// shown.
+    fn debug_root_of(&self, file: &Path) -> Option<PathBuf> {
+        let inside = self.debugger.keys().filter(|r| file.starts_with(r));
+        let root = inside.max_by_key(|r| r.as_os_str().len());
+        let shown = self.open_projects.shown().map(Project::root);
+        let root = root.map(PathBuf::as_path).or(shown)?;
+        self.debugger.contains_key(root).then(|| root.to_path_buf())
     }
 
     /// Run and Debug shows and its configurations were never asked for: they are read.
     pub(crate) fn sync_debug_reads(&mut self) {
-        let unread = self
-            .debugger
-            .as_ref()
-            .is_some_and(|d| matches!(d.configs, Configs::Unread));
-        let shown = |os: &u64| self.views.left_view(*os) == Some(self.side_doc(*os, DOC));
-        if unread && self.wins.keys().any(shown) {
-            self.debug_read();
+        let unread = |os: &u64| {
+            let shown = self.views.left_view(*os) == Some(self.side_doc(*os, DOC));
+            let root = self.debug_root(*os).filter(|_| shown)?;
+            let d = self.debugger.get(&root)?;
+            matches!(d.configs, Configs::Unread).then_some(root)
+        };
+        let roots: std::collections::BTreeSet<PathBuf> =
+            self.wins.keys().filter_map(unread).collect();
+        for root in roots {
+            self.debug_read(&root);
         }
     }
 
-    /// Read the configurations and the sessions of the project.
-    pub(crate) fn debug_read(&mut self) {
-        // the defaults are those of the language of the file that is open
-        let file = self
+    /// Read the configurations and the sessions of the project at ROOT.
+    pub(crate) fn debug_read(&mut self, root: &Path) {
+        // the defaults are those of the language of the file that is open in a window of the project
+        let os = self
             .wins
             .keys()
-            .next()
             .copied()
-            .and_then(|os| self.debug_file(os));
-        let Some(d) = self.debugger.as_mut() else {
+            .find(|os| self.root_at(*os) == Some(root));
+        let file = os.and_then(|os| self.debug_file(os));
+        let Some(d) = self.debugger.get_mut(root) else {
             return;
         };
         if matches!(d.configs, Configs::Unread) {
@@ -320,23 +366,25 @@ impl App {
         }
         ask!(
             self,
+            root.to_path_buf(),
             DebugConfigList,
             "debug/configs",
             params,
             DEADLINE,
             DebugMsg::Configs
         );
-        self.debug_state();
-        self.debug_runs();
+        self.debug_state(root);
+        self.debug_runs(root);
     }
 
-    fn debug_runs(&mut self) {
-        let Some(d) = self.debugger.as_ref() else {
+    fn debug_runs(&mut self, root: &Path) {
+        let Some(d) = self.debugger.get(root) else {
             return;
         };
         let params = d.params(json!({}));
         ask!(
             self,
+            root.to_path_buf(),
             DebugRuns,
             "debug/runs/list",
             params,
@@ -345,13 +393,14 @@ impl App {
         );
     }
 
-    fn debug_state(&mut self) {
-        let Some(d) = self.debugger.as_ref() else {
+    fn debug_state(&mut self, root: &Path) {
+        let Some(d) = self.debugger.get(root) else {
             return;
         };
         let params = d.params(json!({}));
         ask!(
             self,
+            root.to_path_buf(),
             DebugStateList,
             "debug/state",
             params,
@@ -361,8 +410,8 @@ impl App {
     }
 
     /// The watches' values at the stop the view shows.
-    fn debug_watches(&mut self) {
-        let Some(d) = self.debugger.as_ref() else {
+    fn debug_watches(&mut self, root: &Path) {
+        let Some(d) = self.debugger.get(root) else {
             return;
         };
         let Some(session) = d.data.session().filter(|s| s.stop.is_some()) else {
@@ -373,6 +422,7 @@ impl App {
             let params = json!({ "session": id, "expr": expr, "context": "watch" });
             ask!(
                 self,
+                root.to_path_buf(),
                 DebugEvaluated,
                 "debug/evaluate",
                 params,
@@ -386,12 +436,15 @@ impl App {
         }
     }
 
-    /// What the hub told. True when the view changed.
-    pub(crate) fn debug_told(&mut self, told: &DebugMsg) -> bool {
+    /// What the hub told the Run and Debug of the project at ROOT; an event has no root. True when a view changed.
+    pub(crate) fn debug_told(&mut self, root: &Path, told: &DebugMsg) -> bool {
         if let DebugMsg::Code { place, got } = told {
             return self.code_told(place, got);
         }
-        let Some(d) = self.debugger.as_mut() else {
+        if let DebugMsg::Event { event, data } = told {
+            return self.debug_event(event, data);
+        }
+        let Some(d) = self.debugger.get_mut(root) else {
             return false;
         };
         // a change that has no file: the lists of the project are read again
@@ -447,12 +500,12 @@ impl App {
                     d.data.children.clear();
                     d.data.watched.clear();
                     d.at = at;
-                    self.debug_watches();
+                    self.debug_watches(root);
                 }
             }
             DebugMsg::Watches(Ok(list)) => {
                 d.data.watches.clone_from(&list.expressions);
-                self.debug_watches();
+                self.debug_watches(root);
             }
             DebugMsg::Children {
                 reference,
@@ -509,8 +562,7 @@ impl App {
                     None => reread = answer.get("breakpoints").is_some(),
                 }
             }
-            DebugMsg::Code { .. } => {}
-            DebugMsg::Event { event, data } => return self.debug_event(event, data),
+            DebugMsg::Code { .. } | DebugMsg::Event { .. } => {}
             DebugMsg::State(Err(e))
             | DebugMsg::Started(Err(e))
             | DebugMsg::Done(Err(e))
@@ -524,32 +576,53 @@ impl App {
             | DebugMsg::Console(Err(e)) => d.error.clone_from(&e.1),
         }
         if asks {
-            self.debug_asks();
+            self.debug_asks(root);
         }
         if again {
-            self.debug_send_start();
+            self.debug_send_start(root);
         }
         if reread {
-            self.debug_state();
+            self.debug_state(root);
         }
         if read_again {
-            self.debug_read();
+            self.debug_read(root);
         }
         if let Some(os) = start_at
             && let Err(e) = self.debug_start(os, None)
-            && let Some(d) = self.debugger.as_mut()
+            && let Some(d) = self.debugger.get_mut(root)
         {
             d.error = e.to_string();
         }
-        self.sync_debugger();
+        self.sync_debugger(root);
         true
+    }
+
+    /// The roots of the held projects that have a Run and Debug.
+    fn debug_roots(&self) -> Vec<PathBuf> {
+        self.debugger.keys().cloned().collect()
+    }
+
+    /// The project whose sessions have the one of the event DATA.
+    fn debug_root_of_session(&self, data: &Value) -> Option<PathBuf> {
+        let session = data["session"].as_str()?;
+        let mut held = self.debugger.iter();
+        let of = held.find(|(_, d)| d.data.sessions.iter().any(|s| s.id == session));
+        of.map(|(root, _)| root.clone())
+    }
+
+    /// A window of the project at ROOT, else the first one.
+    fn debug_window(&self, root: Option<&Path>) -> Option<u64> {
+        let of = |os: &u64| root.is_some() && self.root_at(*os) == root;
+        let mine = self.wins.keys().copied().find(of);
+        mine.or_else(|| self.wins.keys().next().copied())
     }
 
     fn debug_event(&mut self, event: &str, data: &Value) -> bool {
         // a program or a task of a session runs in a terminal of the hub: it shows in a tab
         if event == "debug-terminal" {
-            let (Some(term), Some(os)) = (data["term"].as_str(), self.wins.keys().next().copied())
-            else {
+            let root = self.debug_root_of_session(data);
+            let os = self.debug_window(root.as_deref());
+            let (Some(term), Some(os)) = (data["term"].as_str(), os) else {
                 return false;
             };
             return self.term_told(&crate::terminal::TermMsg::Opened {
@@ -557,57 +630,76 @@ impl App {
                 got: Arc::new(Ok(json!({ "id": term }))),
             });
         }
-        let Some(d) = self.debugger.as_mut() else {
-            return false;
-        };
         match event {
-            "debug-state" => self.debug_state(),
-            "debug-ended" => {
-                self.debug_state();
-                self.debug_runs();
+            // an event names no project: each one reads its own
+            "debug-state" | "debug-ended" => {
+                for root in self.debug_roots() {
+                    self.debug_state(&root);
+                    if event == "debug-ended" {
+                        self.debug_runs(&root);
+                    }
+                }
             }
             "debug-frame" => {
                 let path = data["path"].as_str().filter(|_| data["open"] == true);
                 let line = data["line"].as_u64();
                 if let (Some(path), Some(line)) = (path, line) {
-                    let file = path_text::decode(path);
+                    let file = PathBuf::from(path_text::decode(path));
                     let line = u32::try_from(line).unwrap_or(1);
-                    let windows: Vec<u64> = self.wins.keys().copied().collect();
-                    if let Some(os) = windows.first()
-                        && let Err(e) = self.debug_go(*os, file.as_ref(), line)
+                    let root = self
+                        .debug_root_of_session(data)
+                        .or_else(|| self.debug_root_of(&file));
+                    if let Some(os) = self.debug_window(root.as_deref())
+                        && let Err(e) = self.debug_go(os, &file, line)
                     {
                         tracing::warn!("the stopped line does not open: {e}");
                     }
                 }
-                self.debug_state();
+                for root in self.debug_roots() {
+                    self.debug_state(&root);
+                }
             }
             "debug-output" => {
                 let session = data["session"].as_str();
-                if d.data
-                    .session()
-                    .is_none_or(|s| Some(s.id.as_str()) != session)
-                {
+                let mine = |d: &Debugger| d.data.session().map(|s| s.id.as_str()) == session;
+                let Some((root, d)) = self.debugger.iter_mut().find(|(_, d)| mine(d)) else {
                     return false;
-                }
+                };
                 for line in data["lines"].as_array().into_iter().flatten() {
                     d.data
                         .say(line["text"].as_str().unwrap_or_default().to_owned());
                 }
+                let root = root.clone();
+                self.sync_debugger(&root);
             }
             "debug-breakpoints" => {
-                if let Some(path) = data["path"].as_str()
-                    && Path::new(&path_text::decode(path)).starts_with(&d.root)
-                {
-                    marks::note_bound(&mut d.unbound, &data["breakpoints"]);
-                    set_points(&mut d.data, path, points(&data["breakpoints"]));
+                let Some(path) = data["path"].as_str() else {
+                    return false;
+                };
+                let file = PathBuf::from(path_text::decode(path));
+                for root in self.debug_roots() {
+                    if file.starts_with(&root)
+                        && let Some(d) = self.debugger.get_mut(&root)
+                    {
+                        marks::note_bound(&mut d.unbound, &data["breakpoints"]);
+                        set_points(&mut d.data, path, points(&data["breakpoints"]));
+                        self.sync_debugger(&root);
+                    }
                 }
             }
             "debug-notice" => {
-                d.error = data["message"].as_str().unwrap_or_default().to_owned();
+                let of = self.debug_root_of_session(data);
+                for root in self.debug_roots() {
+                    if of.as_ref().is_none_or(|of| *of == root)
+                        && let Some(d) = self.debugger.get_mut(&root)
+                    {
+                        d.error = data["message"].as_str().unwrap_or_default().to_owned();
+                        self.sync_debugger(&root);
+                    }
+                }
             }
             _ => return false,
         }
-        self.sync_debugger();
         true
     }
 
@@ -617,9 +709,9 @@ impl App {
         self.view_command(os, "view.goto-line", &json!({ "line": line }))
     }
 
-    /// Write what the view shows: the head and the rows.
-    pub(crate) fn sync_debugger(&mut self) {
-        let Some(d) = self.debugger.as_mut() else {
+    /// Write what the views of the project at ROOT show: the head and the rows.
+    pub(crate) fn sync_debugger(&mut self, root: &Path) {
+        let Some(d) = self.debugger.get_mut(root) else {
             return;
         };
         let head = d.head_now();
@@ -648,7 +740,7 @@ impl App {
     /// Enter in one of the two fields; none: the key is not Run and Debug's.
     pub(crate) fn debug_key(&mut self, os: u64, ev: lykill::KeyEvent) -> Option<Changed> {
         use lykill::{KeyCode, Named};
-        if self.debugger.is_none() || ev.key != KeyCode::Named(Named::Enter) {
+        if ev.key != KeyCode::Named(Named::Enter) || self.debug_root(os).is_none() {
             return None;
         }
         let docs = self.docs.docs();
@@ -665,14 +757,15 @@ impl App {
         Some(done.unwrap_or_else(|e| self.command_failed_in(os, id, &e)))
     }
 
-    /// The breakpoint change OP of the file PATH.
-    fn debug_breakpoint(&mut self, op: Value) {
-        let Some(d) = self.debugger.as_ref() else {
+    /// The breakpoint change OP of the project at ROOT.
+    fn debug_breakpoint(&mut self, root: &Path, op: Value) {
+        let Some(d) = self.debugger.get(root) else {
             return;
         };
         let params = d.params(json!({ "op": op }));
         ask!(
             self,
+            root.to_path_buf(),
             Value,
             "debug/breakpoints",
             params,
@@ -681,11 +774,12 @@ impl App {
         );
     }
 
-    fn debug_control(&mut self, op: &str) -> villa::Result<()> {
-        let session = self.debug_session()?;
+    fn debug_control(&mut self, os: u64, op: &str) -> villa::Result<()> {
+        let session = self.debug_session(os)?;
         let params = json!({ "session": session, "op": op });
         ask!(
             self,
+            PathBuf::new(),
             Value,
             "debug/control",
             params,
@@ -695,15 +789,15 @@ impl App {
         Ok(())
     }
 
-    /// Whether a debug session of the project runs.
-    pub(crate) fn debugging(&self) -> bool {
-        let d = self.debugger.as_ref();
+    /// Whether a debug session of window OS's project runs.
+    pub(crate) fn debugging(&self, os: u64) -> bool {
+        let d = self.root_at(os).and_then(|r| self.debugger.get(r));
         d.is_some_and(|d| d.data.session().is_some())
     }
 
-    fn debug_session(&self) -> villa::Result<String> {
-        let session = self.debugger.as_ref().and_then(|d| d.data.session());
-        session
+    fn debug_session(&self, os: u64) -> villa::Result<String> {
+        let d = self.root_at(os).and_then(|r| self.debugger.get(r));
+        d.and_then(|d| d.data.session())
             .map(|s| s.id.clone())
             .ok_or_else(|| villa::Error::invalid("No debug session runs."))
     }
@@ -717,23 +811,27 @@ impl App {
         Some((path_text::encode(&path), language.ok()?))
     }
 
-    /// The adapter of ROW's configuration is installed; the configurations are read again then.
-    fn debug_install(&mut self, row: Row) -> villa::Result<Changed> {
+    /// The adapter of ROW's configuration is installed; the configurations of window OS's project are read again then.
+    fn debug_install(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+        let Some(root) = self.debug_root(os) else {
+            return Ok(Changed::Nothing);
+        };
         let params = json!({ "adapter": row.memory });
         ask!(
             self,
+            root.clone(),
             String,
             "debug/install",
             params,
             START,
             DebugMsg::Installed
         );
-        if let Some(d) = self.debugger.as_mut() {
+        if let Some(d) = self.debugger.get_mut(&root) {
             d.error = String::new();
             d.data
                 .say(format!("Installing the adapter for {}.", row.name));
         }
-        self.sync_debugger();
+        self.sync_debugger(&root);
         Ok(self.all_dirty())
     }
 
@@ -751,12 +849,15 @@ impl App {
     fn debug_start(&mut self, os: u64, id: Option<String>) -> villa::Result<()> {
         let caret = self.debug_caret(os).ok();
         let language = self.debug_file(os).map(|(_, l)| l);
-        let Some(d) = self.debugger.as_mut() else {
+        let Some(root) = self.debug_root(os) else {
+            return Ok(());
+        };
+        let Some(d) = self.debugger.get_mut(&root) else {
             return Ok(());
         };
         if id.is_none() && !matches!(d.configs, Configs::Read) {
             d.configs = Configs::Reading { start: Some(os) };
-            self.debug_read();
+            self.debug_read(&root);
             return Ok(());
         }
         let id = id
@@ -775,13 +876,13 @@ impl App {
             params["language"] = json!(language);
         }
         d.pending = Some(params);
-        self.debug_send_start();
+        self.debug_send_start(&root);
         Ok(())
     }
 
     /// The start that waits goes to the hub, with the answers it has.
-    fn debug_send_start(&mut self) {
-        let Some(d) = self.debugger.as_mut() else {
+    fn debug_send_start(&mut self, root: &Path) {
+        let Some(d) = self.debugger.get_mut(root) else {
             return;
         };
         let Some(mut params) = d.pending.clone() else {
@@ -800,6 +901,7 @@ impl App {
         }
         ask!(
             self,
+            root.to_path_buf(),
             DebugStarted,
             "debug/start",
             params,
@@ -809,8 +911,8 @@ impl App {
     }
 
     /// The need that is asked now is prepared: its field is filled, the processes are read.
-    fn debug_asks(&mut self) {
-        let Some(d) = self.debugger.as_ref() else {
+    fn debug_asks(&mut self, root: &Path) {
+        let Some(d) = self.debugger.get(root) else {
             return;
         };
         match d.data.asking.as_ref().and_then(Ask::now) {
@@ -818,6 +920,7 @@ impl App {
                 let params = json!({});
                 ask!(
                     self,
+                    root.to_path_buf(),
                     DebugProcessList,
                     "debug/processes",
                     params,
@@ -834,48 +937,50 @@ impl App {
     }
 
     /// VALUE answers the need that is asked now.
-    fn debug_answer(&mut self, value: String) {
-        let Some(ask) = self.debugger.as_mut().and_then(|d| d.data.asking.as_mut()) else {
+    fn debug_answer(&mut self, root: &Path, value: String) {
+        let d = self.debugger.get_mut(root);
+        let Some(ask) = d.and_then(|d| d.data.asking.as_mut()) else {
             return;
         };
         if ask.answer(value) {
-            self.debug_send_start();
+            self.debug_send_start(root);
         } else {
-            self.debug_asks();
+            self.debug_asks(root);
         }
     }
 
     /// A command of the view with no row: from the palette, a key or the head's buttons.
     pub(crate) fn debug_command(&mut self, os: u64, id: &str) -> villa::Result<Changed> {
-        if self.debugger.is_none() {
+        let Some(root) = self.debug_root(os) else {
             return Err(villa::Error::invalid(
                 "No project is open: there is nothing to debug.",
             ));
-        }
+        };
         match id {
             "debug.focus" => {
                 self.go_to_view(os, DOC, true)?;
             }
             "debug.start" => self.debug_start(os, None)?,
             // F5 starts the program when none is debugged
-            "debug.continue" if !self.debugging() => self.debug_start(os, None)?,
-            "debug.continue" => self.debug_control("continue")?,
-            "debug.pause" => self.debug_control("pause")?,
-            "debug.step-over" => self.debug_control("next")?,
-            "debug.step-in" => self.debug_control("step-in")?,
-            "debug.step-out" => self.debug_control("step-out")?,
-            "debug.stop" => self.debug_control("stop")?,
-            "debug.restart" => self.debug_control("restart")?,
+            "debug.continue" if !self.debugging(os) => self.debug_start(os, None)?,
+            "debug.continue" => self.debug_control(os, "continue")?,
+            "debug.pause" => self.debug_control(os, "pause")?,
+            "debug.step-over" => self.debug_control(os, "next")?,
+            "debug.step-in" => self.debug_control(os, "step-in")?,
+            "debug.step-out" => self.debug_control(os, "step-out")?,
+            "debug.stop" => self.debug_control(os, "stop")?,
+            "debug.restart" => self.debug_control(os, "restart")?,
             "debug.toggle-breakpoint" => {
                 let (path, line) = self.debug_caret(os)?;
                 self.toggle_breakpoint(Path::new(&path_text::decode(&path)), line);
             }
             "debug.run-to-cursor" => {
-                let session = self.debug_session()?;
+                let session = self.debug_session(os)?;
                 let (path, line) = self.debug_caret(os)?;
                 let params = json!({ "session": session, "path": path, "line": line });
                 ask!(
                     self,
+                    root.clone(),
                     Value,
                     "debug/run-to-cursor",
                     params,
@@ -884,7 +989,7 @@ impl App {
                 );
             }
             "debug.bp-save" => {
-                let Some(d) = self.debugger.as_mut() else {
+                let Some(d) = self.debugger.get_mut(&root) else {
                     return Ok(Changed::Nothing);
                 };
                 let Some((id, _)) = d.editing.take() else {
@@ -898,17 +1003,17 @@ impl App {
                     "hit": self.engine.peek(hit),
                     "log": self.engine.peek(log),
                 });
-                self.debug_breakpoint(op);
+                self.debug_breakpoint(&root, op);
                 // the list comes back with the new words
-                self.debug_state();
+                self.debug_state(&root);
             }
             "debug.bp-cancel" => {
-                if let Some(d) = self.debugger.as_mut() {
+                if let Some(d) = self.debugger.get_mut(&root) {
                     d.editing = None;
                 }
             }
             "debug.function-add" => {
-                let Some(d) = self.debugger.as_ref() else {
+                let Some(d) = self.debugger.get(&root) else {
                     return Ok(Changed::Nothing);
                 };
                 let (field, name) = (d.function, self.engine.peek(d.function));
@@ -917,15 +1022,13 @@ impl App {
                 }
                 self.engine
                     .write(Origin::Model, |w| field.set(w, String::new()));
-                self.debug_breakpoint(json!({ "op": "add-function", "name": name.trim() }));
+                self.debug_breakpoint(&root, json!({ "op": "add-function", "name": name.trim() }));
             }
             "debug.trust" => {
-                let Some(d) = self.debugger.as_ref() else {
-                    return Ok(Changed::Nothing);
-                };
-                let params = json!({ "path": path_text::encode(&d.root), "trusted": true });
+                let params = json!({ "path": path_text::encode(&root), "trusted": true });
                 ask!(
                     self,
+                    root.clone(),
                     Value,
                     "agents/trust-folder",
                     params,
@@ -934,16 +1037,16 @@ impl App {
                 );
             }
             "debug.ask-ok" => {
-                let Some(d) = self.debugger.as_ref() else {
+                let Some(d) = self.debugger.get(&root) else {
                     return Ok(Changed::Nothing);
                 };
                 let (field, words) = (d.answer, self.engine.peek(d.answer));
                 self.engine
                     .write(Origin::Model, |w| field.set(w, String::new()));
-                self.debug_answer(words);
+                self.debug_answer(&root, words);
             }
             "debug.ask-cancel" => {
-                if let Some(d) = self.debugger.as_mut() {
+                if let Some(d) = self.debugger.get_mut(&root) {
                     d.data.asking = None;
                     d.pending = None;
                 }
@@ -952,7 +1055,7 @@ impl App {
             "debug.code-later" => self.move_code(1),
             "debug.code-again" => self.move_code(0),
             "debug.watch-add" => {
-                let Some(d) = self.debugger.as_ref() else {
+                let Some(d) = self.debugger.get(&root) else {
                     return Ok(Changed::Nothing);
                 };
                 let (field, expr) = (d.watch, self.engine.peek(d.watch));
@@ -964,6 +1067,7 @@ impl App {
                     .write(Origin::Model, |w| field.set(w, String::new()));
                 ask!(
                     self,
+                    root.clone(),
                     DebugWatchList,
                     "debug/watch",
                     params,
@@ -972,8 +1076,8 @@ impl App {
                 );
             }
             "debug.evaluate" => {
-                let session = self.debug_session()?;
-                let Some(d) = self.debugger.as_ref() else {
+                let session = self.debug_session(os)?;
+                let Some(d) = self.debugger.get(&root) else {
                     return Ok(Changed::Nothing);
                 };
                 let (field, expr) = (d.eval, self.engine.peek(d.eval));
@@ -985,6 +1089,7 @@ impl App {
                     .write(Origin::Model, |w| field.set(w, String::new()));
                 ask!(
                     self,
+                    root.clone(),
                     DebugEvaluated,
                     "debug/evaluate",
                     params,
@@ -998,7 +1103,7 @@ impl App {
             }
             _ => return Ok(Changed::Nothing),
         }
-        self.sync_debugger();
+        self.sync_debugger(&root);
         Ok(self.all_dirty())
     }
 
@@ -1006,17 +1111,17 @@ impl App {
     pub(crate) fn debug_press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
         // the row under the press, made again from what the view holds
         let row = arg.and_then(|a| {
-            let d = self.debugger.as_ref()?;
+            let d = self.root_at(os).and_then(|r| self.debugger.get(r))?;
             let id = d.shown.iter().find(|(_, o)| o.erase() == a)?.0;
             rows::plan(&d.data).into_iter().find(|r| r.id == id)
         });
         let done = match (id, row) {
             ("debug.open-row", Some(row)) => self.debug_open_row(os, row),
-            ("debug.remove-row", Some(row)) => self.debug_remove_row(row),
-            ("debug.edit-row", Some(row)) => self.debug_edit_row(row),
+            ("debug.remove-row", Some(row)) => self.debug_remove_row(os, row),
+            ("debug.edit-row", Some(row)) => self.debug_edit_row(os, row),
             ("debug.heap-row", Some(row)) => self.debug_graph_row(os, row),
-            ("debug.pin-row", Some(row)) => self.debug_pin(row),
-            ("debug.install-row", Some(row)) => self.debug_install(row),
+            ("debug.pin-row", Some(row)) => self.debug_pin(os, row),
+            ("debug.install-row", Some(row)) => self.debug_install(os, row),
             ("debug.memory-row", Some(row)) => self.debug_code_row(os, row, true),
             ("debug.code-row", Some(row)) => self.debug_code_row(os, row, false),
             _ => self.debug_command(os, id),
@@ -1026,7 +1131,7 @@ impl App {
 
     /// The objects that ROW's local, or the locals of its scope, reach, in the page.
     fn debug_graph_row(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
-        let session = self.debug_session()?;
+        let session = self.debug_session(os)?;
         let locals = row.kind == "scope";
         let place = code::Place {
             what: code::What::Graph,
@@ -1044,10 +1149,14 @@ impl App {
     }
 
     /// The run of ROW is kept past its time, or not any more.
-    fn debug_pin(&mut self, row: Row) -> villa::Result<Changed> {
+    fn debug_pin(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+        let Some(root) = self.debug_root(os) else {
+            return Ok(Changed::Nothing);
+        };
         let params = json!({ "run": row.path, "pinned": !row.current });
         ask!(
             self,
+            root.clone(),
             Value,
             "debug/run/pin",
             params,
@@ -1055,13 +1164,13 @@ impl App {
             DebugMsg::Done
         );
         // the hub does the calls of one connection in their order: the list has the change
-        self.debug_runs();
+        self.debug_runs(&root);
         Ok(Changed::Nothing)
     }
 
     /// The memory (MEMORY) or the machine code that ROW stands at, in the page.
     fn debug_code_row(&mut self, os: u64, row: Row, memory: bool) -> villa::Result<Changed> {
-        let session = self.debug_session()?;
+        let session = self.debug_session(os)?;
         let place = code::Place {
             what: if memory {
                 code::What::Memory
@@ -1078,8 +1187,11 @@ impl App {
     }
 
     /// The fields of ROW's breakpoint stand under the list, filled with what it has.
-    fn debug_edit_row(&mut self, row: Row) -> villa::Result<Changed> {
-        let Some(d) = self.debugger.as_mut() else {
+    fn debug_edit_row(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+        let Some(root) = self.debug_root(os) else {
+            return Ok(Changed::Nothing);
+        };
+        let Some(d) = self.debugger.get_mut(&root) else {
             return Ok(Changed::Nothing);
         };
         let held = d.data.breakpoints.get(&row.path).and_then(|list| {
@@ -1098,17 +1210,21 @@ impl App {
             held_condition.set(w, condition);
             held_log.set(w, log);
         });
-        self.sync_debugger();
+        self.sync_debugger(&root);
         Ok(self.all_dirty())
     }
 
-    fn debug_remove_row(&mut self, row: Row) -> villa::Result<Changed> {
+    fn debug_remove_row(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+        let Some(root) = self.debug_root(os) else {
+            return Ok(Changed::Nothing);
+        };
         match row.kind.as_str() {
             "watch" => {
-                if let Some(d) = self.debugger.as_ref() {
+                if let Some(d) = self.debugger.get(&root) {
                     let params = d.params(json!({ "op": "remove", "index": row.num }));
                     ask!(
                         self,
+                        root.clone(),
                         DebugWatchList,
                         "debug/watch",
                         params,
@@ -1117,9 +1233,9 @@ impl App {
                     );
                 }
             }
-            "bp" => self.debug_breakpoint(json!({ "op": "remove", "id": row.num })),
+            "bp" => self.debug_breakpoint(&root, json!({ "op": "remove", "id": row.num })),
             "fn" => {
-                self.debug_breakpoint(json!({ "op": "remove-function", "name": row.name }));
+                self.debug_breakpoint(&root, json!({ "op": "remove-function", "name": row.name }));
             }
             _ => {}
         }
@@ -1127,7 +1243,10 @@ impl App {
     }
 
     fn debug_open_row(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
-        let Some(d) = self.debugger.as_mut() else {
+        let Some(root) = self.debug_root(os) else {
+            return Ok(Changed::Nothing);
+        };
+        let Some(d) = self.debugger.get_mut(&root) else {
             return Ok(Changed::Nothing);
         };
         match row.kind.as_str() {
@@ -1155,6 +1274,7 @@ impl App {
                         json!({ "session": session, "epoch": epoch, "reference": reference });
                     ask!(
                         self,
+                        root.clone(),
                         DebugChildList,
                         "debug/children",
                         params,
@@ -1164,10 +1284,11 @@ impl App {
                 }
             }
             "frame" => {
-                let session = self.debug_session()?;
+                let session = self.debug_session(os)?;
                 let params = json!({ "session": session, "frame": row.num });
                 ask!(
                     self,
+                    root.clone(),
                     Value,
                     "debug/select",
                     params,
@@ -1193,16 +1314,17 @@ impl App {
                     });
                 if let Some(op) = op {
                     // the answer names no file: the lists are read again when it comes
-                    self.debug_breakpoint(op);
+                    self.debug_breakpoint(&root, op);
                 }
             }
-            "choice" | "process" => self.debug_answer(row.path),
+            "choice" | "process" => self.debug_answer(&root, row.path),
             "run" if row.open => d.data.run_stops = None,
             "run" => {
                 let run = row.path;
                 let params = json!({ "run": run });
                 ask!(
                     self,
+                    root.clone(),
                     DebugRunView,
                     "debug/run/get",
                     params,
@@ -1226,7 +1348,7 @@ impl App {
             }
             _ => {}
         }
-        self.sync_debugger();
+        self.sync_debugger(&root);
         Ok(self.all_dirty())
     }
 }

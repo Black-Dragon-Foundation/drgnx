@@ -263,8 +263,9 @@ impl App {
         let doc = shown.and_then(|(tab, _)| self.doc_of_tab(tab));
         let path = shown.and_then(|(tab, _)| self.path_of_tab(tab));
         let unsaved = path.is_some_and(|path| self.unsaved_paths().contains(&path));
-        let known = self.held.get(&self.engine).is_some();
-        let index = self.held.shown(&mut self.engine);
+        let held = self.index_at(os);
+        let known = held.get(&self.engine).is_some();
+        let index = held.shown(&mut self.engine);
         let ask = doc.and_then(|doc| self.file_ask(doc));
         let docs = self.docs.docs();
         let me = docs.user_writer();

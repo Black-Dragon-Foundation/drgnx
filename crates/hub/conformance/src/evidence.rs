@@ -64,11 +64,20 @@ fn evidence_sources(b: &saman::Blocking, root: &Path) -> Vec<(String, PathBuf)> 
             out.push((n.into_owned(), p));
         }
     }
-    let hub = root.join("state").join("drgnx").join("hub");
-    let mut logs = vec![("hub-log".to_string(), hub.join("log"))];
-    for service in list(&hub.join("service")) {
-        let name = service.file_name().unwrap_or_default().to_string_lossy();
-        logs.push((format!("service-{name}"), service));
+    // the row's hub, and each hub that a command of the row rooted in a folder of ROOT (a recording's)
+    let mut hubs = vec![(String::new(), root.to_path_buf())];
+    for dir in list(root) {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        hubs.push((format!("{name}-"), dir.clone()));
+    }
+    let mut logs = Vec::new();
+    for (under, at) in hubs {
+        let hub = at.join("state").join("drgnx").join("hub");
+        logs.push((format!("{under}hub-log"), hub.join("log")));
+        for service in list(&hub.join("service")) {
+            let name = service.file_name().unwrap_or_default().to_string_lossy();
+            logs.push((format!("{under}service-{name}"), service));
+        }
     }
     for (of, dir) in logs {
         for p in list(&dir) {

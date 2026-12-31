@@ -207,7 +207,7 @@ impl Hub {
         method: &str,
         params: &P,
         deadline: Duration,
-    ) -> impl Future<Output = villa::Result<R>> + Send + 'static
+    ) -> impl Future<Output = villa::Result<R>> + Send + 'static + use<P, R>
     where
         P: Serialize,
         R: DeserializeOwned + Send + 'static,

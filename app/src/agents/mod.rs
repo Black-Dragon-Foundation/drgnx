@@ -33,7 +33,7 @@ mod view;
 mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use erindi::Delivery;
@@ -303,35 +303,53 @@ fn follow(link: &Link) -> saman::Task<()> {
 }
 
 impl App {
-    /// The agents of the open projects are followed; those of the ones before them are not any more.
-    pub(crate) fn open_agents(&mut self) {
-        self.close_chats();
-        self.close_starts();
-        self.close_shelves();
-        self.close_drafts();
-        self.team.expect.clear();
-        self.team.feeds.clear();
-        self.team.watch = None;
-        self.team.sent.clear();
-        self.team.gone.clear();
-        self.team.raised.clear();
-        self.team.told.clear();
+    /// The agents of the open projects are followed; those of a project that no window holds are not any more. CHANGED
+    /// are the windows that show another project now: their conversations, start forms and pages of earlier
+    /// conversations let go of what was of the one before. Those of the other windows stay as they are.
+    pub(crate) fn open_agents(&mut self, changed: &[u64]) {
+        let held: BTreeSet<PathBuf> = self.open_projects.roots().map(Path::to_path_buf).collect();
+        // the drafts of a project that goes: of its agents, and the first message of its start form
+        let feeds = self.team.feeds.iter();
+        let gone: BTreeSet<String> = feeds
+            .filter(|(root, _)| !held.contains(*root))
+            .flat_map(|(root, feed)| {
+                let new = format!("{}{}", start::NEW, root.display());
+                feed.rows().map(|r| r.id.clone()).chain([new])
+            })
+            .collect();
+        self.team.feeds.retain(|root, _| held.contains(root));
+        let none_stays = self.team.feeds.is_empty();
+        self.close_chats(changed);
+        self.close_starts(changed, &held);
+        self.close_shelves(changed);
+        self.close_drafts((!none_stays).then_some(&gone));
+        for os in changed {
+            self.team.expect.remove(os);
+        }
+        if none_stays {
+            self.team.sent.clear();
+            self.team.gone.clear();
+            self.team.raised.clear();
+            self.team.told.clear();
+        }
         self.team.counted = None;
         self.team.revision += 1;
         let Some(link) = self.link.clone() else {
+            self.team.watch = None;
             return;
         };
         let connection = link.connection_of_a_call();
-        for root in self.open_projects.roots() {
-            let root = root.to_path_buf();
-            self.team
-                .feeds
-                .insert(root.clone(), Feed::new(root, connection));
+        for root in held {
+            let feed = self.team.feeds.entry(root.clone());
+            feed.or_insert_with(|| Feed::new(root, connection));
         }
         if self.team.feeds.is_empty() {
+            self.team.watch = None;
             return;
         }
-        self.team.watch = Some(follow(&link));
+        if self.team.watch.is_none() {
+            self.team.watch = Some(follow(&link));
+        }
         self.ask_agents();
     }
 

@@ -21,7 +21,7 @@ pub enum Msg {
     /// What the hub said to Source Control (`app::scm`).
     Scm(Box<(std::path::PathBuf, crate::scm::ScmMsg)>),
     /// What the hub said to Run and Debug (`app::debug`).
-    Debug(Box<crate::debug::DebugMsg>),
+    Debug(Box<(std::path::PathBuf, crate::debug::DebugMsg)>),
     /// What the hub said of the extensions (`app::extensions`).
     Extensions(Box<crate::extensions::ExtMsg>),
     /// What the hub answered to a settings page.
@@ -105,8 +105,8 @@ pub enum Msg {
     Packs,
     /// The hub's rows of the packs, of the read of this number.
     PackRows(u64, Box<Vec<runstav::methods::packs::PackRow>>),
-    /// The value of `packs.do-not-ask`, of the read of this number.
-    Refused(u64, Box<serde_json::Value>),
+    /// The value of `packs.do-not-ask` for the project at this folder (empty: no project), of the read of this number.
+    Refused(u64, std::path::PathBuf, Box<serde_json::Value>),
     /// The tab size of the project at this folder (`app::project_values`).
     ProjectTab(std::path::PathBuf, Box<serde_json::Value>),
     Files(Box<crate::quick::Told>),

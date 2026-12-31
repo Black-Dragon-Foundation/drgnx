@@ -6,7 +6,7 @@ use serde_json::json;
 use std::path::Path;
 
 use crate::common;
-use crate::explorer::Wire;
+use crate::explorer::{Wire, until};
 use crate::pane::until_app;
 use crate::pieces::stored;
 
@@ -25,6 +25,21 @@ fn png_file(wide: u32, high: u32, pixels: bool) -> Vec<u8> {
             let data = vec![128; (wide * high * 3) as usize];
             writer.write_image_data(&data).unwrap();
         }
+    }
+    out
+}
+
+/// A PNG file of WIDE by HIGH black and white pixels, whole: it takes little room, and it has more pixels than a page
+/// shows.
+fn big_png(wide: u32, high: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, wide, high);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::One);
+        let mut writer = encoder.write_header().unwrap();
+        let data = vec![0; (wide.div_ceil(8) * high) as usize];
+        writer.write_image_data(&data).unwrap();
     }
     out
 }
@@ -105,7 +120,7 @@ fn a_file_over_a_limit_or_broken_says_why() {
         broken.truncate(12);
         put(b, &proj, "broken.png", broken);
         put(b, &proj, "large.png", vec![0; (32 << 20) + 1]);
-        put(b, &proj, "wide.png", png_file(8_000, 6_000, false));
+        put(b, &proj, "wide.png", big_png(8_000, 6_000));
         app.press(1, "view.as-page", None);
         let want = [
             ("broken.png", "The file is broken."),
@@ -131,11 +146,17 @@ fn a_picture_is_not_read_while_the_hub_is_away_and_is_asked_for_again() {
     with_page(ONE, "normal", |b, rt, _, stub, app| {
         stub.hold("files/private");
         app.press(1, "view.as-page", None);
-        let seen = std::cell::RefCell::new(&mut *stub);
-        until_app(b, rt, app, |app: &mut App| {
+        for _ in 0..2 {
             common::turn(app, b, 1);
             common::draw(app, b, 1);
-            asked_about(&mut seen.borrow_mut(), "pic.png")
+        }
+        // the hub does not answer, so no answer wakes the app: the stub waits for the question
+        rt.block_on(async {
+            while !until(stub, "files/private")
+                .await
+                .to_string()
+                .contains("pic.png")
+            {}
         });
         let unread = vec![("pic.png".to_owned(), String::new())];
         assert_eq!(app.page_pictures(1), unread);

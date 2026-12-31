@@ -98,7 +98,8 @@ fn renders_at_s1_and_s2(n: usize) {
                 let narrow = ["unkept", "notsaved", "strip", "drawer", "pack", "rulespage"]
                     .iter()
                     .any(|s| name.contains(&format!("-{s}-narrow")))
-                    || name.starts_with("settings-page-narrow");
+                    || name.starts_with("settings-page-narrow")
+                    || name.starts_with("work-tree-narrow");
                 // the question about a forgotten text has a small window in its picture
                 let (wide, high) = if narrow {
                     (640, 900)
@@ -180,7 +181,7 @@ fn renders_at_s1_and_s2(n: usize) {
                 .any(|p| name.starts_with(p))
                 {
                     4
-                } else if ["explorer", "file", "goto-line", "work", "markdown-page", "cards"]
+                } else if ["explorer", "file", "goto-line", "work", "markdown-page", "markdown-pictures", "cards"]
                     .iter()
                     .any(|p| name.starts_with(p))
                     // the closed Explorer: the file and the panel

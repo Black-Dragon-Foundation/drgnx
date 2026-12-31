@@ -4,7 +4,7 @@
 //! setting `packs.do-not-ask`, and the editor keeps only the last answer of the hub.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::methods::packs::{PackList, PackRow, PackState};
@@ -31,8 +31,8 @@ const INSTALL: Duration = Duration::from_secs(600);
 pub(crate) struct Offers {
     /// The hub's rows, by pack name; none while the hub did not answer. The hub is their one writer.
     pub(crate) rows: Option<BTreeMap<String, PackRow>>,
-    /// The packs that the setting says not to ask about, in the open project.
-    pub(crate) refused: BTreeSet<String>,
+    /// The packs that the setting says not to ask about, by the root of the project (empty: no project).
+    pub(crate) refused: BTreeMap<PathBuf, BTreeSet<String>>,
     /// The packs that the user said no to for a file outside the open project: for this session only.
     here: BTreeSet<String>,
     /// The packs that the user closed the question of with "Not now": asked again at the next start of the editor.
@@ -121,11 +121,21 @@ impl App {
         let rows = link
             .hub()
             .call::<_, PackList>("packs/list", &json!({}), DEADLINE);
-        let mut params = json!({ "key": REFUSED });
-        if let Some(project) = self.open_projects.shown() {
-            params["project"] = json!(project.root().to_string_lossy());
+        let mut roots: Vec<PathBuf> = self.open_projects.roots().map(Path::to_path_buf).collect();
+        if roots.is_empty() {
+            roots.push(PathBuf::new());
         }
-        let refused = link.hub().call::<_, Got>("settings/get", &params, DEADLINE);
+        let refused: Vec<_> = roots
+            .into_iter()
+            .map(|root| {
+                let mut params = json!({ "key": REFUSED });
+                if !root.as_os_str().is_empty() {
+                    params["project"] = json!(root.to_string_lossy());
+                }
+                let got = link.hub().call::<_, Got>("settings/get", &params, DEADLINE);
+                (root, got)
+            })
+            .collect();
         let link = link.clone();
         let pool = link.pool().clone();
         pool.spawn("app:packs-read", async move {
@@ -133,9 +143,11 @@ impl App {
                 Ok(list) => link.tell(Msg::PackRows(number, Box::new(list.packs))),
                 Err(e) => tracing::warn!("the packs were not read: {e}"),
             }
-            match refused.await {
-                Ok(got) => link.tell(Msg::Refused(number, Box::new(got.value))),
-                Err(e) => tracing::warn!("{REFUSED} was not read: {e}"),
+            for (root, got) in refused {
+                match got.await {
+                    Ok(got) => link.tell(Msg::Refused(number, root, Box::new(got.value))),
+                    Err(e) => tracing::warn!("{REFUSED} was not read: {e}"),
+                }
             }
         })
         .detach("a read ends with the hub's answer");
@@ -161,17 +173,25 @@ impl App {
     }
 
     /// The value of the setting of the read NUMBER; whether it changed what the editor knows.
-    pub(crate) fn refused_came(&mut self, number: u64, value: &Value) -> bool {
+    pub(crate) fn refused_came(&mut self, number: u64, root: &Path, value: &Value) -> bool {
         if number != self.offers.reads {
             return false;
         }
         let names = value.as_array().into_iter().flatten();
-        let refused = names
+        let refused: BTreeSet<String> = names
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect();
-        let changed = self.offers.refused != refused;
-        self.offers.refused = refused;
-        changed
+        if self.refused_of(Some(root)) == refused {
+            return false;
+        }
+        self.offers.refused.insert(root.to_path_buf(), refused);
+        true
+    }
+
+    /// The packs that are not asked about in the project at ROOT; none: in no project.
+    pub(crate) fn refused_of(&self, root: Option<&Path>) -> BTreeSet<String> {
+        let root = root.unwrap_or_else(|| Path::new(""));
+        self.offers.refused.get(root).cloned().unwrap_or_default()
     }
 
     /// The question about the pack of the language of the document DOC, the file PATH.
@@ -186,7 +206,8 @@ impl App {
         }
         let limit = self.settings().get::<i64>("view.highlight-above");
         let limit = limit.map_or(0, |n| u64::try_from(n).unwrap_or(0));
-        let refused = self.offers.refused.contains(&language)
+        let project = self.open_projects.holding(path).map(|p| p.root());
+        let refused = self.refused_of(project).contains(&language)
             || self.offers.later.contains(&language)
             || (!self.in_project(path) && self.offers.here.contains(&language));
         strip_of(rows.get(&language)?, &manifest.name, refused, size > limit)
@@ -268,17 +289,19 @@ impl App {
         self.save_refused(project, [name].into())
     }
 
-    /// Do not ask about NAMES in the open project.
-    pub(crate) fn refuse_languages(&mut self, names: BTreeSet<String>) -> villa::Result<()> {
-        let project = self.open_projects.shown();
-        let project = project.ok_or_else(|| villa::Error::refused("No project is open."))?;
-        let project = project.root().to_string_lossy().into_owned();
-        self.save_refused(project, names)
+    /// Do not ask about NAMES in the project at ROOT.
+    pub(crate) fn refuse_languages(
+        &mut self,
+        root: Option<&Path>,
+        names: BTreeSet<String>,
+    ) -> villa::Result<()> {
+        let root = root.ok_or_else(|| villa::Error::refused("No project is open."))?;
+        self.save_refused(root.to_string_lossy().into_owned(), names)
     }
 
     fn save_refused(&mut self, project: String, mut names: BTreeSet<String>) -> villa::Result<()> {
         let link = self.ready_link()?;
-        names.extend(self.offers.refused.iter().cloned());
+        names.extend(self.refused_of(Some(Path::new(&project))));
         let params =
             json!({"key": REFUSED, "value": names, "level": "project-local", "project": project});
         let call = link

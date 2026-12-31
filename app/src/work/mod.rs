@@ -226,6 +226,8 @@ struct Surface {
     asking: Option<Asking>,
     refused: String,
     undo: Vec<Undo>,
+    /// What it shows is from the run before, and its tasks are not read yet: one that is gone is said.
+    back: bool,
     /// Another number after each change of what this surface holds.
     version: u64,
     /// What the models were made from: the revision of the feed, the agents that ask, the version and the filter.
@@ -274,6 +276,16 @@ impl Surface {
         self.selected.clone_from(&kept.chosen);
         self.root.clone_from(&kept.root);
         self.open = kept.open.iter().cloned().collect();
+        self.back = true;
+        self.version += 1;
+    }
+
+    /// The task or the project that it showed is not there: it shows the board, and SAYS so.
+    fn lost(&mut self, says: &str) {
+        (self.selected, self.root, self.detail) = (None, None, false);
+        self.board = true;
+        says.clone_into(&mut self.refused);
+        self.back = false;
         self.version += 1;
     }
 }
@@ -357,6 +369,7 @@ impl Work {
             refused: String::new(),
             undo: Vec::new(),
             version: 0,
+            back: false,
             made: None,
             head: HeadData::default(),
             cards: Vec::new(),
@@ -746,6 +759,11 @@ impl App {
         };
         let words = self.engine.peek(s.core.words);
         let typed = s.asking.as_ref().map(|_| self.engine.peek(s.core.entry));
+        // the left panel is of no one project: only a tab says what it lost
+        let tab = !is_panel(key);
+        if tab && s.back && self.has_no_folder(s.os) {
+            s.lost("The folder of this project is not there, so this is its empty board.");
+        }
         let root = s.of.clone().unwrap_or_default();
         let tasks = self.work.projects.get(&root);
         let feed = tasks.and_then(|t| t.feed.as_ref());
@@ -766,6 +784,13 @@ impl App {
         s.made = Some(stamp);
         let empty = Tree::default();
         let tree = feed.map_or(&empty, |f| &f.tree);
+        if tab && s.back && feed.is_some_and(|f| f.read) {
+            let gone = |id: &Option<String>| id.as_deref().is_some_and(|id| tree.get(id).is_none());
+            if gone(&s.selected) || gone(&s.root) {
+                s.lost("The task that this tab showed is gone, so it shows the board.");
+            }
+            s.back = false;
+        }
         if s.selected
             .as_deref()
             .is_some_and(|id| tree.get(id).is_none())
@@ -1294,7 +1319,7 @@ impl App {
                 None => s.root = None,
             },
             "work.enter" => {
-                if key == PANEL {
+                if is_panel(key) {
                     open_tab = target.is_some();
                 } else {
                     s.detail = target.is_some();
@@ -1322,7 +1347,7 @@ impl App {
                     s.open
                         .extend(tree.above(task).into_iter().map(str::to_owned));
                     (s.root, s.selected) = (None, Some(task.clone()));
-                    s.detail = key != PANEL;
+                    s.detail = !is_panel(key);
                 }
             }
             "work.filter" => {

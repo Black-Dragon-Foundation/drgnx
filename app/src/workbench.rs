@@ -458,7 +458,9 @@ impl App {
         .map_err(|r| villa::Error::internal(format!("A window could not start: {r}")))?;
         self.workbench.write(&mut self.engine, &snap, &changes);
         self.wins.insert(id, win);
+        self.open_projects.join(id);
         self.install_scm();
+        self.install_debugger();
         // the window has its Explorer before its documents name it
         if self.sync_explorers() {
             self.explorer_step();
@@ -497,6 +499,7 @@ impl App {
         // the layout forgets the window and its tabs; the places of the run have them already. The last one stays: the
         // editor ends
         let place = self.wins.remove(&id);
+        self.open_projects.leave(id);
         if !self.wins.is_empty() {
             self.sync_explorers();
         }
@@ -972,7 +975,7 @@ impl App {
         let words = self.hub_state.words(&self.engine);
         let (hub, tone) = (words.segment, words.tone);
         let index = self
-            .held
+            .index_at(os)
             .get(&self.engine)
             .map(|v| format!("index {}", v.state.name()))
             .unwrap_or_default();
@@ -993,7 +996,9 @@ impl App {
         };
         let on = match empty {
             true => Default::default(),
-            false => self.branch.clone(),
+            false => self
+                .state_at(os)
+                .map_or_else(Default::default, |s| s.branch.clone()),
         };
         ChromeParts {
             title: TitleRow {
@@ -1215,8 +1220,10 @@ impl App {
             self.keys_to(os, tab);
         }
         // the configurations follow the language of the open file
-        if place == crate::debug::DOC {
-            self.debug_read();
+        if place == crate::debug::DOC
+            && let Some(root) = self.root_at(os).map(std::path::Path::to_path_buf)
+        {
+            self.debug_read(&root);
         }
         Ok(self.all_dirty())
     }
@@ -1350,7 +1357,7 @@ impl App {
             }
             // the index's buttons: the same commands as the palette's
             "index.pause" | "index.resume" | "index.stop" | "index.delete" => {
-                match self.index_command(id) {
+                match self.index_command(os, id) {
                     Ok(_) => Changed::Nothing,
                     Err(e) => self.command_failed(id, &e),
                 }
@@ -1606,12 +1613,14 @@ impl App {
     /// test.
     #[doc(hidden)]
     pub fn made_branch(&mut self, name: &str, ahead: u32, behind: u32) {
-        self.branch = runstav::methods::explorer::Head {
+        let head = runstav::methods::explorer::Head {
             branch: Some(name.to_owned()),
             commit: None,
             ahead,
             behind,
         };
+        let root = self.root_here().map(Path::to_path_buf).unwrap_or_default();
+        self.branch_came(&root, head);
         self.sync_chrome();
         self.all_dirty();
     }
