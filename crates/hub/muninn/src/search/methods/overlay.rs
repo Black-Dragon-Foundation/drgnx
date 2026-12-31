@@ -418,7 +418,9 @@ impl Hub {
         answer
             .hits
             .sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
-        answer.hits.truncate(eq.limit);
+        if hrafn::exact::cut_to(&mut answer.hits, eq.limit) {
+            answer.complete = false;
+        }
         Ok(())
     }
 }

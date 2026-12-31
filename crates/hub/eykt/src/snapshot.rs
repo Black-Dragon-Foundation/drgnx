@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod sizes;
+pub use sizes::{Sizes, size};
+
 /// What [`prune`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pruned {
@@ -1540,25 +1543,6 @@ pub fn restore_into(
     Ok(r)
 }
 
-/// Bytes under DIR (files only).
-fn size_of(b: &saman::Blocking, dir: &Path) -> u64 {
-    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
-        return 0;
-    };
-    rd.flatten()
-        .map(|e| match e.metadata() {
-            Ok(m) if m.is_dir() => size_of(b, &e.path()),
-            Ok(m) => m.len(),
-            Err(_) => 0,
-        })
-        .sum()
-}
-
-/// The size of REPOS together.
-pub fn size(b: &saman::Blocking, repos: &[PathBuf]) -> u64 {
-    repos.iter().map(|r| size_of(b, r)).sum()
-}
-
 /// Every index of REPO goes: after a collection one can name objects that are gone, and then `git add` does not read
 /// an unchanged file again and no tree of that index is written any more. An index only saves work; the next take
 /// makes it.
@@ -1579,12 +1563,37 @@ fn drop_indexes(b: &saman::Blocking, repo: &Path) {
 /// running session's refs are never removed: over the cap with no finished session left answers [`Pruned::Stop`].  While
 /// another prune of the folder runs, and while a repository stays busy, nothing is decided ([`Pruned::Fits`]): the next
 /// edit asks again.
-pub fn prune(b: &saman::Blocking, repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
-    prune_in(b, repos, (cap, finished), COLLECT_WITHIN, &mut |at| {
-        if let PruneAt::Collecting(repo) = at {
-            tracing::debug!("collecting checkpoints {}", repo.display());
-        }
-    })
+pub fn prune(
+    b: &saman::Blocking,
+    sizes: &mut Sizes,
+    repos: &[PathBuf],
+    cap: u64,
+    finished: &[String],
+) -> Pruned {
+    prune_sized(
+        b,
+        sizes,
+        repos,
+        (cap, finished),
+        COLLECT_WITHIN,
+        &mut |at| {
+            if let PruneAt::Collecting(repo) = at {
+                tracing::debug!("collecting checkpoints {}", repo.display());
+            }
+        },
+    )
+}
+
+/// [`prune_sized`] with nothing measured before.
+#[cfg(test)]
+fn prune_in(
+    b: &saman::Blocking,
+    repos: &[PathBuf],
+    limits: (u64, &[String]),
+    within: Duration,
+    at: &mut dyn FnMut(PruneAt<'_>),
+) -> Pruned {
+    prune_sized(b, &mut Sizes::default(), repos, limits, within, at)
 }
 
 /// Where a prune is, for a test that forces an order.
@@ -1623,14 +1632,15 @@ fn collect(
     all
 }
 
-fn prune_in(
+fn prune_sized(
     b: &saman::Blocking,
+    sizes: &mut Sizes,
     repos: &[PathBuf],
     (cap, finished): (u64, &[String]),
     within: Duration,
     at: &mut dyn FnMut(PruneAt<'_>),
 ) -> Pruned {
-    if size(b, repos) <= cap {
+    if sizes.of(b, repos) <= cap {
         return Pruned::Fits;
     }
     at(PruneAt::Measured);
@@ -1641,7 +1651,7 @@ fn prune_in(
         return Pruned::Fits;
     };
     // the size is read again with the claim: an earlier prune may have made room since
-    if size(b, repos) <= cap {
+    if sizes.of(b, repos) <= cap {
         return Pruned::Fits;
     }
     let mut gone = Vec::new();
@@ -1698,7 +1708,7 @@ fn prune_in(
         gone.push(sid.clone());
         // one that is left out keeps its space: no more sessions go for it now
         let all = collect(b, repos, within, at);
-        if !all || size(b, repos) <= cap {
+        if !all || sizes.of(b, repos) <= cap {
             return Pruned::Freed(gone);
         }
     }
@@ -1706,7 +1716,7 @@ fn prune_in(
         return Pruned::Stop;
     }
     // what an earlier prune removed and could not collect
-    if !collect(b, repos, within, at) || size(b, repos) <= cap {
+    if !collect(b, repos, within, at) || sizes.of(b, repos) <= cap {
         Pruned::Fits
     } else {
         Pruned::Stop
@@ -1972,6 +1982,11 @@ mod tests {
         .unwrap();
     }
 
+    /// [`super::prune`] with nothing measured before.
+    fn prune(b: &saman::Blocking, repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
+        super::prune(b, &mut Sizes::default(), repos, cap, finished)
+    }
+
     /// A checkpoints folder under D with one step of each of SIDS, each with 60 000 bytes of its own, in a worktree per
     /// sid; the repositories in the order of SIDS.
     fn folder_of(b: &saman::Blocking, d: &Path, sids: &[&str]) -> (Checkpoints, Vec<PathBuf>) {
@@ -2017,6 +2032,33 @@ mod tests {
             let (root, repos) = folder_of(b, d.path(), &["live"]);
             let _running = eitri::claim::take_alone(b, &root.join(PRUNING)).unwrap();
             assert_eq!(prune(b, &repos, 1_000, &[]), Pruned::Fits);
+        })
+        .unwrap();
+    }
+
+    /// A measure after a change looks at the files of the changed folder only, not at every object again.
+    #[test]
+    fn a_second_measure_looks_only_at_what_changed() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let folders: Vec<PathBuf> = (0..20).map(|i| d.path().join(format!("{i:02}"))).collect();
+            for f in &folders {
+                eitri::fs::create_dir_all(b, f).unwrap();
+                for n in 0..50 {
+                    eitri::fs::write(b, f.join(format!("o{n}")), b"1234").unwrap();
+                }
+            }
+            let repos = [d.path().to_path_buf()];
+            let mut sizes = Sizes::default();
+            assert_eq!(sizes.of(b, &repos), 4_000);
+            assert_eq!(sizes.looked(), 1_000);
+            assert_eq!(sizes.of(b, &repos), 4_000);
+            assert_eq!(sizes.looked(), 1_000, "nothing changed");
+            eitri::fs::write(b, folders[3].join("new"), b"12345678").unwrap();
+            assert_eq!(sizes.of(b, &repos), 4_008);
+            assert_eq!(sizes.looked(), 1_051, "one folder was listed again");
+            eitri::fs::remove_file(b, folders[3].join("new")).unwrap();
+            assert_eq!(sizes.of(b, &repos), 4_000);
         })
         .unwrap();
     }

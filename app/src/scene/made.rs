@@ -788,6 +788,7 @@ pub(super) fn explorer(app: &mut App, name: &str) {
             state,
             files: 1_248,
             chunks: 9_310,
+            gaps: String::new(),
             version: None,
         },
     );

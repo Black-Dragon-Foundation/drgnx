@@ -212,7 +212,9 @@ a generated file that large (the wire's `methods.json`) is found through its sou
   order, then the ranked hits.
 - `text` and `regex` (the regex crate's syntax; a `\n` in it lets a match span lines): every match and nothing else.
   The list is complete: every file of the snapshot was searched, a file over 1 MiB, a generated one and a data file
-  included. A file changed after the index read it is named, not searched.
+  included. A file changed after the index read it is named, not searched. Of a line longer than 400 bytes a hit
+  shows the part around the match, with no proof of the line (`@hash`). One answer holds at most 8 MiB of hit texts;
+  past that it says that it is not complete.
 - `name`: the text as a whole word, then the ranked hits. `pattern`: a structural pattern (`$A` metavariables) in the
   language `lang` names (`rust`, `python`, …). A pattern whose syntax tree is deeper than 500 levels is refused. A
   pattern that names one metavariable two times (`f($A, $A)`) compares two places of a file, so it skips a file that is
@@ -550,7 +552,7 @@ Each is enforced; hitting one slows indexing and never fails it silently.
 
 | Setting | Limit |
 |---|---|
-| `search.cpu-limit` | percent of the machine's CPUs: the engine's threads and `cpu.max` |
+| `search.cpu-limit` | percent of the machine's CPUs: the engine's threads, `cpu.max`, and the grammars' parse workers at once |
 | `search.memory-limit` | MiB of RAM: `memory.max` |
 | `search.vram-limit` | MiB of video memory: the engine is sized to it and refused when it would pass |
 | `search.gpu-busy` | percent the GPU may be busy: batches are paced |

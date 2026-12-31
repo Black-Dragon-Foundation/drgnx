@@ -9,9 +9,10 @@
 
 use super::engine::Spec;
 use super::folds::FoldQuery;
+use super::pool::Pool;
 use super::refs;
 use super::registry::{self, grammar_name, pack_name, source};
-use super::worker::{Fetched, FetchedPack, Launch, Started, WorkerSpec};
+use super::worker::{Fetched, FetchedPack, Init, Launch, Started, WorkerSpec};
 use crate::files::Lang;
 use skald::registry::{Grammars, Loaded, Missing};
 use std::collections::BTreeMap;
@@ -74,6 +75,8 @@ pub struct ParserSet {
     /// By [`Kind`]'s number. Field order is drop order: the queries and workers go before the grammars they point into.
     slots: Vec<Slot>,
     fetched: Vec<FetchedPack>,
+    /// The built-in kinds' parse workers; none: this process parses (a tool, a test).
+    pool: Option<Arc<Pool>>,
     said: Mutex<BTreeMap<String, Unavailable>>,
     stamp: String,
     version: u64,
@@ -108,9 +111,74 @@ impl ParserSet {
         ParserSet {
             slots,
             fetched,
+            pool: None,
             said: Mutex::new(BTreeMap::new()),
             stamp,
             version,
+        }
+    }
+
+    /// The set with a parse worker for each built-in grammar, started by LAUNCH on first use: then this process parses
+    /// no file for the chunks, the folds, inline values or a structural search.
+    pub fn isolate(mut self, launch: Arc<dyn Launch>) -> ParserSet {
+        let inline = crate::inline_scan::builtin_lists();
+        let packs = registry::langs()
+            .iter()
+            .zip(&self.slots)
+            .map(|(k, slot)| {
+                let loaded = slot.grammar.as_ref().ok()?;
+                let tags = registry::tags_source(*k);
+                let f = Fetched {
+                    spec: WorkerSpec {
+                        pack: pack_name(*k).to_owned(),
+                        lib: loaded.path().to_owned(),
+                        grammar: grammar_name(*k).to_owned(),
+                        sha256: loaded.sha256().to_owned(),
+                    },
+                    init: Init {
+                        chunks_scm: source(*k).1.to_owned(),
+                        tags_scm: (!tags.is_empty()).then(|| tags.to_owned()),
+                        docs: registry::docs(*k),
+                        inline: Some(inline.clone()),
+                        sigil: Some(registry::sigil(*k)),
+                        folds_scm: Some(registry::folds_source(*k).to_owned()),
+                        builtin: Some(k.as_str().to_owned()),
+                    },
+                    extensions: Vec::new(),
+                };
+                Some(f)
+            })
+            .collect();
+        self.pool = Some(Arc::new(Pool::new(packs, launch)));
+        self
+    }
+
+    /// STEP on a parse worker of the built-in kind LANG; none when this process parses it itself.
+    pub fn with_worker<T>(
+        &self,
+        b: &saman::Blocking,
+        lang: Lang,
+        step: impl FnOnce(&FetchedPack) -> T,
+    ) -> Option<T> {
+        let kind = registry::langs().iter().position(|l| *l == lang)?;
+        self.pool.as_ref()?.with(b, kind, step)
+    }
+
+    /// The workers of the built-in kind LANG with its number in them, for a caller that asks them after this call.
+    pub(crate) fn workers(&self, lang: Lang) -> Option<(Arc<Pool>, usize)> {
+        let kind = registry::langs().iter().position(|l| *l == lang)?;
+        Some((self.pool.clone()?, kind))
+    }
+
+    /// The most files that may be cut at once: one with no workers.
+    pub(crate) fn at_once(&self) -> usize {
+        self.pool.as_ref().map_or(1, |p| p.at_once())
+    }
+
+    /// Ends the parse workers that are at rest: what had work for them has ended.
+    pub(crate) fn rest(&self) {
+        if let Some(pool) = &self.pool {
+            pool.rest();
         }
     }
 

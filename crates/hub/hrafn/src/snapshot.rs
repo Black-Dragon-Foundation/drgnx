@@ -25,7 +25,7 @@ mod tier1;
 mod unread;
 
 use crate::door::DoorKind;
-use crate::index::{META_BUILT_FROM, META_CHUNKER, META_LANGS, META_PARSE};
+use crate::index::{META_BUILT_FROM, META_CHUNKER, META_LANGS, META_PARSE, META_REFUSED};
 use crate::ngram::merge::MergeStep;
 use crate::published::Effects;
 use crate::reads::Shared;
@@ -949,8 +949,14 @@ fn change(
             ctx.fx.reset();
             seed_all(c, SeedWhy::Reset)?;
             c.execute(
-                "delete from meta where key in (?1, ?2, ?3, ?4)",
-                [META_CHUNKER, META_BUILT_FROM, META_PARSE, META_LANGS],
+                "delete from meta where key in (?1, ?2, ?3, ?4, ?5)",
+                [
+                    META_CHUNKER,
+                    META_BUILT_FROM,
+                    META_PARSE,
+                    META_LANGS,
+                    META_REFUSED,
+                ],
             )?;
             // a rebuilt store is another instance: a reader's cursor of the old one is not continued (its epoch is)
             c.execute(

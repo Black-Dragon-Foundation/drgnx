@@ -123,10 +123,13 @@ pub struct ExactHit {
     /// Its bytes in the file: `start` to `end`.
     pub start: u64,
     pub end: u64,
-    /// Its first line, without the line end.
+    /// Its first line, without the line end; of a long line a window around the match.
     pub text: String,
     #[serde(default)]
     pub col: u32, // the byte of `text` where the match starts
+    /// `text` is not the whole line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
     /// As [`SymbolHit::source`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<TextSource>,

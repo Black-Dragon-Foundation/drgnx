@@ -612,7 +612,8 @@ fn render_marked(
 /// that moved, with the window of the place where MARKS has the line.
 fn exact_place(e: &w::ExactHit, marks: Marks<'_>, lines_for: Option<&Checkout>) -> String {
     match lines_for {
-        Some(at) => {
+        // a proof is made of the whole line: a cut text makes none
+        Some(at) if !e.cut => {
             let window = marks
                 .and_then(|(_, hashes)| hashes.get(&(e.path.clone(), e.line, e.line)))
                 .and_then(|proof| proof.split_once('.'))
@@ -620,7 +621,7 @@ fn exact_place(e: &w::ExactHit, marks: Marks<'_>, lines_for: Option<&Checkout>) 
             let proof = format!("{}{window}", hefill::handle::line_hash(&e.text));
             at.place(&e.path, e.line, &proof)
         }
-        None => format!("{}:{}", e.path, e.line),
+        _ => format!("{}:{}", e.path, e.line),
     }
 }
 

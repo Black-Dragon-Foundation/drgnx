@@ -583,6 +583,44 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
     .unwrap();
 }
 
+/// Task bl-rymk9: a file that its grammar could not cut stands in the index's status with its reason.
+#[test]
+fn a_refused_file_stands_in_the_status_with_its_reason() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let proj = root.dir.path().join("proj");
+        let hostile = "(".repeat(2000);
+        repo(
+            b,
+            &proj,
+            &[
+                ("bad.c", &hostile),
+                ("ok.c", "int main(void) { return 0; }\n"),
+            ],
+        );
+        let (hub, mut c) = ready(b, &root, 1);
+        let started = call(&mut c, 1, "search/index", json!({"root": proj}));
+        assert_eq!(started["result"]["started"], true, "{started}");
+        let mut id = 1;
+        let errors = skuld::wait_until(
+            "the status names the refused file",
+            FAILED_AFTER.as_secs() * 6,
+            || {
+                id += 1;
+                let s = call(&mut c, id, "search/status", json!({"root": proj}));
+                let errors = s["result"]["coverage_errors"].to_string();
+                errors.contains("bad.c").then_some(errors)
+            },
+        );
+        assert!(
+            errors.contains("bad.c reads as text: its tree is not shaped like code"),
+            "{errors}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 /// Pattern C. Hrafn Task 34 through the hub: tier 2 is held (the stand-in disk is under its floor), so only the query
 /// embeds an edit, within `search.fresh-ms`. The edit has more chunks than one query embeds (32), so however fast the
 /// model is, the first answer that has the edit leaves some, and the lag line names the chunks newer than the vectors.
@@ -1437,6 +1475,9 @@ fn a_search_says_what_it_left_out_and_ranks_inside_a_path() {
             eitri::fs::write_async(dir.join("Cargo.lock"), "name = \"wgpu-hal\"\n")
                 .await
                 .unwrap();
+            // the pass for this write has ended: the hub answers with no lag, which before that it cannot (its gate
+            // proves that the watcher told of every write before the question)
+            base_built(&mut c, &dir, "hold-wait");
             for ask in [exact("wgpu-hal"), at("wgpu-hal", "Cargo.lock")] {
                 let (failed, got) = tool!(client, "search", ask.clone());
                 assert!(!failed, "{got}");

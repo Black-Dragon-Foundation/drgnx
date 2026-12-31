@@ -62,7 +62,7 @@ pub mod wait;
 
 #[cfg(feature = "test-util")]
 pub use block::recv_held;
-pub use block::{join, recv, recv_timeout};
+pub use block::{join, recv, recv_timeout, recv_within};
 pub use serial::{Serial, Turn};
 pub use token::{Blocking, entry, unwinding};
 

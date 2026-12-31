@@ -181,6 +181,26 @@ fn a_plain_pattern_searches_a_deep_file() {
     assert_eq!(found, 1);
 }
 
+/// The inputs that took the chunk query tens of seconds and more (task bl-rymk9): the file is read as text. Without the
+/// bound on a tree's shape one of these takes longer than the test run gives.
+#[test]
+fn a_file_that_is_not_shaped_like_code_is_chunked_at_once() {
+    for (path, lang, unit) in [
+        ("a.c", "c", "("),
+        ("a.c", "c", "(\n"),
+        ("a.java", "java", "{"),
+        ("a.sh", "shell", "("),
+        ("a.py", "python", "- "),
+        ("a.rs", "rust", "- "),
+        ("a.ts", "typescript", "<a>"),
+        ("a.el", "elisp", "("),
+        ("a.rs", "rust", "a="),
+    ] {
+        let text = unit.repeat(40_000 / unit.len());
+        assert!(chunks(path, Lang::parse(lang), text) > 0, "{path} {unit:?}");
+    }
+}
+
 #[test]
 fn inline_values_are_found_in_a_deep_function() {
     assert!(inline_names(DEEP) > 0);

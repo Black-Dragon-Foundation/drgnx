@@ -718,7 +718,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now (from disk)
         let parsers = {
             let at = env.clone();
-            crate::clock::blocking(move |b| crate::parse_worker::load(b, &at))
+            crate::clock::blocking(move |b| crate::parse_worker::load(b, &at, None))
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!("the parsers did not load, text only: {e}");
