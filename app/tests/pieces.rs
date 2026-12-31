@@ -676,7 +676,7 @@ fn an_idle_minute_wakes_nothing() {
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
-        let (stub, mut app, _) = in_file(b, &rt, dir.path(), TWO);
+        let (mut stub, mut app, _) = in_file(b, &rt, dir.path(), TWO);
         stub.hold(ASKS);
         let start = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let clock = stund::Manual::with_wall(start);
@@ -685,10 +685,27 @@ fn an_idle_minute_wakes_nothing() {
         keys(&mut app, b, &[OPEN]);
         until_app(b, &rt, &mut app, |app| !app.pieces().waits());
         common::turn(&mut app, b, 1);
-        clock.advance(Duration::from_secs(60));
-        assert_eq!(common::turn_only(&mut app, b), Changed::Nothing);
-        let (_, told) = app.poll_hub_told(b).unwrap();
-        assert!(told.is_empty(), "{} messages", told.len());
+        while stub.try_next().is_some() {}
+        // second by second, so that a failure says which message came, and when
+        let (mut came, mut drawn) = (Vec::new(), Vec::new());
+        for second in 1..=60 {
+            clock.advance(Duration::from_secs(1));
+            if common::turn_only(&mut app, b) != Changed::Nothing {
+                drawn.push(second);
+            }
+            let (_, told) = app.poll_hub_told(b).unwrap();
+            came.extend(told.iter().map(|m| {
+                let words: String = format!("{m:?}").chars().take(300).collect();
+                (second, words)
+            }));
+        }
+        let asked: Vec<String> = std::iter::from_fn(|| stub.try_next())
+            .map(|r| format!("{} {}", r["method"], r["params"]))
+            .collect();
+        assert!(
+            came.is_empty() && drawn.is_empty(),
+            "messages (second, message): {came:#?}\nframes at seconds {drawn:?}\nthe hub was asked: {asked:#?}"
+        );
         drop((stub, app, rt));
     })
     .unwrap();

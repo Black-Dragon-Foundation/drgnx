@@ -323,7 +323,11 @@ impl App {
 
     /// The one writer of the list's model: the open project, and KEY, which opens a folder.
     pub(crate) fn sync_projects(&mut self, key: &str) {
-        let project = self.open_projects.shown();
+        // the list lies over one window; closed, it shows nothing
+        let project = match self.projects.at {
+            Some(os) => self.project_at(os),
+            None => self.open_projects.shown(),
+        };
         let want = Projects {
             name: project.map_or_else(String::new, |p| p.name()),
             path: project.map_or_else(String::new, |p| self.welcome.path_of(p.root())),

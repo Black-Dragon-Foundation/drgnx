@@ -971,6 +971,7 @@ impl App {
     /// in the workbench) shows.
     fn chrome_parts(&mut self, os: u64, win: WinId, parts: &Parts, draft: &Draft) -> ChromeParts {
         let project = self.root_name(os);
+        let (errors, warnings) = self.problem_counts(os);
         let attention = draft.attention().count;
         let words = self.hub_state.words(&self.engine);
         let (hub, tone) = (words.segment, words.tone);
@@ -1036,8 +1037,8 @@ impl App {
                 cursor: file.cursor,
                 languages: self.languages_words(),
                 ai: if empty { String::new() } else { self.ai_word() },
-                errors: self.counts.0,
-                warnings: self.counts.1,
+                errors,
+                warnings,
                 indent: file.indent,
                 encoding: file.encoding,
                 eol: file.eol,
@@ -1604,7 +1605,7 @@ impl App {
     /// The status bar counts ERRORS and WARNINGS: a made state of a picture or of a test.
     #[doc(hidden)]
     pub fn made_counts(&mut self, errors: u64, warnings: u64) {
-        self.counts = (errors, warnings);
+        self.made_counts = Some((errors, warnings));
         self.sync_chrome();
         self.all_dirty();
     }

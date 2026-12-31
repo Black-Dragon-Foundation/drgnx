@@ -768,8 +768,12 @@ The read of the index and the branch are held for each project that a window sho
 no project that no window shows has a state. The question about languages, the packs that are not asked about and the
 files whose text is not saved are kept by the root too. A status line says the project of its window.
 
-`OpenProjects::shown` is for the parts that still hold one state for one project (the Clipboard view, what is turned
-off on the extensions page). Each stops to call it when its state is per project. New code does not call it.
+The errors and warnings of a status line and of their list, the Clipboard view, what a project turns off on the
+extensions page and the list of projects are of the project of their window. A card for a folder that is gone stands in
+the Explorers of that folder only.
+
+`OpenProjects::shown`, the project that was asked for last, is for a thing that no window and no file give a project: a
+window that is just made, a start with no window yet, a made picture. It is never the project of a window that is there.
 
 ## The document host
 

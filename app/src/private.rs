@@ -73,12 +73,13 @@ impl Drop for Closed {
 
 /// The hub's word on the file PATH; none when it gave none.
 pub(crate) async fn word_of(link: &Link, path: PathBuf) -> Option<Privacy> {
-    let told = answered(link, vec![path], None).await;
+    let told = answered(link, vec![path], Vec::new()).await;
     told.files.first().and_then(|(_, word)| *word)
 }
 
-/// The hub's words for FILES, and how far it has read the journals of the project ROOT when one of them is a normal file.
-pub(crate) async fn answered(link: &Link, files: Vec<PathBuf>, root: Option<PathBuf>) -> Answered {
+/// The hub's words for FILES, and how far it has read the journals of the projects ROOTS when one of them is a normal
+/// file.
+pub(crate) async fn answered(link: &Link, files: Vec<PathBuf>, roots: Vec<PathBuf>) -> Answered {
     let mut said = Vec::with_capacity(files.len());
     for part in files.chunks(PATHS_MAX) {
         let paths: Vec<String> = part.iter().map(path_text::encode).collect();
@@ -97,12 +98,13 @@ pub(crate) async fn answered(link: &Link, files: Vec<PathBuf>, root: Option<Path
         said.extend(part.iter().cloned().zip(words));
     }
     let normal = said.iter().any(|(_, word)| *word == Some(Privacy::Normal));
+    let mut read = BTreeMap::new();
+    for root in roots.iter().filter(|_| normal) {
+        read.extend(taken(link, root).await);
+    }
     Answered {
         files: said,
-        taken: match root.filter(|_| normal) {
-            Some(root) => taken(link, &root).await,
-            None => BTreeMap::new(),
-        },
+        taken: read,
     }
 }
 
@@ -161,11 +163,12 @@ impl App {
         let text = |path: &PathBuf| self.after_save(path).map(|a| a.text());
         let asked = files.iter().map(|p| (p.clone(), text(p))).collect();
         self.private.asked = Some(asked);
-        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
+        let roots = self.open_projects.roots().map(std::path::Path::to_path_buf);
+        let roots: Vec<PathBuf> = roots.collect();
         link.pool()
             .clone()
             .spawn("app:private", async move {
-                let told = answered(&link, files, root).await;
+                let told = answered(&link, files, roots).await;
                 link.tell(Msg::Private(Box::new(told)));
             })
             .detach("a question ends with the hub's answer");

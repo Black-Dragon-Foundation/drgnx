@@ -60,6 +60,8 @@ impl App {
             };
             self.state_of_root(&root)._watch = watch;
             self.scan_unsaved(&root);
+            // what that project turns off stands on its window's page
+            self.read_off();
         }
     }
 

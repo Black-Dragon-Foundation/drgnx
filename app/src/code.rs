@@ -249,6 +249,15 @@ fn mark_of(p: &Span) -> Mark {
     }
 }
 
+/// The errors and warnings among PROBLEMS.
+fn counted<'a>(problems: impl Iterator<Item = &'a Problem>) -> (u64, u64) {
+    problems.fold((0, 0), |(e, w), p| match p.severity.as_str() {
+        "error" => (e + 1, w),
+        "warning" => (e, w + 1),
+        _ => (e, w),
+    })
+}
+
 fn marks_of(problems: &[Problem]) -> Vec<Mark> {
     let one = |p: &Problem| Mark {
         error: p.severity == "error",
@@ -679,7 +688,7 @@ impl App {
             return Changed::Nothing;
         };
         let mut all: Vec<(bool, Place)> = Vec::new();
-        for (path, problems) in &self.code.problems {
+        for (path, problems) in self.problems_of(os) {
             let root = self.project_of(path);
             for p in problems {
                 let mut place = place_of(&p.place, &root);
@@ -726,22 +735,46 @@ impl App {
                 self.docs.documents().set_problems(view, &marks);
             }
         }
-        if problems.is_empty() {
-            self.code.problems.remove(&path);
+        let counts = counted(problems.iter());
+        let old = if problems.is_empty() {
+            self.code.problems.remove(&path)
         } else {
-            self.code.problems.insert(path, problems);
-        }
-        let all = self.code.problems.values().flatten();
-        let counts = all.fold((0, 0), |(e, w), p| match p.severity.as_str() {
-            "error" => (e + 1, w),
-            "warning" => (e, w + 1),
-            _ => (e, w),
-        });
-        if counts != self.counts {
-            self.counts = counts;
+            self.code.problems.insert(path, problems)
+        };
+        if counts != counted(old.iter().flatten()) {
             self.sync_chrome();
         }
         self.all_dirty()
+    }
+
+    /// The problems of the files of window OS's project; of a window with none, those of the files in no open project.
+    fn problems_of(&self, os: u64) -> impl Iterator<Item = (&PathBuf, &Vec<Problem>)> {
+        let root = self.root_at(os);
+        self.code
+            .problems
+            .iter()
+            .filter(move |(path, _)| match root {
+                Some(root) => path.starts_with(root),
+                None => self.open_projects.holding(path).is_none(),
+            })
+    }
+
+    /// The errors and warnings that the status bar of window OS counts.
+    pub(crate) fn problem_counts(&self, os: u64) -> (u64, u64) {
+        let of_project = || counted(self.problems_of(os).flat_map(|(_, p)| p));
+        self.made_counts.unwrap_or_else(of_project)
+    }
+
+    /// The counts of window OS, for a test.
+    #[doc(hidden)]
+    pub fn problem_counts_for_test(&self, os: u64) -> (u64, u64) {
+        self.problem_counts(os)
+    }
+
+    /// A language server says PROBLEMS of the file PATH, for a test.
+    #[doc(hidden)]
+    pub fn problems_came_for_test(&mut self, path: PathBuf, problems: Vec<Problem>) {
+        self.problems_came(path, problems);
     }
 
     /// The files that the servers may see changed: their problems are asked for again.

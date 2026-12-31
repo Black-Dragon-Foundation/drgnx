@@ -1802,12 +1802,12 @@ impl App {
         unsaved: &BTreeSet<PathBuf>,
         gone: &BTreeSet<PathBuf>,
     ) {
-        let shown = self.open_projects.shown().map(|p| p.root().to_path_buf());
+        // what a gone folder's card says is for the Explorers of that folder, whatever the other windows show
+        let away = self.root_gone().map(|(root, _)| root.to_path_buf());
         let mut moved = false;
         for x in self.explorers.values() {
-            if Some(x.root()) == shown.as_deref() {
-                moved |= x.put_folder_gone(no_folder.clone());
-            }
+            let is_away = Some(x.root()) == away.as_deref();
+            moved |= x.put_folder_gone(no_folder.clone().filter(|_| is_away));
             moved |= x.put_marks(unsaved, gone);
         }
         if moved {
