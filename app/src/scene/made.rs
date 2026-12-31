@@ -392,6 +392,7 @@ fn documents(app: &mut App, name: &str) -> villa::Result<()> {
     let file = match name.split('-').nth(1) {
         Some("markdown" | "pack") => ("docs/guide.md", GUIDE),
         Some("dockerfile") => ("Dockerfile", DOCKERFILE),
+        Some("table") => ("data/replies.csv", TABLE),
         Some("wide") => {
             let text = wide();
             open(app, "src/routes.rs", &text, smidja::How::Pin)?;
@@ -483,6 +484,12 @@ pub(super) fn open(app: &mut App, name: &str, text: &str, how: smidja::How) -> v
     app.open_tab(super::WINDOW, &file, how)?;
     Ok(())
 }
+
+/// The text of the `file-table` scenes: seven columns, quotes with a separator, a doubled quote and a line end.
+const TABLE: &str = "id,request,\"waited, in seconds\",reply,open,note,client\n\
+7,GET /routes,31,200,true,\"a \"\"slow\"\" client\",aurora\n\
+8,POST /replies,2,202,false,,borealis\n\
+9,,0,404,false,\"a note of\ntwo lines\",aurora\n";
 
 const MANIFEST: &str = "[package]\nname = \"aurora\"\nversion = \"0.3.0\"\nedition = \"2024\"\n";
 
