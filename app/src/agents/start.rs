@@ -75,8 +75,16 @@ pub(crate) struct Chosen {
 /// Why the chosen agent does not start.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Problem {
-    /// Its program is not on this machine.
-    NotHere(String),
+    /// Its program is not on this machine: its name, the program, and why the hub did not read the login shell.
+    NotHere(String, Option<String>, Option<String>),
+    /// The agent is on this machine, and the program that drgnx talks to it with is not: its name and the program.
+    NoBridge(String, String),
+    /// The hub still reads the login shell, so the program can be there.
+    Reading(String),
+    /// drgnx holds no key for its provider: its name and the provider's.
+    NoKey(String, String),
+    /// Its sign-in is in the keyring, which no agent reaches, and its profile gives no key: its name.
+    NoSignIn(String),
     /// It did not start: its name, its own words, and whether they say that nobody is signed in.
     Failed(String, String, bool),
     /// Nobody knows whether it started.
@@ -192,6 +200,29 @@ impl Starts {
         known.map_or(&[], |p| &p.profiles)
     }
 
+    /// Why the agent P cannot start, as the hub said it.
+    fn lacks(&self, p: &ProfileRow) -> Option<Problem> {
+        let known = self.known.as_ref().and_then(|k| k.list.as_ref().ok())?;
+        let name = self.name(p);
+        if p.installed && p.no_sign_in {
+            return Some(Problem::NoSignIn(name));
+        }
+        match (&p.no_key, p.installed) {
+            (_, false) if known.reading => Some(Problem::Reading(name)),
+            (_, false) if p.bridged => Some(Problem::NoBridge(
+                name,
+                p.program.clone().unwrap_or_default(),
+            )),
+            (_, false) => Some(Problem::NotHere(
+                name,
+                p.program.clone(),
+                known.unread.clone(),
+            )),
+            (Some(provider), true) => Some(Problem::NoKey(name, provider.clone())),
+            (None, true) => None,
+        }
+    }
+
     fn folders(&self) -> &[StartFolder] {
         let known = self.known.as_ref().and_then(|k| k.list.as_ref().ok());
         known.map_or(&[], |p| &p.folders)
@@ -210,11 +241,15 @@ impl Starts {
     /// The folder that the agent of the form of window OS works in.
     fn folder(&self, os: u64) -> Option<&StartFolder> {
         let all = self.folders();
-        let chosen = self.forms.get(&os).and_then(|f| f.folder.as_ref());
-        let chosen = chosen.and_then(|c| all.iter().find(|f| f.path == *c));
-        chosen
-            .or_else(|| all.iter().find(|f| f.last))
-            .or_else(|| all.first())
+        // a folder that was chosen and is not of the project stands for no other one
+        if let Some(chosen) = self.chosen_folder(os) {
+            return all.iter().find(|f| f.path == chosen);
+        }
+        all.iter().find(|f| f.last).or_else(|| all.first())
+    }
+
+    fn chosen_folder(&self, os: u64) -> Option<&str> {
+        self.forms.get(&os).and_then(|f| f.folder.as_deref())
     }
 
     /// The own name of the agent P, when another one starts the same program and the name says more than the program's.
@@ -235,7 +270,15 @@ impl Starts {
     fn agent_words(&self, p: &ProfileRow) -> Chosen {
         let own = self.own_name(p).map(str::to_owned);
         let default = p.default.then(|| "default".to_owned());
+        let lacks = match (p.installed, &p.no_key) {
+            (false, _) if p.bridged => p.program.as_ref().map(|one| format!("needs {one}")),
+            (false, _) => Some("not installed".to_owned()),
+            (true, _) if p.no_sign_in => Some("cannot sign in".to_owned()),
+            (true, Some(_)) => Some("no key".to_owned()),
+            (true, None) => None,
+        };
         let more = own.into_iter().chain(p.model.clone()).chain(default);
+        let more = more.chain(lacks);
         let more: Vec<String> = more.collect();
         Chosen {
             sign: p.sign.clone(),
@@ -390,7 +433,7 @@ pub(super) fn form(ui: &mut Ui, core: &Core, p: Obj<list::Page>, os: u64) {
     .width(Size::Fill(1.0));
 }
 
-fn title(ui: &mut Ui, words: &'static str, above: f32) {
+pub(super) fn title(ui: &mut Ui, words: &'static str, above: f32) {
     ui.row(move |ui| {
         ui.label(words).style(Style::LabelStrong).colour(T::Muted);
     })
@@ -448,10 +491,41 @@ fn chooser(
 /// Why the chosen agent does not start, and what the user can do about it.
 fn says(ui: &mut Ui, problem: &Problem) {
     let (icon, tone, words) = match problem {
-        Problem::NotHere(name) => (
+        Problem::NotHere(name, program, unread) => {
+            let mut words = format!("{name} is not on this machine.");
+            if let Some(program) = program {
+                words.push_str(&format!(
+                    " drgnx starts it with the program {program}, which is not on your PATH."
+                ));
+            }
+            if let Some(why) = unread {
+                words.push_str(&format!(" Your login shell was not read: {why}."));
+            }
+            ("triangle-alert", Tone::Warn, words)
+        }
+        Problem::NoBridge(name, program) => (
             "triangle-alert",
             Tone::Warn,
-            format!("{name} is not on this machine."),
+            format!(
+                "{name} is on this machine. drgnx needs the program {program} to talk to it, and it is not on your PATH."
+            ),
+        ),
+        Problem::Reading(name) => (
+            "triangle-alert",
+            Tone::Warn,
+            format!("drgnx still reads your login shell, to find {name}."),
+        ),
+        Problem::NoKey(name, provider) => (
+            "triangle-alert",
+            Tone::Warn,
+            format!("{name} cannot start: drgnx has no key for {provider}."),
+        ),
+        Problem::NoSignIn(name) => (
+            "triangle-alert",
+            Tone::Warn,
+            format!(
+                "{name} cannot sign in: drgnx does not open your keyring to agents, so your Google sign-in does not work here for now. Choose another agent, or read what {name} needs."
+            ),
         ),
         Problem::Failed(name, words, _) => (
             "circle-x",
@@ -472,8 +546,13 @@ fn says(ui: &mut Ui, problem: &Problem) {
         ),
     };
     let link = match problem {
-        Problem::NotHere(_) => Some(("How to install it", "agent.how-to-install")),
+        Problem::NotHere(..) | Problem::NoBridge(..) => {
+            Some(("How to install it", "agent.how-to-install"))
+        }
+        Problem::Reading(_) => Some(("Try again", "agent.read-agents")),
+        Problem::NoKey(..) => None,
         Problem::Failed(_, _, true) => Some(("How to sign in", "agent.how-to-sign-in")),
+        Problem::NoSignIn(_) => Some(("What you can do", "agent.how-to-sign-in")),
         Problem::Unread(_) => Some(("Try again", "agent.read-agents")),
         Problem::Failed(..) | Problem::Unsure(_) => None,
     };
@@ -595,6 +674,15 @@ impl App {
             self.close_talk(os);
         }
         self.team.starts.again = true;
+        // a folder of before that is not one of the project's is not kept for a new form
+        let starts = &mut self.team.starts;
+        let lost = starts.chosen_folder(os).is_some_and(|c| {
+            let all = starts.folders();
+            !all.is_empty() && all.iter().all(|f| f.path != c)
+        });
+        if let Some(f) = starts.forms.get_mut(&os).filter(|_| lost) {
+            f.folder = None;
+        }
         if let Some(v) = self.team.views.get_mut(&os) {
             v.turn_to(Side::New);
         }
@@ -676,13 +764,16 @@ impl App {
                 let signs = steps::asks_to_sign_in(words);
                 Some(Problem::Failed(name, words.clone(), signs))
             }
-            (None, None) if !p.installed => Some(Problem::NotHere(name)),
-            (None, None) => None,
+            (None, None) => starts.lacks(p),
         });
         let own = starts.folders().first();
         let own = own.zip(folder).is_some_and(|(o, f)| o.path == f.path);
         if own && page.problem.0.is_none() {
             page.hint = "It works in your folder. You see its changes at once.".to_owned();
+        }
+        let lost = starts.chosen_folder(os).filter(|_| folder.is_none());
+        if let Some(lost) = lost.filter(|_| !starts.folders().is_empty()) {
+            page.hint = format!("{lost} is not a folder of this project. Choose a folder.");
         }
         let words = match (run, failed) {
             (Some(r), _) if !r.unsure => "Starting\u{2026}",
@@ -692,7 +783,7 @@ impl App {
         page.start = Keep(StartButton {
             words: words.to_owned(),
             on: !away
-                && p.installed
+                && starts.lacks(p).is_none()
                 && folder.is_some()
                 && page.field > 0
                 && run.is_none_or(|r| r.unsure),
@@ -826,11 +917,13 @@ impl App {
         let starts = &self.team.starts;
         let p = starts.agent(os);
         let p = p.ok_or_else(|| invalid("The agents that can start are not read yet."))?;
-        if !p.installed {
+        if let Some(problem) = starts.lacks(p) {
             let name = starts.name(p);
-            return Err(villa::Error::invalid(format!(
-                "{name} is not on this machine."
-            )));
+            return Err(villa::Error::invalid(match problem {
+                Problem::NoKey(_, provider) => format!("drgnx has no key for {provider}."),
+                Problem::NoSignIn(_) => format!("{name} cannot sign in."),
+                _ => format!("{name} is not on this machine."),
+            }));
         }
         let profile = p.name.clone();
         let folder = starts.folder(os).map(|f| f.path.clone());

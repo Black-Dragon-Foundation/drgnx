@@ -127,19 +127,19 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "plugins/list", PluginsList(Empty) -> PluginList,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the installed plugins (the folder is read again): state, hash, what each reaches, and for a changed one the reach that was approved",
         ),
         method!(
             "plugins/approve", PluginsApprove(ApproveParams) -> PluginRow,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Never,
             doc: "approve the plugin whose files hash to hash (the hash the user was shown; a stale one is refused); only the user does",
         ),
         method!(
             "plugins/disable", PluginsDisable(DisableParams) -> PluginRow,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Never,
             doc: "switch a plugin off until the user approves it again",
         ),
     ]

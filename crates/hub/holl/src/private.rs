@@ -66,6 +66,15 @@ pub(crate) async fn private(f: &Front, p: PrivateParams) -> Result<PrivateAnswer
 
 /// The one question: what each of PATHS is. `files/private` and the intake of the editors' journals both ask it.
 pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>, Error> {
+    words_below(f, paths, None).await
+}
+
+/// [`words`] for one who works in the worktree STANDING: see [`folder_gone`].
+pub(crate) async fn words_below(
+    f: &Front,
+    paths: Vec<PathBuf>,
+    standing: Option<PathBuf>,
+) -> Result<Vec<Privacy>, Error> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -81,7 +90,8 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
             .enumerate()
             .map(|(i, p)| why_private(b, p, listed.get(i).cloned().flatten()).is_some())
             .collect();
-        let gone: Vec<bool> = asked.iter().map(|p| folder_gone(b, p)).collect();
+        let standing = standing.as_deref();
+        let gone: Vec<bool> = asked.iter().map(|p| folder_gone(b, p, standing)).collect();
         (denied, git_says(b, &questions, &asked), gone)
     })
     .await
@@ -105,10 +115,38 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
     Ok(files)
 }
 
-/// Whether the folder of PATH is gone: what was in it cannot be judged, so its file is not called normal.
-fn folder_gone(b: &saman::Blocking, path: &Path) -> bool {
-    path.parent()
-        .is_some_and(|dir| !dir.as_os_str().is_empty() && !eitri::fs::present(b, dir))
+/// Whether the folder of PATH is gone: what was in it cannot be judged, so its file is not called normal. A folder below
+/// STANDING, the worktree that the asker works in, is one that is not there yet while STANDING is there: the deny list
+/// and git judge a path there by the folders that are. That is not so when the folder was there and had rules of its own
+/// ([`lost_its_rules`]).
+fn folder_gone(b: &saman::Blocking, path: &Path, standing: Option<&Path>) -> bool {
+    let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) else {
+        return false;
+    };
+    if eitri::fs::present(b, dir) {
+        return false;
+    }
+    if !standing.is_some_and(|root| path.starts_with(root) && eitri::fs::present(b, root)) {
+        return true;
+    }
+    names(b, path).map_or(true, |names| names.iter().any(|n| lost_its_rules(b, n)))
+}
+
+/// Whether PATH, in a folder that is not there, was below a `.gitignore` of its own, as far as the index of the
+/// repository above knows one. Of a submodule git itself gives no answer ([`git_says`]); of another repository in the
+/// folder, and of a `.gitignore` that git does not track, a removed folder leaves no trace.
+fn lost_its_rules(b: &saman::Blocking, path: &Path) -> bool {
+    let missing = path.ancestors().skip(1);
+    let Some(first) = missing.take_while(|d| !eitri::fs::present(b, d)).last() else {
+        return false;
+    };
+    let Some(top) = top_of(b, first) else {
+        return false;
+    };
+    let Ok(rel) = first.strip_prefix(top) else {
+        return false;
+    };
+    stofn::git::gitignore_below(b, top, rel).unwrap_or(true)
 }
 
 /// What git says of each of PATHS, one question for each repository: the one of the nearest folder above the file that
@@ -241,9 +279,15 @@ mod tests {
     fn a_path_in_a_worktree_that_is_gone_is_private() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            assert!(!folder_gone(b, &dir.path().join("a.rs")));
-            assert!(folder_gone(b, &dir.path().join("removed/a.rs")));
-            assert!(!folder_gone(b, Path::new("a.rs")));
+            let new = dir.path().join("removed/a.rs");
+            assert!(!folder_gone(b, &dir.path().join("a.rs"), None));
+            assert!(folder_gone(b, &new, None));
+            assert!(!folder_gone(b, Path::new("a.rs"), None));
+            // not there yet in a worktree that stands; the worktree itself gone, or another one, stays gone
+            assert!(!folder_gone(b, &new, Some(dir.path())));
+            let removed = dir.path().join("removed");
+            assert!(folder_gone(b, &new, Some(&removed)));
+            assert!(folder_gone(b, &new, Some(&dir.path().join("other"))));
         })
         .unwrap();
     }

@@ -22,7 +22,7 @@ pub(crate) struct Kept {
 }
 
 /// When a text was kept (AT), for a list that is read NOW: `today 14:32`, `26 Dec`, `26 Dec 2025`.
-fn when_words(at: Local, now: Local) -> String {
+pub(crate) fn when_words(at: Local, now: Local) -> String {
     if at.day == now.day {
         return format!("today {:02}:{:02}", at.minute / 60, at.minute % 60);
     }

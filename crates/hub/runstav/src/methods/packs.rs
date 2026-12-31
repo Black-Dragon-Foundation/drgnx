@@ -128,31 +128,31 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "packs/list", PacksList(Empty) -> PackList,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "every language pack and where it stands",
         ),
         method!(
             "packs/add", PacksAdd(AddParams) -> PackRow,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Asks,
             doc: "bring a pack's source from a folder or a public https git repository and read it; nothing is built until packs/install says yes to the tree that the answer shows",
         ),
         method!(
             "packs/install", PacksInstall(InstallParams) -> PackRow,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Asks,
             doc: "build and install a shipped pack, or say yes to the tree of a pack that packs/add read",
         ),
         method!(
             "packs/remove", PacksRemove(RemoveParams) -> PackRow,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Asks,
             doc: "remove a pack; its files are text again with no restart",
         ),
         method!(
             "packs/missing", PacksMissing(MissingParams) -> MissingPacks,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the shipped packs that the files of this project need and that are not installed",
         ),
     ]

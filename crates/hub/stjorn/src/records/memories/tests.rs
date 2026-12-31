@@ -78,6 +78,43 @@ fn adopting_the_memory_fixture_gives_one_record_per_file_and_no_mirror() {
 }
 
 #[test]
+fn the_file_of_a_research_that_was_written_as_a_record_has_its_headings() {
+    let fields = ResearchFields {
+        title: "A study".into(),
+        question: Some("What holds?".into()),
+        method: None,
+        head: "1. It holds [S1].".into(),
+        sources: vec![SourceLine {
+            n: 1,
+            rest: "https://example.org/a".into(),
+            locator: "https://example.org/a".into(),
+        }],
+        tail: String::new(),
+        no_final_newline: false,
+        scope: Scope::Org,
+        path: None,
+        for_ids: Vec::new(),
+        asked_words: None,
+        read_how: ReadHow::FirstHand,
+    };
+    let text = research_text(&Research {
+        id: "research:a".into(),
+        fields,
+        source_ids: Vec::new(),
+        modified: 0.0,
+    });
+    assert_eq!(
+        text,
+        "# A study\n\n## Question\n\nWhat holds?\n\n## Findings\n\n1. It holds [S1].\n\n## Sources\n\n- S1 https://example.org/a\n"
+    );
+    let parsed = saga::research::parse_research(&text, "a.md").unwrap();
+    assert_eq!(
+        (parsed.title.as_str(), parsed.sources.len()),
+        ("A study", 1)
+    );
+}
+
+#[test]
 fn adopting_a_memory_file_without_frontmatter_fails_naming_it() {
     saman::block_on_current(async move {
         let f = fixed().await;

@@ -39,8 +39,10 @@ agent is selected. When no window shows the panel, a notice says that an agent n
 
 Click the plus at the top of the list, or press `Ctrl Shift A` (command `agent.new`). The panel shows "New agent":
 
-1. Choose the agent. The line under it says when a program is not installed; "How to install it" opens the guide's page
-   about it.
+1. Choose the agent. The list has Claude, Codex, Antigravity, Kimi, opencode, DeepSeek, the ones that run through
+   OpenRouter or Ollama, and each profile of your own. You need no file of settings for them. An entry says "not
+   installed" or "no key" when it cannot start, and the line under the field says why. The agent that is chosen at first
+   is one that can start.
 2. Choose the folder. A project with linked worktrees has one line for each of them.
 3. Write what the agent must do first, and press `Ctrl Enter` or "Start". `Enter` makes a new line.
 
@@ -56,8 +58,22 @@ again when it is back, and one agent starts, not two.
 
 ## When an agent cannot start
 
-drgnx installs no agent and signs in to none. When "New agent" says that an agent is not installed, install its program as
-its maker says, in a folder of the hub's `PATH`, or give its profile the full path of the program. When the agent says that
+drgnx installs no agent and signs in to none. Claude Code and Codex need a second program, which drgnx talks to them
+with: `claude-agent-acp` and `codex-acp`. When the agent is on your machine and that program is not, "New agent" says so
+and names the program. When "New agent" says that an agent is not on this machine, it names the program that it starts.
+Install that program as its maker says, on the `PATH` of your login shell, or give the profile the
+full path of the program.
+
+drgnx reads the `PATH` of your login shell itself, when the hub starts and each time you open "New agent". It does not
+wait for the read. A program that you install later is found with no restart. The shell is read in your home folder: a
+tool that `mise` or `asdf` sets for your whole account is found, and one that only a project's folder sets is not. When
+your login shell cannot be read, "New agent" says why. drgnx takes only the `PATH` from that shell and no other
+variable.
+
+An agent that needs a provider's key says "drgnx has no key for" and the provider. drgnx cannot take a key from you in
+the editor yet, so choose an agent that signs in by itself.
+
+When the agent says that
 you are not signed in, start the program of the agent in a terminal, sign in there, and start the agent here again.
 
 These pages say more: [Claude Code](claude-code.md), [Codex](codex.md), [Kimi Code](kimi.md) and
@@ -86,7 +102,20 @@ A command that is longer than the card has a line under it that says how many li
 command: click "Show more", turn the wheel, or press `Page Down` while the card has the keys. At the end the line says
 "All lines shown".
 
+An agent can send values with its request that the card does not show, for example the description of a command or
+the folder that it runs in. Then the card has a line such as "2 more values". Click it to show them below that line,
+each with its name, and click it again to hide them. drgnx masks a value that looks like a secret, and shows no value
+of a request that names a private file. One yes answers the whole request, also these values.
+
+A request that takes a protection of the agent's program away says so at once: "It asks to run outside its sandbox".
+So does a command of Claude with `dangerouslyDisableSandbox`, and a request of Codex for more rights, which the card
+shows below that line.
+
 - **Allow once** allows it this time. `Ctrl Enter` does the same.
+- **Allow again…** (`Ctrl Shift Enter`) allows nothing yet. It opens a choice in the same card: **In this chat**, which
+  is chosen first, or **In this project** ([below](#allow-again-in-this-project)). `Up` and `Down` choose, the button
+  says what it does (`Ctrl Enter`), and **Back** or `Esc` closes the choice and denies nothing. No single key gives a
+  rule of the project, and a key does nothing for a moment after a card appears or opens.
 - **Allow in this chat** also allows the same again in this chat, without a question:
   - for a command, exactly the same command, with the same text;
   - for a change of a file, each later change of files in the project folder of this chat;
@@ -104,8 +133,47 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
   step that was allowed this way. It ends when the chat ends.
 - **Deny** does not allow it. `Esc` does the same.
 
+### Allow again in this project
+
+A rule of the project answers all chats and agents of the project, also new ones, in the folder of your checkout and in
+its worktrees. Before you say yes, the card says what the rule covers: its words, what can change, and where. When
+drgnx knows that a command runs code of the project, which agents can change, the card says so before you choose.
+
+- For a command you choose all that the rule covers, or **Only this command**.
+- For a change of a file you choose the file, its folder or the folder above. A rule never covers a file that starts
+  programs, or a private file.
+- When no rule is possible, the row says why ("In this project: not possible"). This is so for the commands that always
+  ask, for a command that drgnx cannot read fully, and for an agent with no sandbox.
+- When you allowed it in another copy of the project, the card asks again for this copy. When a file that the command
+  runs (a `Makefile`, say) changed since your yes, the card says so and asks again.
+- The card shows one command that the rule also runs and one that still asks.
+
+The line of a step that a rule allowed ends in "your rule". Open the step to read the rules by name, with **Show the
+rule**. A new rule has a notice with **Remove**.
+
+### The list of a project
+
+**Allowed without a question** (in the Agents menu, and in the command palette) shows what agents may do without a
+question in the project of the window. Only you can read and change it, in the editor: a program that an agent
+started is refused, also in a shell outside its sandbox. drgnx knows such a program by the programs above it, and
+it knows an agent that works in a git repository. A program that hides its parent, or one of an agent that works
+in no repository, is not caught.
+
+- Each row shows the fixed words of a rule, what can change, and when it was made. A row whose file changed says
+  so: the next run asks again.
+- A click opens a row: who made it, what it also runs, what still asks, and what it can do. **Change\u{2026}** gives the
+  choices of the card: all of these or only this command, or the file or folder. The new rule takes the place of the
+  old one.
+- **Remove** takes the rule back. The notice has **Undo**, which gives the same rule again, as long as its checkout and
+  the files that it runs are as at your yes.
+- Write a command in the field to see whether it would run or ask, and which rule answers each part. `git`, `cargo`,
+  `go` or `npm` alone is too wide for a rule: the page offers the kinds that you can allow.
+- The list counts no uses: drgnx keeps no record that it could count.
+
 A chat asks before it runs a command that is not a plain read. In the permission rules this is the row "run a command"
-(`command.run`), which you can set to never or to allow.
+(`command.run`), which you can set to never or to allow. A plain read is `ls`, `cat`, `head`, `tail`, `wc`, `rg`,
+`grep`, `find` or `sed -n` (in a folder that you trusted also `git status`, `diff`, `log`, `show` or `blame`) with only
+its common flags. A flag that drgnx does not know makes the command ask.
 
 Some commands always ask in a chat. Their card has **Allow once** and **Deny** only, also when you allowed the same
 text before, and also when you set the chat's row for commands or for pushes to allow. A change of one of the files
@@ -221,3 +289,7 @@ again. Agents that run in the hub's jobs go on.
 
 An agent that you start in a terminal comes into the list after `drgnx agents setup` (see [Your agent's
 tools](agents.md)). drgnx cannot stop it: its row says that it runs in its own program.
+
+Click the row, or press `Enter` on it, for its page: whose program it is, its folder, and since when it is connected.
+drgnx cannot show its conversation or write to it. "New agent in this folder" opens the form of an agent of drgnx's own
+with that folder. `Esc` goes back to the list.

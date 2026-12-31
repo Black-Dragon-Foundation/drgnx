@@ -1317,6 +1317,8 @@ impl App {
         match side {
             Side::List => self.docs.documents().want_list(os, &list::panel(os)),
             Side::New => self.keys_to_start(os),
+            // its button takes them
+            Side::Outside => self.docs.documents().clear_focus(os),
             Side::Earlier => {
                 let group = super::earlier::group(os);
                 self.docs.documents().want_list(os, &group);

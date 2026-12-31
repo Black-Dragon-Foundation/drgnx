@@ -191,7 +191,18 @@ fn defaults_parse() {
             }]
         );
         assert_eq!(d.roles[3].chain[0].model, None);
-        assert_eq!(d.profiles.len(), 7);
+        assert_eq!(
+            d.profiles[7..]
+                .iter()
+                .map(|p| (p.name.as_str(), p.provider()))
+                .collect::<Vec<_>>(),
+            [
+                ("codex", Some(profiles::Provider::Codex)),
+                ("antigravity", Some(profiles::Provider::Agy)),
+                ("opencode", None),
+            ]
+        );
+        assert_eq!(d.profiles.len(), 10);
         assert_eq!(d.profiles[0].name, "claude");
         // Kimi and DeepSeek run their own agents; only the Claude Code profiles are job-safe
         for p in &d.profiles {
@@ -231,7 +242,7 @@ fn defaults_parse() {
         let l = Settings::load(b, none.path(), &Kv::default());
         assert_eq!(l.file, FileState::Absent);
         assert_eq!(l.providers.len(), 16);
-        assert_eq!(l.values.profile_names().len(), 7);
+        assert_eq!(l.values.profile_names().len(), 10);
         assert!(l.problems.is_empty());
     })
     .unwrap();
@@ -398,7 +409,7 @@ layers = ["vscode"]
         assert_eq!(or.zdr, Some(true));
         assert_eq!(v.ai_roles[0].chain.len(), 2);
         // what is not a runtime setting has no place to go: RUNTIME is the whole list
-        assert_eq!(RUNTIME_NAMES.len(), 123);
+        assert_eq!(RUNTIME_NAMES.len(), 124);
         assert!(RUNTIME_NAMES.iter().all(|n| {
             [
                 "agents.",
@@ -800,7 +811,7 @@ fn a_bad_profile_has_a_path() {
         )
     );
     assert_eq!(p.ai.as_deref(), Some("claude-openrouter"));
-    assert_eq!(l.values.profile_names().len(), 8);
+    assert_eq!(l.values.profile_names().len(), 11);
 }).unwrap();
 }
 

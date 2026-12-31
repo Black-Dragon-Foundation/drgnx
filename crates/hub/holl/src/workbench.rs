@@ -19,6 +19,7 @@ use muninn::index::{AnswerOp, CanAnswer};
 use runstav::methods::agents::{
     HookCallAnswer, HookCallParams, HookSessionAnswer, HookSessionParams, HookSource, IdCheckAnswer,
 };
+use runstav::methods::mcp::SessionParams;
 use runstav::wire::{Error, ErrorCode};
 
 use stjorn::host::Host as _;
@@ -130,6 +131,17 @@ pub async fn hook_call(f: &Front, _c: &Caller, p: HookCallParams) -> Result<Hook
     })
 }
 
+/// `mcp/session`: a session of the tools, opened on the settings as the file says now.
+pub async fn mcp_session(f: &Front, p: SessionParams) -> Result<serde_json::Value, Error> {
+    let t = crate::clock::real_now();
+    f.refresh_settings().await;
+    if t.elapsed() > crate::sessions::SLOW_OPEN {
+        let ms = t.elapsed().as_millis() as u64;
+        tracing::warn!(ms, "mcp/session: the settings took {ms} ms to refresh");
+    }
+    f.mcp.open(p).await.map(|a| serde_json::json!(a))
+}
+
 /// `agents/id-check`: the faults of the records of the agents outside drgnx, read now.
 pub async fn id_check(f: &Front) -> Result<IdCheckAnswer, Error> {
     let faults = crate::agent_ids::faults(f).await.map_err(internal)?;
@@ -142,7 +154,7 @@ pub(crate) async fn count(f: &Front, what: Count) {
     count_word(f, what.word()).await;
 }
 
-async fn count_word(f: &Front, what: &'static str) {
+pub(crate) async fn count_word(f: &Front, what: &str) {
     let Some(state) = f.mcp.state_dir() else {
         return;
     };

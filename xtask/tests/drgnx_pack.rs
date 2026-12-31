@@ -299,6 +299,7 @@ fn the_write_back_stages_say_what_comes_back() {
         ("fix", "fix-report.json"),
         ("scenes", "scene-out/"),
         ("xtask-bin", "xtask-out/"),
+        ("probe-bin", "probe-out/"),
     ] {
         let o = canon(stage, "outputs");
         assert!(o.contains(outputs), "{stage}: outputs {o}");
@@ -334,7 +335,7 @@ fn the_write_back_stages_say_what_comes_back() {
         );
     }
     let gate = p.gate.as_ref().unwrap();
-    for stage in ["fix", "lock", "schema", "scenes", "xtask-bin"] {
+    for stage in ["fix", "lock", "schema", "scenes", "xtask-bin", "probe-bin"] {
         assert!(
             !gate.stages.iter().any(|s| s == stage),
             "{stage} is in the gate"
@@ -1173,11 +1174,16 @@ fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
             assert!(run.contains(want), "{name}: no {want} in {run}");
         }
     }
-    // the script is the preset's: the pack's own text names none of it (its `pipefail` is the listings')
+    // the script is the preset's: the pack's own text names none of it (its `pipefail` is the listings'), and the one
+    // report it asks cargo for is `probe-bin`'s, which reads the path of its binary there
     let raw = include_str!("../../.drgnx/jobs.toml");
+    let asks: Vec<&str> = raw
+        .lines()
+        .filter(|l| l.contains("json-render-diagnostics"))
+        .collect();
     assert!(
-        !raw.contains("json-render-diagnostics") && !raw.contains("used-units"),
-        "the pack carries the report script"
+        !raw.contains("used-units") && asks.iter().all(|l| l.contains("probe-out/einherjar-probe")),
+        "the pack carries the report script: {asks:?}"
     );
     assert!(
         raw.matches("prune = true").count() >= 2,
@@ -1820,7 +1826,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
     let p = pack();
-    assert_eq!(p.stages.len(), 34);
+    assert_eq!(p.stages.len(), 35);
     let without_preset = |c: forseti::Canon| match c {
         forseti::Canon::Plist(mut kv) => {
             kv.retain(|(k, _)| k != "preset");

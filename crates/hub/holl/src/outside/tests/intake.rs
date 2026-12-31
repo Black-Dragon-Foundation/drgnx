@@ -264,6 +264,104 @@ fn a_file_of_a_folder_that_is_gone_is_not_known() {
     });
 }
 
+/// A folder that was there with a `.gitignore` of its own and is removed: a file in it is not known, also in the
+/// standing worktree. A new folder, and a removed one with no rules of its own, stay judged.
+#[test]
+fn a_removed_folder_with_rules_of_its_own_stays_unjudged() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        use laekr::host::Shown as _;
+        let _kept = w.search_keeps_out(&[]).await;
+        let root = w.root.clone();
+        crate::clock::blocking(move |b| {
+            for dir in ["ruled/deep", "plain"] {
+                eitri::fs::create_dir_all(b, root.join(dir)).unwrap();
+            }
+            eitri::fs::write(b, root.join("ruled/deep/.gitignore"), "secret.txt\n").unwrap();
+            eitri::fs::write(b, root.join("plain/a.rs"), "a").unwrap();
+            git(b, &root, &["add", "."]);
+            for dir in ["ruled", "plain"] {
+                eitri::fs::remove_dir_all(b, root.join(dir)).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let paths = [
+            "ruled/deep/secret.txt",
+            "ruled/secret.txt",
+            "plain/new.rs",
+            "fresh/dir/new.rs",
+        ]
+        .map(|n| w.root.join(n))
+        .to_vec();
+        let words = w.f.privacy_below(w.root.clone(), paths).await.unwrap();
+        assert_eq!(
+            words,
+            [
+                Privacy::NotKnown,
+                Privacy::NotKnown,
+                Privacy::Normal,
+                Privacy::Normal
+            ]
+        );
+        w.f.end_now().await;
+    });
+}
+
+/// A new file in folders that are not there yet is judged by the folders that are, for one who works in the standing
+/// worktree: the deny list, the names of secrets and what git ignores hold, through a link too.
+#[test]
+fn a_new_file_in_a_new_folder_is_judged_by_the_folders_that_are() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        use laekr::host::Shown as _;
+        let _kept = w.search_keeps_out(&[&w.root.join("held/new/a.rs")]).await;
+        let root = w.root.clone();
+        crate::clock::blocking(move |b| {
+            eitri::fs::write(b, root.join(".gitignore"), "build/\n").unwrap();
+            eitri::fs::create_dir_all(b, root.join("held")).unwrap();
+            eitri::fs::symlink(b, "held", root.join("way")).unwrap();
+        })
+        .await
+        .unwrap();
+        let paths = [
+            "new/dir/a.rs",
+            "new/dir/.env",
+            "build/deep/a.rs",
+            "held/new/a.rs",
+            "way/new/a.rs",
+        ]
+        .map(|n| w.root.join(n))
+        .to_vec();
+        let words =
+            w.f.privacy_below(w.root.clone(), paths.clone())
+                .await
+                .unwrap();
+        assert_eq!(
+            words[..4],
+            [
+                Privacy::Normal,
+                Privacy::Denied,
+                Privacy::Ignored,
+                Privacy::Denied
+            ]
+        );
+        assert_ne!(words[4], Privacy::Normal, "a link into a denied folder");
+        // with no standing worktree the same path stays unjudged
+        assert_eq!(
+            w.f.private(vec![paths[0].clone()]).await.unwrap(),
+            [Privacy::NotKnown]
+        );
+        let gone = w.root.join("no-such-worktree");
+        let path = gone.join("a/b.rs");
+        assert_eq!(
+            w.f.privacy_below(gone, vec![path]).await.unwrap(),
+            [Privacy::NotKnown]
+        );
+        w.f.end_now().await;
+    });
+}
+
 /// The folder of a checkout counts in the names of its files: a tool's own `auth.json` in a repository that is such a
 /// tool's settings folder is secret.
 #[test]

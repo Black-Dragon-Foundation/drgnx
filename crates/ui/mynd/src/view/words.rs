@@ -54,6 +54,7 @@ impl Texts {
             cell: Lp(words.ascii[usize::from(b'0' - b' ')]),
             last_empty: true,
             words: Some(words),
+            hang: false,
         }
     }
 
@@ -118,6 +119,7 @@ impl Documents {
         self.text.store.update(|s| {
             if let Some(view) = s.views.get_mut(&n) {
                 view.wrap = skjal::Wrap::Soft;
+                view.chosen_wrap = Some(skjal::Wrap::Soft);
             }
         });
         Ok(v)

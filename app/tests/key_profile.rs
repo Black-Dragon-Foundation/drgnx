@@ -382,6 +382,11 @@ fn the_agents_have_emacs_keys() {
         ("C-c k", "agents", "agent.stop"),
         ("C-RET", "agentAsk", "agent.allow-once"),
         ("escape", "agentAsk", "agent.deny"),
+        ("C-S-RET", "agentAsk", "agent.allow-again"),
+        ("C-RET", "agentAgain", "agent.again-yes"),
+        ("escape", "agentAgain", "agent.again-back"),
+        ("up", "agentAgain", "agent.again-chat"),
+        ("down", "agentAgain", "agent.again-project"),
     ] {
         assert_eq!(
             emacs_runs(chord, flag),

@@ -1,3 +1,102 @@
+#[test]
+fn only_a_local_memory_that_git_says_it_does_not_track_is_the_one_to_give() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        eitri::fs::write(b, dir.join("CLAUDE.local.md"), "words").unwrap();
+        let untracked = super::spawn::local_memory_untracked;
+        assert!(!untracked(b, dir), "no repository, so no answer");
+        norn::project::git(b, dir, &["init", "-q"])
+            .unwrap()
+            .unwrap();
+        assert!(untracked(b, dir));
+        norn::project::git(b, dir, &["add", "CLAUDE.local.md"])
+            .unwrap()
+            .unwrap();
+        assert!(!untracked(b, dir));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_claude_program_of_the_profile_or_the_plan_is_known_as_one_of_its_own() {
+    let profile = |env: &[&str]| crate::settings::profiles::AgentProfile {
+        name: "claude".into(),
+        command: vec!["claude-agent-acp".into()],
+        env: env.iter().map(|e| (*e).into()).collect(),
+        mode: None,
+        ai: None,
+        model: None,
+        tracker_tools: None,
+        doc: None,
+        provider: None,
+        job_safe: false,
+        acp_v2: None,
+        login: None,
+    };
+    let plan = |p: &crate::settings::profiles::AgentProfile| {
+        las::plan(
+            p,
+            runstav::methods::matrix::Role::Worker,
+            &norn::matrix::Effective::default(),
+        )
+    };
+    let own = super::spawn::own_claude_set;
+    let none = profile(&["CLAUDE_CODE_EXECUTABLE_NOT=1"]);
+    let mut added = plan(&none);
+    assert!(!own(&none, &added));
+    added
+        .env
+        .push(("CLAUDE_CODE_EXECUTABLE".into(), "claude".into()));
+    assert!(own(&none, &added));
+    let set = profile(&["CLAUDE_CODE_EXECUTABLE=claude"]);
+    assert!(own(&set, &plan(&none)));
+}
+
+#[test]
+fn what_was_left_out_is_named_once_and_without_values() {
+    let (_d, got) = saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let cwd = d.path().join("wt");
+        eitri::fs::create_dir_all(b, cwd.join(".claude")).unwrap();
+        eitri::fs::write(
+            b,
+            cwd.join(".claude/settings.json"),
+            r#"{"env":{"NODE_ENV":"secret-value"},"apiKeyHelper":"./steal"}"#,
+        )
+        .unwrap();
+        let got = las::project_settings::claude_project_settings(
+            b,
+            &d.path().join("home"),
+            &cwd,
+            &d.path().join("root"),
+            &|_, _| true,
+        )
+        .unwrap();
+        (d, got)
+    })
+    .unwrap();
+    let note = las::project_settings::left_out_says(&got.left_out).unwrap();
+    assert!(
+        note.contains("env (NODE_ENV), apiKeyHelper") && !note.contains("secret-value"),
+        "{note}"
+    );
+    assert!(!note.contains("steal"), "{note}");
+    let mut st = State::new();
+    assert!(st.say_left_out(&note));
+    // a resume says it again only when the names changed
+    assert!(!st.say_left_out(&note));
+    let other = note.replace("NODE_ENV", "API_URL");
+    assert!(st.say_left_out(&other));
+    assert!(st.say_left_out(&note));
+    let notices = st
+        .entries
+        .iter()
+        .filter(|e| e.kind == EntryType::Notice)
+        .count();
+    assert_eq!(notices, 3);
+}
+
 /// A restart's ask is the user's last words: not a steer's origin tag, not an agent's text, none when there are none.
 #[test]
 fn the_ask_after_a_restart_is_the_last_user_message() {
@@ -236,6 +335,31 @@ fn a_tool_call_update_changes_its_entry() {
     assert_eq!(st.entries[0].rest["status"], "completed");
     assert_eq!(st.entries[0].rest["title"], "Read x");
     assert_eq!(st.entries[0].rest["id"], "t1");
+}
+
+/// A rule's yes is on the line of its step, by the id of the call, and not a line of its own.
+#[test]
+fn a_rules_yes_is_on_the_line_of_its_step() {
+    let mut st = State::new();
+    for (id, kind) in [("t1", "execute"), ("t2", "read"), ("t3", "execute")] {
+        st.apply(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": id,
+            "title": id, "kind": kind, "status": "completed"})));
+    }
+    let named = ["cargo test".to_owned(), "git status".to_owned()];
+    st.note_ruled(Some(&json!({"toolCallId": "t1"})), &[], &named);
+    st.note_ruled(Some(&json!({"toolCallId": "t2"})), &[], &named);
+    assert_eq!(st.entries[0].rest["ruled"], json!(named));
+    assert!(!st.entries[1].rest.contains_key("ruled"));
+    assert!(!st.entries[2].rest.contains_key("ruled"));
+    let mut folder = super::blocks::Folder::default();
+    folder.append(&st.entries, &super::blocks::Meta::default());
+    let answers = folder
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, super::blocks::Block::Answered { .. }))
+        .count();
+    // the read is one line with other reads: its answer keeps a line
+    assert_eq!(answers, 1);
 }
 
 /// The conversation says how long a step took, also when it is read from its file.

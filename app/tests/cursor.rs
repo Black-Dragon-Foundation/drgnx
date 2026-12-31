@@ -10,6 +10,7 @@ use crate::common;
 use crate::explorer::{Wire, pool};
 use crate::pane::rows_are;
 use crate::thumb::{button, file_of, motion, numbered_lines, pointer, press_at, views};
+use crate::wrap::no_wrap;
 
 /// The height of a line of code.
 const LINE: f32 = 21.0;
@@ -217,6 +218,7 @@ run!(
     the_view_follows_the_cursor_along_a_long_line,
     &"a".repeat(600),
     |b, app| {
+        no_wrap(&mut app, b);
         keys(&mut app, b, &["end"]);
         at(&mut app, 1, 601);
         // the left edge of the view is not the start of the line now
@@ -312,6 +314,7 @@ run!(
     a_very_long_line_moves_by_one_character_too,
     &"a".repeat(100_000),
     |b, app| {
+        no_wrap(&mut app, b);
         keys(&mut app, b, &["end"]);
         at(&mut app, 1, 100_001);
         keys(&mut app, b, &["left"]);

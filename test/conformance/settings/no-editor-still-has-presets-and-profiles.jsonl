@@ -4,4 +4,4 @@
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"settings": {"file": "ok", "problems": 0, "presets": 16, "profiles": 7}}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"settings": {"file": "ok", "problems": 0, "presets": 16, "profiles": 10}}}}

@@ -29,10 +29,14 @@ use sha1::{Digest, Sha1};
 use urdr::Connection;
 use urdr::graph::entity::{self, Changes};
 use urdr::graph::guard::{self, Guard};
-use urdr::graph::{Class, Tx, TxMeta, WriteError};
+use urdr::graph::{Class, Tx, WriteError};
 
 use crate::project::base36;
 use crate::scope::Caller;
+
+mod rules;
+pub(crate) use rules::who_of;
+pub use rules::{create_rule, restore_rule, revoke_rule, revoked_rule, rule_of, rules_of};
 
 /// The refusal of a grant write by any class but the user's.
 pub const GRANTS_ARE_THE_USERS: &str = "grants are the user's";
@@ -196,6 +200,9 @@ pub enum What {
         target: Option<Value>,
         change: Option<Change>,
     },
+    /// For `Rule`: what all agents of a project may run without a question, as `fylgja::rules` writes it (a form
+    /// that it does not read is no rule).
+    Rule(Value),
 }
 
 const OPTIONS_GLOBAL: &str = "options:global";
@@ -244,6 +251,7 @@ impl What {
                 }
                 o
             }
+            What::Rule(rule) => json!({ "rule": rule }),
         }
     }
 
@@ -285,6 +293,7 @@ impl What {
             "project" => v.as_i64().map(What::Project),
             "task" => v.as_i64().map(What::Task),
             "plan" => v.as_str().map(|s| What::Plan(s.into())),
+            "rule" => v.is_object().then(|| What::Rule(v.clone())),
             _ => None,
         }
     }
@@ -317,6 +326,7 @@ impl fmt::Display for What {
                 }
                 Ok(())
             }
+            What::Rule(_) => f.write_str("a rule"),
         }
     }
 }
@@ -333,6 +343,8 @@ pub enum Access {
     TaskWrite,
     /// Write md files in the folders that hold only records (`agents.record-folders`), for a project or every project.
     EditRecords,
+    /// A rule of a project: a kind of command that its agents may run without a question ([`create_rule`]).
+    Rule,
 }
 
 impl Access {
@@ -345,6 +357,7 @@ impl Access {
             Access::Matrix => "matrix",
             Access::TaskWrite => "task-write",
             Access::EditRecords => "edit-records",
+            Access::Rule => "rule",
         }
     }
 
@@ -356,6 +369,7 @@ impl Access {
             "matrix" => Some(Access::Matrix),
             "task-write" => Some(Access::TaskWrite),
             "edit-records" => Some(Access::EditRecords),
+            "rule" => Some(Access::Rule),
             _ => None,
         }
     }
@@ -369,8 +383,12 @@ fn fits(access: Access, what: &What) -> bool {
         What::Task(_) => matches!(access, Access::EditUserTasks | Access::TaskWrite),
         What::Plan(_) => access == Access::TaskWrite,
         What::Matrix { .. } => access == Access::Matrix,
-        What::Project(_) => !matches!(access, Access::Options | Access::Matrix),
-        What::All => !matches!(access, Access::Options | Access::Matrix | Access::TaskWrite),
+        What::Rule(_) => access == Access::Rule,
+        What::Project(_) => !matches!(access, Access::Options | Access::Matrix | Access::Rule),
+        What::All => !matches!(
+            access,
+            Access::Options | Access::Matrix | Access::TaskWrite | Access::Rule
+        ),
     }
 }
 
@@ -381,8 +399,9 @@ fn who_fits(access: Access, who: &Who) -> bool {
         Who::Agent(_) | Who::Kind(_) | Who::AnyOutside => {
             matches!(access, Access::TaskWrite | Access::EditRecords)
         }
-        Who::Session(_) => true,
-        Who::Project(_) | Who::Profile(_) => access != Access::Matrix,
+        Who::Session(_) => access != Access::Rule,
+        Who::Project(_) => access != Access::Matrix,
+        Who::Profile(_) => !matches!(access, Access::Matrix | Access::Rule),
     }
 }
 
@@ -514,7 +533,7 @@ pub struct Filter {
 /// Put norn's class rules into GUARD: entities of kind `grant` and `meta` keys `privacy:*` are the user's; entities of kind `option` are the user's, or an agent's under a matching `options` grant
 /// ([`crate::options::rule`]).
 pub fn register(guard: &mut Guard) {
-    guard::register_rule(guard, "grant", grant_rule);
+    guard::register_rule(guard, "grant", rules::grant_rule);
     guard::register(guard, "run", Class::System, RUNS_ARE_THE_HUBS);
     guard::register_rule(guard, "option", crate::options::rule);
     crate::privacy::register(guard);
@@ -705,6 +724,7 @@ struct Extras {
     names: Option<Vec<String>>,
     ops: Option<Vec<String>>,
     card: Option<i64>,
+    title: Option<String>,
 }
 
 fn create_with(
@@ -715,7 +735,12 @@ fn create_with(
     extras: Extras,
     expires: Option<f64>,
 ) -> Result<Grant, WriteError> {
-    let Extras { names, ops, card } = extras;
+    let Extras {
+        names,
+        ops,
+        card,
+        title: said,
+    } = extras;
     user_only(tx)?;
     if !fits(access, &what) {
         return Err(refused(match access {
@@ -729,6 +754,7 @@ fn create_with(
                 "a task-write grant opens a project, a plan or a task (and its descendants), never every project"
             }
             Access::EditRecords => "an edit-records grant opens a project or every project (*)",
+            Access::Rule => "a rule of a project holds what may run",
         }));
     }
     if !who_fits(access, &who) {
@@ -790,7 +816,11 @@ fn create_with(
                 return Err(refused(&format!("no plan {id}")));
             }
         }
-        What::All | What::OptionsGlobal | What::OptionsProject | What::Matrix { .. } => {}
+        What::All
+        | What::OptionsGlobal
+        | What::OptionsProject
+        | What::Matrix { .. }
+        | What::Rule(_) => {}
     }
     for (n, kind) in ends {
         if !is_live(tx, n, kind)? {
@@ -827,6 +857,7 @@ fn create_with(
         None if access == Access::Matrix => format!("{who} may use {what}"),
         None => format!("{who} may {} {what}", access.as_str()),
     };
+    let title = said.map_or(title, |said| format!("{who} may run {said}"));
     let mut id = None;
     for attempt in 0..16u32 {
         let seed = format!("{}\0{}\0{data}\0{attempt}", tx.id(), tx.at());
@@ -987,24 +1018,8 @@ fn user_only(tx: &Tx<'_>) -> Result<(), WriteError> {
     Ok(())
 }
 
-/// The guard's rule for kind `grant`: the user's, and the hub's own moves of a stored grant's lifecycle (its timer
-/// expires and retires them: a write by the `hub` actor to a grant that exists, never a create); never an agent's,
-/// an outside agent's, an import's or a scan's.
-fn grant_rule(
-    _: &Connection,
-    meta: &TxMeta,
-    _: f64,
-    target: urdr::graph::guard::Target<'_>,
-) -> Result<(), WriteError> {
-    match meta.class {
-        Class::User => Ok(()),
-        Class::System if meta.actor == "hub" && target.origin.is_none() => Ok(()),
-        _ => Err(refused(GRANTS_ARE_THE_USERS)),
-    }
-}
-
 /// The grants CALLER may see that match FILTER (an agent or ext caller: only grants whose `who` is its own; the
-/// others would name other projects and their grants).
+/// others would name other projects and their grants; and never a rule of a project, which only the user reads).
 pub fn list(
     conn: &Connection,
     caller: &Caller,
@@ -1014,7 +1029,7 @@ pub fn list(
     let everything = matches!(caller.class, Class::User | Class::System);
     Ok(live(conn)?
         .into_iter()
-        .filter(|g| everything || g.who.matches(caller))
+        .filter(|g| everything || (g.who.matches(caller) && g.access != Access::Rule))
         .filter(|g| filter.who.as_ref().is_none_or(|w| *w == g.who))
         .filter(|g| filter.active.is_none_or(|a| g.active(now) == a))
         .collect())
@@ -1052,7 +1067,8 @@ pub fn may_edit_user_task(
                 What::Plan(_)
                 | What::OptionsGlobal
                 | What::OptionsProject
-                | What::Matrix { .. } => false,
+                | What::Matrix { .. }
+                | What::Rule(_) => false,
             }
     }))
 }
@@ -1105,18 +1121,22 @@ fn covers(
         What::Project(p) => Ok(project == Some(*p)),
         What::Task(n) => ancestor(conn, task, |e| e.n == *n),
         What::Plan(id) => ancestor(conn, task, |e| e.id == *id),
-        What::All | What::OptionsGlobal | What::OptionsProject | What::Matrix { .. } => Ok(false),
+        What::All
+        | What::OptionsGlobal
+        | What::OptionsProject
+        | What::Matrix { .. }
+        | What::Rule(_) => Ok(false),
     }
 }
 
-/// Whether TASK or one of its `parent_of` ancestors (up to 64 levels) satisfies WANT.
+/// Whether TASK or one of its `parent_of` ancestors (the oldest link of each counts) satisfies WANT.
 fn ancestor(
     conn: &Connection,
     task: i64,
     want: impl Fn(&entity::Ent) -> bool,
 ) -> Result<bool, urdr::SqliteError> {
-    let mut at = task;
-    for _ in 0..64 {
+    let (mut at, mut seen) = (task, std::collections::HashSet::new());
+    while seen.insert(at) {
         let Some(e) = entity::by_n(conn, at)? else {
             return Ok(false);
         };
@@ -1124,7 +1144,7 @@ fn ancestor(
             return Ok(true);
         }
         let parent: Option<i64> = crate::tracker::opt(conn.query_row(
-            "select src from link where dst = ?1 and kind = 'parent_of' and tx_to = ?2 order by src limit 1",
+            "select src from link where dst = ?1 and kind = 'parent_of' and tx_to = ?2 order by id limit 1",
             (at, urdr::graph::schema::SENTINEL),
             |r| r.get(0),
         ))?;
@@ -1134,6 +1154,52 @@ fn ancestor(
         }
     }
     Ok(false)
+}
+
+/// The most tasks of one branch that [`branch_reach`] looks at.
+const MAX_BRANCH: usize = 10_000;
+
+/// Each (grant, task) pair in which a live `task-write` grant reaches TASK or a task below it (`parent_of`): what
+/// a change of a parent link must not add to. `None` when a grant is live and the branch is too large to check.
+pub(crate) fn branch_reach(
+    conn: &Connection,
+    task: i64,
+    now: f64,
+) -> Result<Option<std::collections::BTreeSet<(i64, i64)>>, urdr::SqliteError> {
+    let mut reach = std::collections::BTreeSet::new();
+    let grants: Vec<Grant> = live(conn)?
+        .into_iter()
+        .filter(|g| g.access == Access::TaskWrite && g.ops.is_some() && g.active(now))
+        .collect();
+    if grants.is_empty() {
+        return Ok(Some(reach));
+    }
+    let mut branch = std::collections::BTreeSet::from([task]);
+    let mut todo = vec![task];
+    let mut below =
+        conn.prepare("select dst from link where src = ?1 and kind = 'parent_of' and tx_to = ?2")?;
+    while let Some(at) = todo.pop() {
+        for dst in below.query_map((at, urdr::graph::schema::SENTINEL), |r| r.get::<_, i64>(0))? {
+            let dst = dst?;
+            if branch.insert(dst) {
+                if branch.len() > MAX_BRANCH {
+                    return Ok(None);
+                }
+                todo.push(dst);
+            }
+        }
+    }
+    for t in branch {
+        let Some(e) = entity::by_n(conn, t)? else {
+            continue;
+        };
+        for g in &grants {
+            if covers(conn, &g.what, t, e.project)? {
+                reach.insert((g.n, t));
+            }
+        }
+    }
+    Ok(Some(reach))
 }
 
 /// Whether CALLER holds an active `task-write` grant that names every one of OPS for TASK (an entity `n`). The user
@@ -2266,6 +2332,7 @@ mod tests {
             id,
             project,
             origin: None,
+            content: true,
         }
     }
 

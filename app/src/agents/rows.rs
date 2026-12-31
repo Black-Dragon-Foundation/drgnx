@@ -671,6 +671,29 @@ pub(crate) fn ask_lines(ask: &RowRequest) -> Vec<(String, bool)> {
     lines
 }
 
+/// The line of the card of ASK about the values that it does not show; empty when it shows all.
+pub(crate) fn more_values(ask: &RowRequest) -> String {
+    match ask.unshown.len() {
+        0 => String::new(),
+        1 => "1 more value".to_owned(),
+        n => format!("{n} more values"),
+    }
+}
+
+/// The lines of VALUES, each `name: value`: its name, on its first line alone, and the text of the line.
+pub(crate) fn value_lines(values: &[String]) -> Vec<(String, String)> {
+    let shown = super::words::shown;
+    let mut out = Vec::new();
+    for value in values {
+        let (name, text) = value.split_once(": ").unwrap_or(("", value));
+        let mut name = shown(name);
+        for line in text.split('\n') {
+            out.push((std::mem::take(&mut name), shown(line)));
+        }
+    }
+    out
+}
+
 /// An answer that the user can give: the option's id, the words of its button, and its command.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Answer {
@@ -715,23 +738,13 @@ pub(crate) fn answers(ask: &RowRequest) -> Vec<Answer> {
     out
 }
 
-/// Why the user is asked, and what the second button does when ASK has it. Empty for a question that asks for no
-/// permission: it has nothing to do with a grant.
-pub(crate) fn ask_reason(name: &str, ask: &RowRequest) -> String {
-    let always = ask.options.iter().any(|o| o.kind == "allow_always");
-    if always {
-        format!(
-            "Outside its grant. \u{201c}In this chat\u{201d} means that {name} does not ask again for {}.",
-            match ask.kind.as_deref() {
-                Some("execute") => "the same command",
-                Some("edit" | "delete" | "move") => "file changes in the project folder",
-                _ => "the same step",
-            }
-        )
-    } else if ask.options.iter().any(|o| o.kind == "allow_once") {
-        "Outside its grant.".to_owned()
-    } else {
-        String::new()
+/// Why the user is asked, as far as the question itself says. Empty for a question that asks for no permission: it has
+/// nothing to do with a grant.
+pub(crate) fn ask_reason(ask: &RowRequest) -> String {
+    let permission = |o: &str| o == "allow_once" || o == "allow_always";
+    match ask.options.iter().any(|o| permission(&o.kind)) {
+        true => "Outside its grant.".to_owned(),
+        false => String::new(),
     }
 }
 

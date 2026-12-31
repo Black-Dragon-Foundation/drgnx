@@ -9,6 +9,7 @@ use super::{Feature, PathBuf};
 /// (its `runner.conf`, [`kvm_projects`]): a shared or my-cloud machine's owner says which projects may have `/dev/kvm`.
 /// BUILD_NET_OFF (the same file's `build-net = "off"`) drops `build-net` whatever the rows say. `nested-containers`
 /// needs a row for PROJECT itself (never `*`) and NESTED, this runner's own offer ([`super::nested::refusal`] none).
+/// `fuse` needs a row for PROJECT itself (never `*`).
 pub fn allowed_for(
     project: &str,
     rows: &[(String, Feature)],
@@ -21,6 +22,7 @@ pub fn allowed_for(
         let ok = match (p.as_str(), f) {
             (_, Feature::BuildNet) if build_net_off => false,
             (p, Feature::NestedContainers) => nested && p == project,
+            (p, Feature::Fuse) => p == project,
             ("*", _) => true,
             (p, Feature::Kvm) => p == project && kvm_projects.iter().any(|k| k == project),
             (p, _) => p == project,

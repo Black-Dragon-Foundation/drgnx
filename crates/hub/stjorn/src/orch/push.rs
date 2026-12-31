@@ -144,9 +144,9 @@ pub async fn refusal(front: &dyn Host, job: &str, dir: &Path, command: &str) -> 
     if !pack.on("push-gate") {
         return None;
     }
+    // the caller's reader found a push (`fylgja::rules::row`); one that this gate cannot find in the words is unclear
     let pushes = match parse(command) {
-        Parsed::NotPush => return None,
-        Parsed::Unclear => {
+        Parsed::NotPush | Parsed::Unclear => {
             return Some(
                 "the push gate can't tell which commits this command sends: push with a plain `git push REMOTE \
                  REF…` (no shell around it, this repository, one ref at a time or several named)"

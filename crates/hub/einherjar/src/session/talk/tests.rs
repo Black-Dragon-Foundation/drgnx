@@ -84,7 +84,8 @@ fn an_answered_question_leaves_a_line() {
         BlockBody::Answered {
             title: "Run make".into(),
             answer: "denied".into(),
-            by: "you".into()
+            by: "you".into(),
+            named: Vec::new()
         }
     );
 }
@@ -161,6 +162,7 @@ fn a_read_of_a_private_file_is_a_step_of_its_own() {
             status: "completed".into(),
             private: true,
             secs: 1,
+            ruled: Vec::new(),
         }
     );
 }

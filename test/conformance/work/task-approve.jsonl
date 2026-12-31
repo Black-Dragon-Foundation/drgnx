@@ -15,5 +15,15 @@
 {"do": "sql_expect", "sql": "select json_extract(data, '$.stage_gates.plan_approved') from entity where kind = 'task' and json_extract(data, '$.number') = '1'","rows": [["approved by user"]]}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "tasks/approve", "params": {"task": "$t1", "gate": "red"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params", "path": "gate"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "tasks/write", "params": {"op": "create", "title": "step two", "cwd": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"id": "$any"}}}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'task' and title = 'step two'", "rows": [["$capture:t2"]]}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'plan'", "rows": [["$capture:plan"]]}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "plans/write", "params": {"plan": "$plan", "tasks": [{"number": "2", "id": "$t2"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {}}}
+{"do": "sql_expect", "sql": "select count(*) from entity where kind = 'task'", "rows": [[3]]}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "tasks/approve", "params": {"task": "$plan", "gate": "plan"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"stage": "build"}}}
+{"do": "sql_expect", "sql": "select count(*) from entity where kind = 'task' and json_extract(data, '$.stage_gates.plan_approved') like 'approved by user (plan %'", "rows": [[2]]}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "tasks/approve", "params": {"task": "task:none", "gate": "spec"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "$string"}}}

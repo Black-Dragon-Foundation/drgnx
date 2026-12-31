@@ -544,12 +544,16 @@ async fn launcher(
     }))
 }
 
+fn needs_trust() -> DebugStarted {
+    DebugStarted {
+        needs: Some(json!("trust")),
+        ..DebugStarted::default()
+    }
+}
+
 async fn start(front: &dyn Host, caller: &Caller, p: DebugStart) -> Result<DebugStarted, Error> {
     if !front.trusted(Path::new(&p.root)).await {
-        return Ok(DebugStarted {
-            needs: Some(json!("trust")),
-            ..DebugStarted::default()
-        });
+        return Ok(needs_trust());
     }
     if let Some(n) = p.config.strip_prefix("compound:") {
         if p.on_runner.is_some() {
@@ -635,11 +639,23 @@ async fn start(front: &dyn Host, caller: &Caller, p: DebugStart) -> Result<Debug
         ..super::record::Launch::default()
     };
     let debug = front.debug().debug().map_err(err)?;
+    // the tasks can run for minutes, and the user can take the trust back in that time
+    if !front.trusted(Path::new(&p.root)).await {
+        return Ok(needs_trust());
+    }
     let id = debug
         .start_with(caller.conn_id, &p.root, start, launcher, rec)
         .await
         .map_err(err)?;
     keep_watches(debug, vec![id.clone()], watches);
+    // taken back while the start ran: `stop_untrusted` did not see the session then, and it is in the list now
+    if !front.trusted(Path::new(&p.root)).await {
+        let stop = Op::Stop {
+            kill_debuggee: None,
+        };
+        annall::done(debug.control(&id, stop).await, "wire");
+        return Ok(needs_trust());
+    }
     if !after.is_empty() {
         let d = debug.clone();
         let env = front.shell_env().vars_os();
@@ -835,8 +851,21 @@ async fn select(front: &dyn Host, p: DebugSelect) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// The user took trust back (`agents/trust-folder`): every session of a folder that is trusted no longer stops.
+/// The user took trust back (`agents/trust-folder`): every session, what-if fork, replayed run and bisect of a folder
+/// that is no longer trusted stops.
 pub async fn stop_untrusted(front: &dyn Host) {
+    if let Some(forks) = front.debug().forks.get() {
+        for root in forks.roots() {
+            if !front.trusted(Path::new(&root)).await {
+                forks.stop_root(&root).await;
+            }
+        }
+    }
+    for root in front.debug().bisects.roots() {
+        if !front.trusted(Path::new(&root)).await {
+            front.debug().bisects.cancel_root(&root);
+        }
+    }
     let Ok(d) = front.debug().debug() else {
         return;
     };

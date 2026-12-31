@@ -33,6 +33,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use stjorn::host::Host as _;
 use stofn::arm;
 use stofn::exit::Exit;
 
@@ -50,6 +51,7 @@ mod index_host_tests;
 #[cfg(test)]
 pub(crate) mod open_projects_tests;
 mod opens;
+mod rules;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.
@@ -304,6 +306,7 @@ impl Front {
             stores: OnceLock::new(),
             shell_env: crate::shell_env::ShellEnv::default(),
             core: crate::agent_core::Core {
+                login_env: Default::default(),
                 agents,
                 outside,
                 budgets,
@@ -630,6 +633,7 @@ impl Front {
         let schema = self.schema.load(Ordering::Relaxed);
         let store = self.store_status(schema, wal_bytes);
         HubStatus {
+            origin: None,
             pid: u64::from(self.pid),
             socket: Some(self.socket.to_string_lossy().into_owned()),
             started: Some(self.started.clone()),
@@ -818,43 +822,6 @@ impl Front {
 
     /// `config/style`: the writing style in effect for the project: the setting `ai.writing-style`, resolved to its name
     /// and text (none when it is empty).
-    /// `agents/trust-folder`: the user's change to `<state>/trusted-folders.toml` through its one writer
-    /// (`fylgja::trust::Trust::set`, the hub's one `Trust`), or with no path the file's names.
-    pub(crate) async fn trust_folder(
-        &self,
-        p: runstav::methods::agents::TrustFolder,
-    ) -> Result<runstav::methods::agents::TrustedFolders, Error> {
-        let env = runstav::paths::Env::process();
-        let Some(home) = env.vars.get(stig::HOME_VAR).cloned() else {
-            return Err(internal(format!("the hub has no {}", stig::HOME_VAR)));
-        };
-        let file = runstav::paths::state_dir(&env).join("trusted-folders.toml");
-        let cell = self.tool_hub.cell.clone();
-        let shown = file.clone();
-        let listed = crate::clock::blocking(move |b| match p.path {
-            Some(dir) => cell.trust.set(
-                b,
-                &file,
-                std::path::Path::new(&home),
-                std::path::Path::new(dir.as_str()),
-                p.trusted,
-            ),
-            None => cell.trust.list(b, &file),
-        })
-        .await
-        .map_err(settings_internal)?
-        .map_err(|e| match e.kind() {
-            villa::Kind::Invalid => settings_refused(e),
-            _ => internal(e.message().to_owned()),
-        })?;
-        skyggna::wire::stop_untrusted(self).await;
-        Ok(runstav::methods::agents::TrustedFolders {
-            file: shown.display().to_string(),
-            folders: listed.folders,
-            untrusted: listed.untrusted,
-        })
-    }
-
     pub(crate) async fn config_style(
         &self,
         p: runstav::methods::config::StyleParams,
@@ -996,6 +963,13 @@ impl Front {
         Some(PathBuf::from(wal))
     }
 
+    /// Where the connection S comes from, with what the hub knows now.
+    pub(crate) fn origin(&self, s: &Session) -> crate::origin::Origin {
+        s.peer.origin(self.outside(), |pid, start| {
+            self.core.terms.started(pid, start)
+        })
+    }
+
     /// Count and log a refusal on connection CONN of CLASS.
     fn refused(&self, conn: u64, class: Class, method: Option<&str>, error: &Error) {
         saman::lock(&self.refusals).note(stund::rfc3339(now()), conn, class, method, error);
@@ -1005,7 +979,24 @@ impl Front {
     /// is `internal`; a refusal of its own, such as a wrong proof, is counted like the dispatcher's).  A
     /// notification is dispatched and never answered.
     pub async fn line(&self, s: &mut Session, out: &Arc<Outbox>, text: &str) {
-        let call = match dispatch::prelude(s.class, s.proto, text) {
+        // what a program of an agent may not do is refused here, before a service or a handler sees the call
+        let (dispatched, counted) = {
+            let mut counted = None;
+            let dispatched = dispatch::prelude_judged(s.class, s.proto, text, &mut |method| {
+                if s.class != Class::User {
+                    return None;
+                }
+                let verdict =
+                    crate::gate::judge(method, &self.origin(s), self.settings.refuses_programs());
+                counted = verdict.count;
+                verdict.refuse
+            });
+            (dispatched, counted)
+        };
+        if let Some(line) = counted {
+            crate::workbench::count_word(self, &line).await;
+        }
+        let call = match dispatched {
             Ok(c) => c,
             Err(ErrorAnswerOrDrop::Elsewhere(r)) => {
                 let caller = s.caller();
@@ -1072,7 +1063,11 @@ impl Front {
             Params::Ping(_) => Ok(json!({"pid": self.pid})),
             Params::ServicesList(_) => Ok(json!(self.services.list())),
             Params::ServicesRestart(p) => Ok(json!(self.services.restart(p.service))),
-            Params::Status(_) => Ok(json!(self.status_async().await)),
+            Params::Status(_) => {
+                let mut status = self.status_async().await;
+                status.origin = Some(self.origin(s).words());
+                Ok(json!(status))
+            }
             Params::StallsList(_) => Ok(json!(self.stalls.list())),
             Params::Subscribe(_) => {
                 self.editors.subscribe(s.conn, out.clone());
@@ -1124,17 +1119,7 @@ impl Front {
                 Ok(json!(true))
             }
             // a session starts on the settings as the file says now
-            Params::McpSession(p) => {
-                let t = crate::clock::real_now();
-                arm!({
-                    self.refresh_settings().await;
-                    if t.elapsed() > sessions::SLOW_OPEN {
-                        let ms = t.elapsed().as_millis() as u64;
-                        tracing::warn!(ms, "mcp/session: the settings took {ms} ms to refresh");
-                    }
-                    self.mcp.open(p).await.map(|a| json!(a))
-                })
-            }
+            Params::McpSession(p) => arm!(crate::workbench::mcp_session(self, p).await),
             Params::McpSessionClose(p) => {
                 arm!(self.mcp.close(p.sid.as_str()).await.map(|b| json!(b)))
             }
@@ -1190,6 +1175,18 @@ impl Front {
             }
             Params::ConfigStyle(p) => arm!(self.config_style(p).await.map(|r| json!(r))),
             Params::AgentsTrustFolder(p) => arm!(self.trust_folder(p).await.map(|r| json!(r))),
+            Params::AgentsRulesPropose(p) | Params::AgentsRulesTry(p) => {
+                arm!(self.rules_read(p).await.map(|r| json!(r)))
+            }
+            Params::AgentsRulesCard(p) => arm!(self.rules_card(&caller, p).await.map(|r| json!(r))),
+            Params::AgentsRulesAdd(p) => arm!(self.rules_add(&caller, p).await.map(|r| json!(r))),
+            Params::AgentsRulesList(p) => arm!(self.rules_list(p).await.map(|r| json!(r))),
+            Params::AgentsRulesRemove(p) => {
+                arm!(self.rules_remove(&caller, p).await.map(|r| json!(r)))
+            }
+            Params::AgentsRulesRestore(p) => {
+                arm!(self.rules_restore(&caller, p).await.map(|r| json!(r)))
+            }
             Params::SettingsGet(p) => arm!(self.settings_get(p).await.map(|r| json!(r))),
             Params::SettingsSet(p) => arm!(self.settings_set(p).await.map(|r| json!(r))),
             Params::ConfigChanged(_) => arm!({
@@ -1314,7 +1311,9 @@ impl Front {
             | Params::TermSessionEnd(_)
             | Params::TermAttach(_)) => {
                 let conn = s.conn;
-                arm!(crate::term::methods::serve(&self.core.terms, conn, p).await)
+                // kept with a terminal that `term/open` starts, and with one that the call writes into
+                let by_agent = self.origin(s).agent_behind();
+                arm!(crate::term::methods::serve(&self.core.terms, conn, by_agent, p).await)
             }
             Params::OrchEvidence(p) => {
                 arm!(
@@ -1866,6 +1865,7 @@ impl Front {
             | Params::CardsSettle(_)
             | Params::TasksReady(_)
             | Params::TasksFind(_)
+            | Params::TasksOutline(_)
             | Params::TasksWrite(_)
             | Params::TasksApprove(_)) => {
                 // a card's answer that moves a mirror tells it (`mirror-state`), broadcast once the method answered

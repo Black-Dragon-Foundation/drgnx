@@ -110,6 +110,9 @@ pub struct StepWrite {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct TaskWrite {
     pub number: TaskNumber,
+    // a task that exists, taken as this step of the plan; plain comment: no schema description
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ParsedId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Bounded<String, 512>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -447,45 +450,45 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "plans/get", PlansGet(ByPlan) -> PlanView,
             size: Paged { default: PLAN_DEFAULT_LIMIT, max: PLAN_MAX_LIMIT },
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "a plan from the graph: its tasks with status, deps, interfaces, steps and their reports' interfaces, a page of tasks at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "plans/write", PlansWrite(WriteParams) -> PlanWritten,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: AsAgent,
             doc: "a plan created or changed with its tasks, steps and blocks links, in one tx (refused when base_version is behind)",
             check: check_write,
         ),
         method!(
             "brief/build", BriefBuild(ByTask) -> Brief,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "a task's brief from the graph (plan section, AGENTS.md, the matrix as it applies, base branch, earlier interfaces, the check), or the user's edited one",
         ),
         method!(
             "brief/set", BriefSet(BriefSetParams) -> BriefSet,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Never,
             doc: "the user's edited brief for a task (a brief note the runner uses at dispatch)",
         ),
         method!(
             "reports/get", ReportsGet(ReportsParams) -> Reports,
             size: Paged { default: REPORTS_DEFAULT_LIMIT, max: REPORTS_MAX_LIMIT },
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "a task's structured reports, newest first, a page at a time (limit, cursor; next and remaining in the answer), or one by id",
             check: check_reports,
         ),
         method!(
             "decisions/effects", DecisionsEffects(EffectsParams) -> Effects,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "a decision's commits and the later hunks that overlap its lines (computed from git)",
         ),
         method!(
             "decisions/accept", DecisionsAccept(AcceptParams) -> Accepted,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Never,
             doc: "the user accepts a proposed decision (an outside manager's, or an agent's outside its own task): it becomes current and the decision it replaces becomes replaced; refused when it is not proposed",
         ),
     ]

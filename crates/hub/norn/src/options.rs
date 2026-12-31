@@ -231,6 +231,7 @@ pub mod deny {
         "agents.outside-manager",
         "agents.plugins",
         "agents.profiles",
+        "agents.programs",
         "agents.relaunch-limit",
         "agents.remote-commands",
         "agents.repeat-limit",
@@ -533,7 +534,8 @@ pub fn may_read(
                 Access::EditUserTasks
                 | Access::Matrix
                 | Access::TaskWrite
-                | Access::EditRecords => false,
+                | Access::EditRecords
+                | Access::Rule => false,
             }
     });
     Ok(if covered { Ok(()) } else { Err(NO_READ_GRANT) })

@@ -417,6 +417,7 @@ fn typing_goes_on_at_the_end_of_a_very_long_line() {
         let dir = tempfile::tempdir().unwrap();
         let long = "abcdefghi ".repeat(20_000);
         let (stub, mut app, file) = in_file(b, &rt, dir.path(), &format!("{long}\ntwo"));
+        crate::wrap::no_wrap(&mut app, b);
         keys(&mut app, b, &["end"]);
         at(&mut app, 1, 200_001);
         common::type_keys(&mut app, b, 1, "xyz");

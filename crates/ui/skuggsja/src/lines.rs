@@ -1,9 +1,12 @@
 //! The display map: the buffer's lines, the view's folds hiding some of them, tabs expanded, long lines wrapped.
 //!
 //! The map owns no truth. The text is the buffer's, the folds and the wrap are the view's; the map holds what follows
-//! from them (the hidden line ranges, and with wrap on the rows of each line) at the buffer's `local_version` it was
-//! synced to. A sync after edits measures only the lines the edits touched.
+//! from them (the hidden line ranges, and a number for each line: its rows with wrap on, its chars with wrap off) at
+//! the buffer's `local_version` it was synced to. A sync after edits measures only the lines the edits touched. A text
+//! of more than [`EXACT`] lines is measured where it is looked at ([`DisplayMap::ensure`]): a line that was not yet
+//! measured counts as one row.
 
+use crate::counts::Counts;
 use crate::folds::{self, Hid};
 use crate::{tabs, wrap};
 use kvardi::Lp;
@@ -19,6 +22,9 @@ pub const SLICE_MARGIN: usize = 64;
 /// A line of more chars than this, drawn without wrap, is cut to the window; its scroll column counts chars.
 pub const LONG_LINE: usize = 4096;
 
+/// A text of up to this many lines is measured whole when its map is made.
+pub const EXACT: usize = 5000;
+
 /// What the map is made for: the tab width, and the width of the text area in logical px with the width of one column
 /// of the code font (the wrap breaks by columns, and the code font is a monospace one).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,6 +36,8 @@ pub struct DisplayCfg {
     pub last_empty: bool,
     /// The text is words in letters of many widths: a wrapped line breaks between two words.
     pub words: Option<wrap::Words>,
+    /// The rows that continue a list item or a quote start under its text, as in Markdown.
+    pub hang: bool,
 }
 
 impl DisplayCfg {
@@ -76,6 +84,8 @@ pub struct DisplayLine {
     pub buffer_line: usize,
     /// The buffer chars the row shows (its slice, for a line cut to the window).
     pub chars: Range<usize>,
+    /// The blank cells that `text` starts with and the buffer does not have: a wrapped line keeps its indent.
+    pub pad: u32,
     /// The text that is drawn: tabs expanded, the inlay in. A fold's mark is no part of it.
     pub text: String,
     pub fold: Option<FoldSummary>,
@@ -105,9 +115,10 @@ pub struct DisplayMap {
     ends_nl: bool,
     hides: Vec<Hid>,
     inlay: Option<(usize, String)>,
-    /// With wrap on: the rows of each line (a fold's head is one row, whatever this says), and the rows before each line.
-    rows: Vec<u32>,
-    prefix: Vec<u64>,
+    /// With wrap on the rows of each line (a fold's head is one row, whatever this says), else its chars.
+    counts: Counts,
+    /// With wrap on: the rows that the folds take away, up to and with each fold.
+    cut: Vec<u64>,
     measured: u64,
     /// The chars of the text that the map copied: what a frame costs.
     copied: AtomicU64,
@@ -125,6 +136,8 @@ struct Shown {
     /// Where the inlay is (a char of the line) and how many chars it has.
     inlay: Option<(usize, usize)>,
     breaks: Vec<usize>,
+    /// The indent of the rows after the first; only a text of code has one.
+    indent: u32,
 }
 
 impl Shown {
@@ -146,6 +159,11 @@ impl Shown {
     }
 
     /// The first and the end index of row SUB.
+    /// The blank cells before row SUB of the line.
+    fn pad(&self, sub: usize) -> u32 {
+        if sub == 0 { 0 } else { self.indent }
+    }
+
     fn seg(&self, sub: usize) -> (usize, usize) {
         let a = if sub == 0 {
             0
@@ -192,8 +210,8 @@ impl DisplayMap {
             ends_nl: false,
             hides: Vec::new(),
             inlay: None,
-            rows: Vec::new(),
-            prefix: Vec::new(),
+            counts: Counts::default(),
+            cut: Vec::new(),
             measured: 0,
             copied: AtomicU64::new(0),
         };
@@ -211,15 +229,15 @@ impl DisplayMap {
             ends_nl: self.ends_nl,
             hides: self.hides.clone(),
             inlay: None,
-            rows: self.rows.clone(),
-            prefix: self.prefix.clone(),
+            counts: self.counts.clone(),
+            cut: self.cut.clone(),
             measured: self.measured,
             copied: AtomicU64::new(self.copied()),
         }
     }
 
-    /// Catches up with BUF and VIEW, changing only what their edits touched: with wrap off the lines the edits touched
-    /// are the only ones measured, with wrap on one edit measures its lines and several measure them all.
+    /// Catches up with BUF and VIEW, changing only what their edits touched: the lines the edits touched are the only ones
+    /// measured, but for several edits with wrap on, which make the whole map again.
     pub fn sync(&mut self, buf: &Buffer, view: &View) -> villa::Result<()> {
         let wrap = view.wrap == Wrap::Soft;
         let edits = if wrap == self.wrap {
@@ -232,35 +250,46 @@ impl DisplayMap {
         };
         let (n, ends_nl) = text_lines(buf, self.cfg.last_empty);
         let last = n - 1;
+        let touched = |at: usize, ins: usize| {
+            let first = buf.line_of_char(at).min(last);
+            (first, buf.line_of_char(at + ins).min(last).max(first))
+        };
         if !wrap {
             for m in &edits {
-                let first = buf.line_of_char(m.at).min(last);
-                let end = buf.line_of_char(m.at + m.ins).min(last);
-                self.measured += (end.saturating_sub(first) + 1) as u64;
+                let (first, end) = touched(m.at, m.ins);
+                self.measured += (end - first + 1) as u64;
             }
-        } else if let [m] = edits.as_slice() {
-            let first = buf.line_of_char(m.at).min(last);
-            let end = buf.line_of_char(m.at + m.ins).min(last).max(first);
+        }
+        if let [m] = edits.as_slice() {
+            let (first, end) = touched(m.at, m.ins);
             let old = (end - first + 1) as isize - (n as isize - self.nlines as isize);
             let old = usize::try_from(old)
                 .ok()
-                .filter(|o| first + o <= self.rows.len());
+                .filter(|o| first + o <= self.counts.len());
             let Some(old) = old else {
                 return self.full(buf, view);
             };
-            let fresh: Vec<u32> = (first..=end).map(|l| self.measure(buf, l)).collect();
-            self.measured += fresh.len() as u64;
-            self.rows.splice(first..first + old, fresh);
-            if self.rows.len() != n {
+            let many = end - first >= EXACT;
+            let fresh: Vec<u32> = (first..=end)
+                .map(|l| if many { 0 } else { self.number(buf, l, wrap) })
+                .collect();
+            if wrap && !many {
+                self.measured += fresh.len() as u64;
+            }
+            self.counts.splice(first, old, fresh);
+            if self.counts.len() != n {
                 return self.full(buf, view);
             }
         } else if !edits.is_empty() {
-            return self.full(buf, view);
+            if wrap {
+                return self.full(buf, view);
+            }
+            self.counts = self.numbers(buf, n, false);
         }
         self.nlines = n;
         self.ends_nl = ends_nl;
         self.hides = folds::merge(buf, &view.folds.ranges(buf)?, n);
-        self.reprefix();
+        self.recut();
         self.version = buf.local_version();
         Ok(())
     }
@@ -270,53 +299,124 @@ impl DisplayMap {
         self.wrap = view.wrap == Wrap::Soft;
         (self.nlines, self.ends_nl) = text_lines(buf, self.cfg.last_empty);
         self.hides = folds::merge(buf, &view.folds.ranges(buf)?, self.nlines);
-        self.rows = if self.wrap {
-            let rows: Vec<u32> = (0..self.nlines).map(|l| self.measure(buf, l)).collect();
-            self.measured += rows.len() as u64;
-            rows
-        } else {
-            Vec::new()
-        };
-        self.reprefix();
+        self.counts = self.numbers(buf, self.nlines, self.wrap);
+        if self.wrap && self.nlines <= EXACT {
+            self.measured += self.nlines as u64;
+        }
+        self.recut();
         self.version = buf.local_version();
         Ok(())
     }
 
-    /// The rows of buffer line LINE at the wrap width.
-    fn measure(&self, buf: &Buffer, line: usize) -> u32 {
+    /// The numbers of the N lines of BUF: each measured in a text of up to [`EXACT`] lines, none above it.
+    fn numbers(&self, buf: &Buffer, n: usize, wrap: bool) -> Counts {
+        let mut counts = Counts::new(n);
+        if n <= EXACT {
+            counts.splice(0, n, (0..n).map(|l| self.number(buf, l, wrap)).collect());
+        }
+        counts
+    }
+
+    /// The number of line LINE: its rows at the wrap width, or its chars.
+    fn number(&self, buf: &Buffer, line: usize, wrap: bool) -> u32 {
         let r = buf.line_chars(line).unwrap_or(0..0);
-        let raw = buf.slice(r);
-        u32::try_from(self.breaks(&raw).len() + 1).unwrap_or(u32::MAX)
+        let n = if wrap {
+            self.breaks(&buf.slice(r)).len() + 1
+        } else {
+            r.len()
+        };
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// Measures the lines round line LINE that are not measured yet, until ROWS rows before it and after it are known:
+    /// what a window of ROWS rows that shows it needs.
+    pub fn ensure(&mut self, buf: &Buffer, line: usize, rows: u64) {
+        if self.nlines <= EXACT {
+            return;
+        }
+        let line = self.visible_line(line.min(self.nlines - 1));
+        let mut changed = false;
+        for back in [false, true] {
+            let (mut at, mut got) = (Some(line), 0);
+            while let Some(l) = at.filter(|l| *l < self.nlines && got <= rows) {
+                let head = self.visible_line(l);
+                if head != l {
+                    at = if back {
+                        Some(head)
+                    } else {
+                        folds::cover(&self.hides, l).map(|h| h.last + 1)
+                    };
+                    continue;
+                }
+                let mut n = self.counts.get(l);
+                if n == 0 {
+                    n = self.number(buf, l, self.wrap);
+                    self.counts.set(l, n);
+                    changed = true;
+                    self.measured += u64::from(self.wrap);
+                }
+                got += if self.wrap && !self.is_head(l) {
+                    u64::from(n.max(1))
+                } else {
+                    1
+                };
+                at = if back { l.checked_sub(1) } else { Some(l + 1) };
+            }
+        }
+        if changed {
+            self.recut();
+        }
+    }
+
+    /// The columns of the widest line: of the lines that are measured (their chars, held by block, so that no frame
+    /// looks at each line) and of the ROWS rows from row FROM. 0 with wrap on, which has no line wider than the view.
+    pub fn widest(&self, buf: &Buffer, from: u64, rows: u64) -> u32 {
+        if self.wrap {
+            return 0;
+        }
+        let mut most = self.counts.most();
+        for row in from..(from + rows).min(self.display_lines()) {
+            let (line, _) = self.line_of_row(row);
+            let r = buf.line_chars(line).unwrap_or(0..0);
+            let cols = if r.len() > LONG_LINE {
+                u32::try_from(r.len()).unwrap_or(u32::MAX)
+            } else {
+                tabs::cols(&self.copy(buf, r), self.cfg.tab_width)
+            };
+            most = most.max(cols);
+        }
+        most
     }
 
     /// Where RAW, a line of the text, goes on in the next row.
     fn breaks(&self, raw: &str) -> Vec<usize> {
         match &self.cfg.words {
             Some(words) => words.breaks(raw, self.cfg.width.0),
-            None => wrap::breaks(raw, self.cols(), self.cfg.tab_width),
+            None => wrap::breaks_hung(raw, self.cols(), self.cfg.tab_width, self.pad_of(raw)),
         }
     }
 
-    /// The rows before each line (wrap on): a hidden line has none, a fold's head one.
-    fn reprefix(&mut self) {
-        self.prefix.clear();
+    /// The cells that the rows of the line RAW after the first are moved in.
+    fn pad_of(&self, raw: &str) -> u32 {
+        let (cols, tab_width) = (self.cols(), self.cfg.tab_width);
+        if self.cfg.hang {
+            wrap::hang(raw, cols, tab_width)
+        } else {
+            wrap::indent(raw, cols, tab_width)
+        }
+    }
+
+    /// What each fold takes away (wrap on): its rows but for the one of its head.
+    fn recut(&mut self) {
+        self.cut.clear();
         if !self.wrap {
             return;
         }
-        let mut acc = 0u64;
-        let mut hi = 0;
-        for (l, rows) in self.rows.iter().enumerate() {
-            self.prefix.push(acc);
-            while hi < self.hides.len() && self.hides[hi].last < l {
-                hi += 1;
-            }
-            acc += match self.hides.get(hi) {
-                Some(h) if h.head == l => 1,
-                Some(h) if h.head < l && l <= h.last => 0,
-                _ => u64::from(*rows),
-            };
+        let mut acc = 0;
+        for h in &self.hides {
+            acc += self.counts.before(h.last + 1) - self.counts.before(h.head) - 1;
+            self.cut.push(acc);
         }
-        self.prefix.push(acc);
     }
 
     /// The columns of a row.
@@ -360,10 +460,30 @@ impl DisplayMap {
         (!self.wrap && r.len() > LONG_LINE && !self.is_head(line)).then_some(r)
     }
 
+    /// Whether long lines go on in the next row.
+    pub fn wraps(&self) -> bool {
+        self.wrap
+    }
+
+    /// The row at the top of a view that stands at SCROLL.
+    pub fn top_row(&self, scroll: &skjal::Scroll) -> u64 {
+        let row = self.row_of_line(scroll.top_line);
+        if !self.wrap || scroll.top_sub == 0 {
+            return row;
+        }
+        let line = self.visible_line(scroll.top_line.min(self.nlines - 1));
+        let rows = if self.is_head(line) {
+            1
+        } else {
+            self.counts.get(line).max(1)
+        };
+        row + (scroll.top_sub as u64).min(u64::from(rows) - 1)
+    }
+
     /// The rows of the display.
     pub fn display_lines(&self) -> u64 {
         if self.wrap {
-            self.prefix.last().copied().unwrap_or(1)
+            self.counts.total() - self.cut.last().copied().unwrap_or(0)
         } else {
             let hidden: usize = self.hides.iter().map(Hid::hidden).sum();
             (self.nlines - hidden) as u64
@@ -382,7 +502,9 @@ impl DisplayMap {
     pub fn row_of_line(&self, line: usize) -> u64 {
         let l = self.visible_line(line.min(self.nlines - 1));
         if self.wrap {
-            self.prefix[l]
+            let k = self.hides.partition_point(|h| h.last < l);
+            let cut = k.checked_sub(1).map_or(0, |i| self.cut[i]);
+            self.counts.before(l) - cut
         } else {
             (l - folds::hidden_before(&self.hides, l)) as u64
         }
@@ -420,12 +542,25 @@ impl DisplayMap {
     pub fn line_of_row(&self, row: u64) -> (usize, usize) {
         let row = row.min(self.display_lines().saturating_sub(1));
         if self.wrap {
-            let l = self
-                .prefix
-                .partition_point(|&p| p <= row)
-                .saturating_sub(1)
-                .min(self.nlines - 1);
-            return (l, (row - self.prefix[l]) as usize);
+            // the folds whose head is at ROW or above it
+            let head_row = |i: usize| {
+                let cut = i.checked_sub(1).map_or(0, |i| self.cut[i]);
+                self.counts.before(self.hides[i].head) - cut
+            };
+            let (mut lo, mut hi) = (0, self.hides.len());
+            while lo < hi {
+                let mid = lo.midpoint(hi);
+                if head_row(mid) <= row {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            return match lo.checked_sub(1) {
+                None => self.counts.at(row),
+                Some(i) if row == head_row(i) => (self.hides[i].head, 0),
+                Some(i) => self.counts.at(row + self.cut[i]),
+            };
         }
         let mut l = row as usize;
         for h in &self.hides {
@@ -452,6 +587,10 @@ impl DisplayMap {
             .as_ref()
             .filter(|(at, _)| r.start <= *at && *at <= r.end)
             .map(|(at, t)| (*at - r.start, t.chars().count()));
+        let indent = match self.cfg.words {
+            None if !rel_breaks.is_empty() => self.pad_of(&raw),
+            _ => 0,
+        };
         let (text, breaks) = match (&self.inlay, inlay) {
             (Some((_, t)), Some((rel, n))) => {
                 let byte = raw.char_indices().nth(rel).map_or(raw.len(), |(i, _)| i);
@@ -469,6 +608,7 @@ impl DisplayMap {
         };
         let total = text.chars().count();
         Shown {
+            indent,
             start: r.start,
             len,
             text,
@@ -492,7 +632,11 @@ impl DisplayMap {
         let head = folds::cover(&self.hides, line).filter(|h| h.head == line);
         let sh = self.shown(buf, line, head.is_some());
         let (a, b) = sh.seg(sub);
-        let text = tabs::expand(cut(&sh.text, a, b), self.cfg.tab_width);
+        let pad = sh.pad(sub);
+        let mut text = tabs::expand(cut(&sh.text, a, b), self.cfg.tab_width);
+        if pad > 0 {
+            text.insert_str(0, &" ".repeat(pad as usize));
+        }
         let fold = head.map(|h| {
             let (tail_from, tail) = self.closing(buf, h.last);
             FoldSummary {
@@ -506,6 +650,7 @@ impl DisplayMap {
             row,
             buffer_line: line,
             chars: sh.start + sh.to_line(a)..sh.start + sh.to_line(b),
+            pad,
             text,
             fold,
             spans: Vec::new(),
@@ -530,6 +675,7 @@ impl DisplayMap {
             buffer_line: line,
             text: tabs::expand(&buf.slice(chars.clone()), self.cfg.tab_width),
             chars,
+            pad: 0,
             fold: None,
             spans: Vec::new(),
         }
@@ -580,6 +726,7 @@ impl DisplayMap {
         if past {
             col += 1;
         }
+        col += sh.pad(sub);
         DisplayPoint {
             row: self.row_of_line(line) + sub as u64,
             col,
@@ -603,12 +750,9 @@ impl DisplayMap {
         }
         let sh = self.shown(buf, line, self.is_head(line));
         let (a, b) = sh.seg(sub);
-        let (found, acc) = self.under(cut(&sh.text, a, b), a, p.col);
-        if found.is_none()
-            && self.ends_nl
-            && line == self.nlines - 1
-            && b == sh.total
-            && p.col > acc
+        let col = p.col.saturating_sub(sh.pad(sub));
+        let (found, acc) = self.under(cut(&sh.text, a, b), a, col);
+        if found.is_none() && self.ends_nl && line == self.nlines - 1 && b == sh.total && col > acc
         {
             return buf.len_chars();
         }
@@ -640,9 +784,14 @@ impl DisplayMap {
     pub fn chars_in(&self, buf: &Buffer, row: u64, lo: u32, hi: u32) -> Option<Range<usize>> {
         let (line, sub) = self.line_of_row(row);
         let r = buf.line_chars(line)?;
+        let (mut lo, mut hi) = (lo, hi);
         let (a, b) = if self.wrap && !self.is_head(line) {
             let sh = self.shown(buf, line, false);
             let (a, b) = sh.seg(sub);
+            (lo, hi) = (
+                lo.saturating_sub(sh.pad(sub)),
+                hi.saturating_sub(sh.pad(sub)),
+            );
             (sh.to_line(a), sh.to_line(b))
         } else {
             (0, r.len().min(hi as usize + SLICE_MARGIN))

@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use verk::pair::{EditArgs, PairWrite, ReadArgs, WriteArgs};
 use verk::table::{Writes, op_row};
 
-use super::{Session, State, lock};
+use super::{NotShown, Session, State, lock};
 use crate::settings::profiles::Provider;
 
 /// The names under which a program calls a tool of the server `drgnx`: data of that program.
@@ -204,6 +204,115 @@ pub(super) fn change_lines(content: Option<&Value>) -> Vec<String> {
     out
 }
 
+/// The most values that a card does not show which it opens, and the most characters of one of them.
+const UNSHOWN_VALUES: usize = 64;
+const UNSHOWN_CHARS: usize = 2000;
+
+/// The values of the input RAW of a request that its card does not show, each as `name: value` with what looks like a
+/// secret masked. The card shows the title TITLE, the files PATHS and the lines CHANGE ([`change_lines`]): a text
+/// that stands there is shown. Every other value counts, also a number or a `false`, because one yes answers it too.
+/// A value that takes a protection away ([`takes_protection`]) is apart: the card never leaves it behind a click.
+pub(super) fn unshown(
+    raw: Option<&Value>,
+    title: &str,
+    paths: &[String],
+    change: &[String],
+) -> NotShown {
+    let side = |mark: &str| {
+        let of = |l: &String| {
+            let kept = l.strip_prefix(mark).or_else(|| l.strip_prefix("  "));
+            kept.map(str::to_owned)
+        };
+        change.iter().filter_map(of).collect::<Vec<_>>().join("\n")
+    };
+    let (old, new) = (side("\u{2212} "), side("+ "));
+    let on_card = |v: &Value| match v {
+        Value::Null => true,
+        Value::String(s) => {
+            let s = s.trim_matches('\n');
+            let blocks = [title, old.as_str(), new.as_str()].into_iter();
+            let mut blocks = blocks.chain(paths.iter().map(String::as_str));
+            s.is_empty() || blocks.any(|b| b.contains(s))
+        }
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    };
+    let values: Vec<(&str, &Value)> = match raw {
+        Some(Value::Object(o)) => o.iter().map(|(k, v)| (k.as_str(), v)).collect(),
+        Some(other) => vec![("input", other)],
+        None => Vec::new(),
+    };
+    let line = |(name, v): (&str, &Value)| {
+        let text = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        // masked before it is cut: a cut secret is one that the mask does not know
+        let line = crate::agents_list::redact(&format!("{name}: {text}"));
+        // a mask that took the name too: the value keeps its name
+        let line = if line.starts_with(&format!("{name}: ")) {
+            line
+        } else {
+            format!("{name}: [redacted]")
+        };
+        match line.char_indices().nth(UNSHOWN_CHARS) {
+            Some((at, _)) => {
+                let more = line[at..].chars().count();
+                format!("{} ({more} more characters)", &line[..at])
+            }
+            None => line,
+        }
+    };
+    let input = raw.and_then(Value::as_object);
+    let (apart, rest): (Vec<_>, Vec<_>) = values
+        .into_iter()
+        .partition(|(name, _)| input.is_some_and(|i| takes_protection(i, name)));
+    let outside_sandbox = (!apart.is_empty()).then(|| {
+        // the flag says no more than the card's own line
+        let said = apart.into_iter().filter(|(name, _)| *name != SANDBOX_FLAG);
+        said.map(line).collect()
+    });
+    let mut out: Vec<String> = rest
+        .into_iter()
+        .filter(|(_, v)| !on_card(v))
+        .map(line)
+        .collect();
+    let over = out.len().saturating_sub(UNSHOWN_VALUES);
+    if over > 0 {
+        out.truncate(UNSHOWN_VALUES);
+        out.push(format!("{over} more values are not shown here."));
+    }
+    NotShown {
+        values: out,
+        outside_sandbox,
+    }
+}
+
+/// Claude's flag of a command that runs out of its own sandbox.
+const SANDBOX_FLAG: &str = "dangerouslyDisableSandbox";
+
+/// Whether the value NAME of the input INPUT takes a protection of the agent's program away: Claude's flag
+/// ([`SANDBOX_FLAG`]), and the extra rights that Codex asks for (with a command, or in a request of their own, whose
+/// input has only them, the folder and the environment).
+fn takes_protection(input: &Map<String, Value>, name: &str) -> bool {
+    let Some(value) = input.get(name) else {
+        return false;
+    };
+    let some = match value {
+        Value::Null => false,
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+        _ => true,
+    };
+    match name {
+        SANDBOX_FLAG => value == &Value::Bool(true) || value == "true",
+        "additionalPermissions" => some,
+        "permissions" => {
+            let own = ["permissions", "cwd", "environmentId"];
+            some && input.keys().all(|k| own.contains(&k.as_str()))
+        }
+        _ => false,
+    }
+}
+
 impl Session {
     /// The tool call TOOL of a permission request, in the standard form when it calls a tool of the hub's own server.
     pub(super) fn read_hub_call(&self, tool: &mut Value) -> Option<HubCall> {
@@ -265,6 +374,81 @@ mod tests {
     }
 
     const PREFIX: &str = "mcp__drgnx__";
+
+    #[test]
+    fn a_card_counts_the_values_that_it_does_not_show() {
+        let raw = json!({"command": "cargo test", "description": "Run the tests", "timeout": 600_000,
+            "run_in_background": false, "env": {}, "note": "", "cwd": null});
+        let got = unshown(Some(&raw), "`cargo test`", &[], &[]).values;
+        assert_eq!(
+            got,
+            [
+                "description: Run the tests",
+                "timeout: 600000",
+                "run_in_background: false"
+            ]
+        );
+        // what the change and the file say is shown
+        let change = change_lines(Some(&json!([{"type": "diff", "path": "/p/a",
+            "oldText": "one\ntwo\n", "newText": "one\nthree\n"}])));
+        let raw = json!({"file_path": "/p/a", "old_string": "two", "new_string": "three\n"});
+        let paths = ["/p/a".to_owned()];
+        let values = |raw: Option<&Value>, title: &str, change: &[String]| {
+            unshown(raw, title, &paths, change).values
+        };
+        assert_eq!(values(Some(&raw), "Edit a", &change), [""; 0]);
+        // a text that only the other side of the change holds is not shown as this one
+        let raw = json!({"new_string": "three\nfour"});
+        assert_eq!(
+            values(Some(&raw), "Edit a", &change),
+            ["new_string: three\nfour"]
+        );
+        assert_eq!(
+            values(Some(&json!("rm x")), "Edit files", &[]),
+            ["input: rm x"]
+        );
+        assert_eq!(values(None, "t", &[]), [""; 0]);
+    }
+
+    #[test]
+    fn a_value_that_takes_a_protection_away_is_apart() {
+        let of = |raw: Value| unshown(Some(&raw), "make", &[], &[]);
+        let got = of(json!({"command": "make", "dangerouslyDisableSandbox": true}));
+        assert_eq!(got.outside_sandbox, Some(Vec::new()));
+        assert_eq!(got.values, [""; 0]);
+        let got = of(json!({"command": "make", "dangerouslyDisableSandbox": false}));
+        assert_eq!(got.outside_sandbox, None);
+        assert_eq!(got.values, ["dangerouslyDisableSandbox: false"]);
+        let got = of(json!({"command": "make", "cwd": "/p",
+            "additionalPermissions": {"network": true}}));
+        let network = vec![r#"additionalPermissions: {"network":true}"#.to_owned()];
+        assert_eq!(got.outside_sandbox, Some(network));
+        assert_eq!(got.values, ["cwd: /p"]);
+        let got = of(json!({"permissions": {"network": true}, "cwd": "/p"}));
+        let network = vec![r#"permissions: {"network":true}"#.to_owned()];
+        assert_eq!(got.outside_sandbox, Some(network));
+        // another tool's own argument of that name
+        let got = of(json!({"permissions": {"network": true}, "user": "u"}));
+        assert_eq!(got.outside_sandbox, None);
+        assert_eq!(got.values.len(), 2);
+    }
+
+    #[test]
+    fn a_value_that_the_card_opens_is_masked_and_cut() {
+        let secret = format!("ghp_{}", "a1B2".repeat(9));
+        let raw = json!({"token": secret, "long": "x".repeat(UNSHOWN_CHARS + 10)});
+        let got = unshown(Some(&raw), "t", &[], &[]).values.join("\n");
+        assert!(!got.contains(&secret), "{got}");
+        assert!(got.contains(" more characters)"), "{got}");
+        // a masked value keeps its name
+        assert!(got.lines().any(|l| l.starts_with("token: ")), "{got}");
+        let many: Map<String, Value> = (0..UNSHOWN_VALUES + 3)
+            .map(|n| (format!("k{n:03}"), json!(n)))
+            .collect();
+        let got = unshown(Some(&Value::Object(many)), "t", &[], &[]).values;
+        assert_eq!(got.len(), UNSHOWN_VALUES + 1);
+        assert_eq!(got[UNSHOWN_VALUES], "3 more values are not shown here.");
+    }
 
     /// The request as Claude's adapter sends it: a title and an input, no kind.
     #[test]

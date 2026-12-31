@@ -15,6 +15,8 @@ use crate::common;
 use crate::explorer::{Wire, app_at, listing, pool, until, woken};
 
 pub(crate) const WIDE: (i32, i32) = (1440, 900);
+/// Longer than a new card waits before a key answers it.
+const RIPE: Duration = Duration::from_millis(350);
 const NARROW: (i32, i32) = (640, 900);
 
 /// The row of the agent ID, whose name is NAME, with the fields of MORE.
@@ -226,6 +228,10 @@ impl<'b> Bench<'b> {
     }
 
     pub fn key(&mut self, ev: KeyEvent) {
+        // a key answers a card only when it is not new
+        if self.app.agents_ask_has_keys(1) {
+            stund::sleep_blocking(RIPE);
+        }
         common::key(&mut self.app, self.b, 1, ev);
     }
 
@@ -315,6 +321,47 @@ fn allow() -> KeyEvent {
     }
 }
 
+fn allow_again() -> KeyEvent {
+    KeyEvent {
+        shift: true,
+        ..allow()
+    }
+}
+
+/// An agent that asks to run a command, and offers a yes for this chat too.
+fn asks_with_again(id: &str) -> Value {
+    let ask = json!({"id": 1, "title": "cargo test -p norn", "kind": "execute", "options": [
+        {"id": "yes", "name": "Yes", "kind": "allow_once"},
+        {"id": "chat", "name": "Allow in this chat", "kind": "allow_always"},
+        {"id": "no", "name": "No", "kind": "reject_once"},
+    ]});
+    agent(id, "Claude", &json!({"needs_you": true, "requests": [ask]}))
+}
+
+/// What the hub answers to `agents/rules/card`, with BEFORE as the earlier yes.
+fn rule_card(before: Option<&str>) -> Value {
+    json!({
+        "project": "aurora", "folder": "/srv/aurora", "command": "cargo test -p norn",
+        "rules": [{"title": "cargo test", "covers": ["Can change: any test."],
+            "also_runs": ["cargo test -p core"], "still_asks": ["cargo run"]}], "runs": true,
+        "only_this": ["Only these words: cargo test -p norn."], "places": [], "place": 0,
+        "sandbox": "The sandbox holds it: no open internet, and your files are read only.",
+        "notes": [], "before": before, "seen": "s1",
+    })
+}
+
+/// The card of [`asks_with_again`] with the keys.
+fn at_again<'b>(b: &'b saman::Blocking, before: Option<&str>) -> Bench<'b> {
+    let mut t = Bench::start(b, WIDE, &[]);
+    t.stub.answer("agents/rules/card", rule_card(before));
+    t.becomes(&[asks_with_again("a")]);
+    t.says("Claude wants to run a command");
+    t.press(1, "agent.next-needs-you");
+    t.turn();
+    t.asked("agents/rules/card");
+    t
+}
+
 /// What the panel of window OS says, part by part.
 pub(crate) fn words(app: &App, os: u64) -> Vec<String> {
     let words = app.agents_boxes(os).into_iter().map(|x| x.text);
@@ -391,6 +438,111 @@ fn a_question_never_takes_the_keys_while_you_type(b) {
     t.key(named(Named::Escape));
     assert_eq!(t.sent("agents/permission"), 0);
     t
+}
+
+// Proves: no single key gives a rule of the project: Ctrl Enter on a closed card allows once.
+fn ctrl_enter_never_gives_a_project_rule_from_a_closed_card(b) {
+    let mut t = at_again(b, None);
+    t.says("Allow again\u{2026}");
+    t.key(allow());
+    assert_eq!(t.asked("agents/permission")["params"]["option"], "yes");
+    assert_eq!(t.sent("agents/rules/add"), 0);
+    t
+}
+
+// Proves: the choice opens, Esc goes back and denies nothing, and the next Esc denies.
+fn escape_goes_back_first(b) {
+    let mut t = at_again(b, None);
+    t.key(allow_again());
+    t.says("Do not ask again for this");
+    t.says("In this project");
+    t.says("Allow in this chat");
+    t.key(named(Named::Escape));
+    t.says("Allow once");
+    assert_eq!(t.sent("agents/permission"), 0);
+    t.key(named(Named::Escape));
+    assert_eq!(t.asked("agents/permission")["params"]["option"], "no");
+    t
+}
+
+// Proves: with the choice open, Down chooses the project, and the yes sends the rule that the card showed.
+fn the_project_is_chosen_and_then_confirmed(b) {
+    let mut t = at_again(b, None);
+    t.key(allow_again());
+    t.says("All chats and agents of aurora, also new ones.");
+    t.key(named(Named::Down));
+    t.says("Can change: any test.");
+    t.says("Allow in this project");
+    t.key(allow());
+    assert_eq!(
+        t.asked("agents/rules/add")["params"],
+        json!({"folder": "/srv/aurora", "command": "cargo test -p norn", "only_this": false,
+            "writes": true, "seen": "s1"})
+    );
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
+// Proves: a yes of another copy gives nothing by one key: the card says so, and the rule needs the open card.
+fn another_copy_needs_the_open_card(b) {
+    let mut t = at_again(b, Some("You allow this in aurora. Also in this copy?"));
+    t.says("You allow this in aurora. Also in this copy?");
+    t.key(allow());
+    assert_eq!(t.asked("agents/permission")["params"]["option"], "yes");
+    assert_eq!(t.sent("agents/rules/add"), 0);
+    t
+}
+
+// Proves: a key that comes right after the card appeared gives nothing.
+fn a_key_right_after_the_card_appears_gives_nothing(b) {
+    let mut t = at_again(b, None);
+    t.app.queue_key(1, allow());
+    t.app.queue_key(1, allow_again());
+    t.turn();
+    assert!(!says(&t.app, 1, "Do not ask again for this"));
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
+// Proves: the open card with its longest words stays inside the panel, at its normal and its narrowest width.
+fn the_open_card_stays_inside_the_panel(b) {
+    for size in [WIDE, NARROW] {
+        let long = "a_very_long_name_of_a_folder_".repeat(3);
+        let mut card = rule_card(None);
+        card["rules"] = json!([{"title": format!("python3 {long}/run.py"), "covers": [
+            format!("Where: any folder of /srv/{long} and of its worktrees."),
+            "Flags it can have: -p --workspace --lib --bins --tests --test --doc --all-targets."],
+            "also_runs": [format!("python3 {long}/run.py --check")], "still_asks": ["git push"]}]);
+        let mut t = Bench::start(b, size, &[]);
+        t.stub.answer("agents/rules/card", card);
+        t.becomes(&[asks_with_again("a")]);
+        // the narrow window shows the panel only when the user goes to it
+        if size == NARROW {
+            t.until("the question", |app| app.window_text(1).contains("1 needs you"));
+            t.press(1, "agent.next-needs-you");
+        }
+        t.says("Claude wants to run a command");
+        t.press(1, "agent.next-needs-you");
+        t.turn();
+        t.asked("agents/rules/card");
+        t.key(allow_again());
+        t.says("All chats and agents of aurora, also new ones.");
+        t.key(named(Named::Down));
+        t.says("Allow in this project");
+        t.turn();
+        let boxes = t.app.agents_boxes(1);
+        let widest = boxes.iter().max_by(|a, b| a.rect.w.0.total_cmp(&b.rect.w.0));
+        let panel = widest.expect("the panel").rect;
+        for it in boxes.iter().filter(|x| !x.text.is_empty()) {
+            let (x, w) = (it.rect.x.0, it.rect.w.0);
+            assert!(
+                x >= panel.x.0 - 0.5 && x + w <= panel.x.0 + panel.w.0 + 0.5,
+                "{size:?}: {:?} at {x}+{w} of {panel:?}",
+                it.text
+            );
+        }
+    }
+    String::from("each width")
 }
 
 // Proves: an answer is only for the question that a frame showed before the press.
@@ -518,6 +670,42 @@ fn a_long_command_says_that_more_follows(b) {
     }
     assert!(says(&t.app, 1, "All lines shown"), "{:?}", left(&t.app));
     assert_eq!(place(&t.app, 1, "Allow once"), answer);
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
+// Proves: a card says how many values of the request it does not show; a click on the line adds them, another one hides
+// them, the next question starts with them hidden, and no click answers.
+fn a_card_opens_the_values_that_it_does_not_show(b) {
+    let ask = |id: u64| {
+        json!({"id": id, "title": format!("cargo test -p {id}"), "kind": "execute",
+            "unshown": ["description: Run the tests", "timeout: 600000"],
+            "outside_sandbox": [r#"permissions: {"network":true}"#],
+            "options": [{"id": "yes", "name": "Yes", "kind": "allow_once"}]})
+    };
+    let row = |id| agent("a", "Claude", &json!({"needs_you": true, "requests": [ask(id)]}));
+    let mut t = Bench::start(b, WIDE, &[row(1)]);
+    let line = "2 more values";
+    t.says(line);
+    // what takes a protection away is there at once
+    assert!(says(&t.app, 1, "It asks to run outside its sandbox"));
+    assert!(says(&t.app, 1, r#"{"network":true}"#));
+    assert!(!says(&t.app, 1, "Run the tests"));
+    t.click(1, line);
+    t.turn();
+    assert!(says(&t.app, 1, "Run the tests"));
+    assert!(says(&t.app, 1, "600000"));
+    assert!(says(&t.app, 1, line));
+    t.click(1, line);
+    t.turn();
+    assert!(!says(&t.app, 1, "Run the tests"));
+    t.click(1, line);
+    t.turn();
+    t.answers(&[row(2)], &[]);
+    t.event(&["a"]);
+    t.says("cargo test -p 2");
+    t.says(line);
+    assert!(!says(&t.app, 1, "Run the tests"));
     assert_eq!(t.sent("agents/permission"), 0);
     t
 }

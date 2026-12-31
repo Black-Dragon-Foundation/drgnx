@@ -184,6 +184,108 @@ fn a_start_that_fails_keeps_your_message_and_shows_the_words_of_the_agent(b) {
     t
 }
 
+// Proves: a click and Enter on the row of an agent of another program open its page with what the hub knows; Back and
+// Escape return to the list; its button opens the form of a new agent.
+fn an_agent_of_another_program_opens_a_short_page(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    let here = root(&t);
+    t.stub.answer("agents/profiles", profiles(&here, true));
+    let more = json!({"outside": true, "working": false, "folder": here});
+    t.becomes(&[agent("ext:1", "Claude", &more)]);
+    t.says("Runs in its own program");
+    t.click(1, "Claude");
+    t.says("Connected since");
+    assert!(says(&t.app, 1, &here));
+    t.press(1, "agent.back");
+    t.turn();
+    assert!(!says(&t.app, 1, "Connected since"));
+    t.key(named(Named::Enter));
+    t.says("Connected since");
+    t.key(named(Named::Escape));
+    t.turn();
+    assert!(!says(&t.app, 1, "Connected since"));
+    t.key(named(Named::Enter));
+    t.says("Connected since");
+    t.press(1, "agent.new-here");
+    t.says("What must it do?");
+    t
+}
+
+// Proves: "New agent in this folder" for a folder that is not of the project says so and starts nothing until the user
+// chooses a folder.
+fn a_folder_that_is_not_of_the_project_is_not_replaced_without_a_word(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    let here = root(&t);
+    t.stub.answer("agents/profiles", profiles(&here, true));
+    let more = json!({"outside": true, "working": false, "folder": "/srv/elsewhere"});
+    t.becomes(&[agent("ext:1", "Claude", &more)]);
+    t.says("Runs in its own program");
+    t.click(1, "Claude");
+    t.says("Connected since");
+    t.press(1, "agent.new-here");
+    t.says("/srv/elsewhere is not a folder of this project. Choose a folder.");
+    typed(&mut t, 1, "repair it");
+    t.key(go());
+    t.turn();
+    assert_eq!(got(&mut t, "agents/start"), 0);
+    t
+}
+
+// Proves: while the hub reads the login shell, an agent that is not found does not yet say that it is not on the machine.
+fn an_agent_is_not_called_missing_while_the_login_shell_is_read(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    let here = root(&t);
+    let mut answer = profiles(&here, false);
+    answer["reading"] = json!(true);
+    t.stub.answer("agents/profiles", answer);
+    t.says("No agent is running");
+    form(&mut t, 1);
+    t.says("drgnx still reads your login shell, to find Claude.");
+    assert!(!says(&t.app, 1, "Claude is not on this machine."));
+    t
+}
+
+// Proves: an agent that is here, but not the program that drgnx talks to it with, is not called missing.
+fn an_agent_that_is_here_without_its_bridge_says_which_program_is_missing(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    let here = root(&t);
+    let mut answer = profiles(&here, false);
+    answer["profiles"][0]["bridged"] = json!(true);
+    answer["profiles"][0]["program"] = json!("claude-agent-acp");
+    t.stub.answer("agents/profiles", answer);
+    t.says("No agent is running");
+    form(&mut t, 1);
+    t.says("Claude is on this machine. drgnx needs the program claude-agent-acp to talk to it, and it is not on your PATH.");
+    let shown = words(&t.app, 1);
+    assert!(shown.iter().any(|w| w == "default \u{b7} needs claude-agent-acp"), "{shown:?}");
+    assert!(!shown.iter().any(|w| w.contains("is not on this machine")), "{shown:?}");
+    t.click(1, "How to install it");
+    t.until("the page", |app| window_says(app, "drgnx does not install Claude Code"));
+    t
+}
+
+// Proves: an agent that cannot sign in says why before Start, neither the button nor the key asks the hub for a start,
+// and the link opens the guide's page.
+fn an_agent_that_cannot_sign_in_says_why_before_start(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    let here = root(&t);
+    let mut answer = profiles(&here, true);
+    answer["profiles"][0]["no_sign_in"] = json!(true);
+    t.stub.answer("agents/profiles", answer);
+    t.says("No agent is running");
+    form(&mut t, 1);
+    t.says("Claude cannot sign in: drgnx does not open your keyring to agents, so your Google sign-in does not work here for now. Choose another agent, or read what Claude needs.");
+    let shown = words(&t.app, 1);
+    assert!(shown.iter().any(|w| w == "default \u{b7} cannot sign in"), "{shown:?}");
+    typed(&mut t, 1, "repair it");
+    t.key(go());
+    t.turn();
+    assert_eq!(got(&mut t, "agents/start"), 0);
+    t.click(1, "What you can do");
+    t.until("the guide's page", |app| window_says(app, "Guide: Claude Code"));
+    t
+}
+
 // Proves: two presses, two windows and a connection that ends make one start with one number; at its end the text is gone
 // from the field and the conversation of the new agent has the keys.
 fn a_repeated_start_makes_one_agent(b) {

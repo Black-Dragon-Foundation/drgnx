@@ -479,12 +479,17 @@ fn set_feature(
 ) -> Result<(), RegError> {
     let Some(feature) = Feature::parse(feature) else {
         return Err(refused(format!(
-            "{feature:?} is not a runner feature: sandbox, udmabuf, render, kvm, build-net, ptrace or nested-containers"
+            "{feature:?} is not a runner feature: sandbox, udmabuf, render, kvm, fuse, build-net, ptrace or nested-containers"
         )));
     };
     if feature == Feature::Ptrace && on && trust != Trust::Mine {
         return Err(refused(
             "ptrace lets a job trace the processes of its container: it is allowed only on a `mine` runner, never on a shared or my-cloud one",
+        ));
+    }
+    if feature == Feature::Fuse && on && trust != Trust::Mine {
+        return Err(refused(
+            "fuse gives a job /dev/fuse: it is allowed only on a `mine` runner, never on a shared or my-cloud one",
         ));
     }
     if feature == Feature::NestedContainers && on && trust != Trust::Mine {

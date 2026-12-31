@@ -39,6 +39,33 @@ fn count() -> Rc<Cell<u64>> {
     Rc::new(Cell::new(0))
 }
 
+/// A formula that reads the same objects again in turns, about as many as its list of reads holds, does not sort that
+/// list again for each few reads.
+#[test]
+fn a_formula_that_reads_its_objects_in_turns_does_not_sort_its_reads_again_and_again() {
+    const ROWS: u64 = 1_023;
+    const TURNS: u64 = 4;
+    let (_sb, mut e) = common::engine();
+    let s = e.slab(common::key("files", &[]));
+    let l = e.list::<Item>();
+    fill(&mut e, l, ROWS, |i| i);
+    let ranks = e.formula(s, Stage::Formula, move |r| {
+        let n = l.len(r);
+        let rows = l.window(r, 0..n);
+        (0..TURNS)
+            .flat_map(|_| rows.iter())
+            .map(|o| o.get(r).rank)
+            .sum::<u64>()
+    });
+    let before = e.stats().read_compares;
+    assert_eq!(e.pull(ranks), TURNS * ROWS * (ROWS - 1) / 2);
+    let cost = e.stats().read_compares - before;
+    assert!(
+        cost <= 8 * TURNS * ROWS,
+        "the reads are sorted again and again: {cost}"
+    );
+}
+
 /// A formula that reads a long list looks up each of its reads a few times at the most: at its first run, when a row
 /// comes at the front, and when every row is another one. A scan of the reads for each read would cost their square.
 #[test]

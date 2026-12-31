@@ -14,9 +14,9 @@ use skra::DocId;
 use skra::places::{self, Kept};
 use tafl::{AnyObj, Engine, List, Model};
 
-use super::list::{self, AgentLine, Choice, CodeLine, Core, Page};
+use super::list::{self, AgentLine, Choice, CodeLine, Core, Page, ValueLine};
 use super::rows::{self, Group, Line, RowState};
-use super::{AskKey, Team, ask, earlier};
+use super::{AskKey, Team, again, ask, earlier};
 use crate::frame::{App, Changed};
 use crate::models::Keep;
 
@@ -44,6 +44,8 @@ pub(super) enum Side {
     New,
     /// The conversations that ended.
     Earlier,
+    /// The short page of the selected agent, which runs in a program of its own.
+    Outside,
 }
 
 pub(super) enum Open {
@@ -116,6 +118,12 @@ pub(super) struct View {
     pub dirty: bool,
     pub side: Side,
     pub dialog: Option<Open>,
+    /// The question that the card shows, and its choice.
+    pub asked: Option<again::Asked>,
+    /// The question whose card shows the values that it leaves out at first.
+    pub opened: Option<AskKey>,
+    /// The lines of those values.
+    values: Vec<(u64, Obj<ValueLine>)>,
     /// The lines that are drawn, and their objects.
     items: Vec<Pick>,
     own: Vec<(u64, Obj<AgentLine>)>,
@@ -143,6 +151,9 @@ impl View {
             dirty: true,
             side: Side::List,
             dialog: None,
+            asked: None,
+            opened: None,
+            values: Vec::new(),
             items: Vec::new(),
             own: Vec::new(),
             code: Vec::new(),
@@ -207,6 +218,9 @@ impl View {
             // conversations" only a search. An open menu (`crate::menus`) is not kept either
             side: _,
             dialog: _,
+            asked: _,
+            opened: _,
+            values: _,
         } = self;
         let left = left.get(root).cloned().or(now).unwrap_or_default();
         let of = |pick: &Pick| match pick {
@@ -355,6 +369,7 @@ pub(super) struct Spare {
     cores: Vec<Core>,
     lines: Vec<Obj<AgentLine>>,
     code: Vec<Obj<CodeLine>>,
+    values: Vec<Obj<ValueLine>>,
     choices: Vec<Obj<Choice>>,
 }
 
@@ -366,6 +381,7 @@ impl Spare {
         Core {
             lines: e.list::<AgentLine>(),
             code: e.list::<CodeLine>(),
+            values: e.list::<ValueLine>(),
             choices: e.list::<Choice>(),
             page: e.write(tafl::Origin::Model, |w| w.insert(blank_page())),
         }
@@ -396,6 +412,13 @@ pub(super) fn blank_code() -> CodeLine {
     }
 }
 
+fn blank_value() -> ValueLine {
+    ValueLine {
+        name: String::new(),
+        text: String::new(),
+    }
+}
+
 fn blank_choice() -> Choice {
     Choice {
         option: String::new(),
@@ -423,6 +446,7 @@ fn blank_page() -> Page {
         badge: String::new(),
         shown: false,
         drawer: false,
+        outside: Keep(None),
     }
 }
 
@@ -613,12 +637,24 @@ impl App {
                 cmd,
                 "agent.allow-once"
                     | "agent.allow-chat"
+                    | "agent.allow-again"
+                    | "agent.again-yes"
+                    | "agent.again-back"
+                    | "agent.again-chat"
+                    | "agent.again-project"
+                    | "agent.rule-wide"
+                    | "agent.rule-exact"
+                    | "agent.rule-place-0"
+                    | "agent.rule-place-1"
+                    | "agent.rule-place-2"
                     | "agent.deny"
                     | "agent.answer"
                     | "agent.show-more"
+                    | "agent.ask-values"
+                    | "agent.values-more"
             )
         };
-        tag.is_some_and(|t| *t == list::card(os))
+        tag.is_some_and(|t| *t == list::card(os) || *t == list::card_values(os))
             || docs.focus_press(os).is_some_and(|(cmd, _)| answers(&cmd.0))
     }
 
@@ -726,6 +762,15 @@ impl App {
             }
         }
         let line = items.get(v.at).and_then(|(_, i)| *i).map(|i| &lines[i]);
+        // the agent of the page is gone
+        if v.side == Side::Outside && !away && !line.is_some_and(|l| l.row.outside) {
+            v.turn_to(Side::List);
+        }
+        let question = line.filter(|_| stamp.shown && !away).and_then(|l| {
+            let request = self.team.asked(&l.row).next()?;
+            Some((&l.row, request))
+        });
+        self.follow_asked(&mut v.asked, os, question);
         let mut page = self.agents_page(v, &lines, line, &stamp);
         // the card that had the keys is another one now, or none: the keys leave it, so no key answers the next one
         let key = |p: &Page| p.ask.0.as_ref().map(|c| c.key.clone());
@@ -784,16 +829,56 @@ impl App {
         line: Option<&Line>,
     ) {
         let ask = line.and_then(|l| self.team.asked(&l.row).next());
+        let opened = line
+            .zip(ask)
+            .filter(|(line, ask)| v.opened == Some(super::key_of(&line.row, ask)));
+        let values = opened.map(|(_, ask)| rows::value_lines(&ask.unshown));
+        let values = values.unwrap_or_default().into_iter();
+        let values = numbered(values.map(|(name, text)| ValueLine { name, text }));
         let code = ask.map(rows::ask_lines).unwrap_or_default();
         let code = code
             .into_iter()
             .map(|(text, prose)| CodeLine { text, prose });
-        let choices = ask.map(rows::answers).unwrap_or_default().into_iter();
-        let choices = choices.map(|a| Choice {
-            option: a.option,
-            words: a.words,
-            command: a.command.to_owned(),
-        });
+        let open = v
+            .asked
+            .as_ref()
+            .and_then(|a| ask.and_then(|q| a.choosing(q)));
+        let choices = match &open {
+            // the open choice has its own two buttons
+            Some(open) => {
+                let yes = match open.project {
+                    true => "Allow in this project",
+                    false => "Allow in this chat",
+                };
+                [("agent.again-yes", yes), ("agent.again-back", "Back")]
+                    .map(|(command, words)| Choice {
+                        option: String::new(),
+                        words: words.to_owned(),
+                        command: command.to_owned(),
+                    })
+                    .into()
+            }
+            None => ask
+                .map(rows::answers)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|a| {
+                    // a yes for more than once opens the choice first
+                    let again = a.command == "agent.allow-chat";
+                    Choice {
+                        option: a.option,
+                        words: match again {
+                            true => "Allow again\u{2026}".to_owned(),
+                            false => a.words,
+                        },
+                        command: match again {
+                            true => "agent.allow-again".to_owned(),
+                            false => a.command.to_owned(),
+                        },
+                    }
+                })
+                .collect::<Vec<_>>(),
+        };
         let (code, choices) = (numbered(code), numbered(choices));
         let (e, spare, core) = (&mut self.engine, &mut self.team.spare, v.core);
         write_list(
@@ -805,6 +890,14 @@ impl App {
             blank_line,
         );
         write_list(e, core.code, &mut v.code, &mut spare.code, code, blank_code);
+        write_list(
+            e,
+            core.values,
+            &mut v.values,
+            &mut spare.values,
+            values,
+            blank_value,
+        );
         write_list(
             e,
             core.choices,
@@ -860,6 +953,10 @@ impl App {
             },
             ..blank_page()
         };
+        if v.side == Side::Outside {
+            let seen = line.filter(|l| l.row.outside);
+            page.outside = Keep(seen.map(|l| super::outside::Seen::of(&l.row)));
+        }
         if now.away {
             let lists = v.side == Side::List && !lines.is_empty();
             page.away = match team.lost.filter(|_| lists) {
@@ -918,7 +1015,7 @@ impl App {
             }
         }
         page.notes = Keep(notes);
-        page.ask = Keep(self.card_of(line));
+        page.ask = Keep(self.card_of(line, v.asked.as_ref(), v.opened.as_ref()));
         page.ask_keys = now.ask_keys;
         if let Some((_, words)) = team.gone.get(&row.id) {
             page.gone.clone_from(words);
@@ -929,8 +1026,14 @@ impl App {
         page
     }
 
-    /// The card of the question that the agent of LINE asks now.
-    fn card_of(&self, line: &Line) -> Option<ask::Card> {
+    /// The card of the question that the agent of LINE asks now; ASKED is what the window knows of it, OPENED the
+    /// question whose card shows all its values.
+    fn card_of(
+        &self,
+        line: &Line,
+        asked: Option<&again::Asked>,
+        opened: Option<&AskKey>,
+    ) -> Option<ask::Card> {
         let row = &line.row;
         let open: Vec<&RowRequest> = self.team.asked(row).collect();
         let ask = open.first()?;
@@ -939,6 +1042,29 @@ impl App {
             let there = answers.iter().any(|a| a.command == command);
             there.then(|| (key.to_owned(), words.to_owned()))
         };
+        let choosing = asked.and_then(|a| a.choosing(ask));
+        let chord = |command: &str| self.chord_of(command).replace("Enter", "\u{21b5}");
+        let keys = match &choosing {
+            Some(_) => vec![
+                ("\u{2191}\u{2193}".to_owned(), "choose".to_owned()),
+                (chord("agent.again-yes"), "allow".to_owned()),
+                (chord("agent.again-back"), "back".to_owned()),
+            ],
+            None => [
+                key("agent.allow-once", &chord("agent.allow-once"), "allow once"),
+                key("agent.deny", &self.chord_of("agent.deny"), "deny"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        };
+        let reason = match asked.and_then(again::Asked::before) {
+            _ if choosing.is_some() => String::new(),
+            Some(before) => before.to_owned(),
+            None => asked
+                .and_then(|a| a.reason(ask))
+                .unwrap_or_else(|| rows::ask_reason(ask)),
+        };
         Some(ask::Card {
             key: super::key_of(row, ask),
             title: rows::ask_title(&row.name, ask),
@@ -946,7 +1072,10 @@ impl App {
                 1 => String::new(),
                 n => format!("1 of {n}"),
             },
-            reason: rows::ask_reason(&row.name, ask),
+            reason,
+            more: rows::more_values(ask),
+            all: opened == Some(&super::key_of(row, ask)),
+            outside_sandbox: ask.outside_sandbox.as_deref().map(rows::value_lines),
             then: open.get(1).map_or_else(String::new, |next| {
                 rows::sentence(
                     &RowState::NeedsYou {
@@ -955,14 +1084,8 @@ impl App {
                     None,
                 )
             }),
-            yes: key(
-                "agent.allow-once",
-                &self
-                    .chord_of("agent.allow-once")
-                    .replace("Enter", "\u{21b5}"),
-                "allow once",
-            ),
-            no: key("agent.deny", &self.chord_of("agent.deny"), "deny"),
+            keys,
+            open: choosing,
         })
     }
 

@@ -7,23 +7,23 @@
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "status"}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"settings": {"profiles": 7}}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"settings": {"profiles": 10}}}}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "config/settings", "params": {"overrides": [{"name": "agents.profiles", "source": "editor", "value": {"p1": {"command": ["agent"]}}}, {"name": "search.off", "source": "editor", "value": true}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"applied": 1, "pending": [{"id": "pending-1", "key": "agents.profiles", "origin": "editor"}]}}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "status"}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"settings": {"profiles": 7}}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"settings": {"profiles": 10}}}}
 {"do": "send", "conn": "a", "json": {"id": 5, "method": "config/settings-confirm", "params": {"id": "pending-1", "allow": true}}}
 {"do": "expect", "conn": "a", "json": {"id": 5, "error": {"code": "not-allowed"}}}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "config/settings-confirm", "params": {"id": "pending-1", "allow": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"applied": true}}}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "status"}}
-{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"settings": {"profiles": 8}}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"settings": {"profiles": 11}}}}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "config/settings", "params": {"overrides": [{"name": "agents.profiles", "source": "editor", "value": {"p1": {"command": ["agent"]}, "p2": {"command": ["other"]}}}, {"name": "search.off", "source": "editor", "value": true}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"applied": 2, "pending": [{"id": "pending-2", "key": "agents.profiles"}]}}}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "config/settings-confirm", "params": {"id": "pending-2", "allow": false}}}
 {"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "level": "warning", "key": "settings-override-agents.profiles", "life": "event", "text": "$string"}}, "within_ms": 5000}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": {"applied": false}}}
 {"do": "send", "conn": "c", "json": {"id": 10, "method": "status"}}
-{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"settings": {"profiles": 8}}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"settings": {"profiles": 11}}}}
 {"do": "send", "conn": "c", "json": {"id": 11, "method": "config/settings-confirm", "params": {"id": "pending-2", "allow": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 11, "error": {"code": "invalid-params"}}}

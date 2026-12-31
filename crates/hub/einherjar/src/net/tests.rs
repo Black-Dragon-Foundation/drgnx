@@ -1,6 +1,6 @@
 use super::*;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -214,62 +214,6 @@ fn agy_reaches_its_model_service() {
     for optional in ["play.googleapis.com:443", "lh3.googleusercontent.com:443"] {
         assert!(!got.iter().any(|h| h == optional), "{got:?}");
     }
-}
-
-/// The keychain bus: started, its proxy is ready (its socket is there) and was asked to let `org.freedesktop.secrets`
-/// alone through, from the session bus it was given; stopped, the proxy ends on its own (its pipe closed, exit 0)
-/// and the socket goes.  The proxy is `ratatoskr-mock dbus-proxy`, which stands in for `xdg-dbus-proxy`.
-#[test]
-fn the_keychain_bus_is_ready_at_start_and_ends_with_its_holder() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let d = tempfile::tempdir_in("/tmp").unwrap();
-            let dir = d.path();
-            eitri::fs::set_permissions_async(dir, std::fs::Permissions::from_mode(0o700))
-                .await
-                .unwrap();
-            let mock = skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None);
-            let log = dir.join("bus.log");
-            let cmd: Vec<std::ffi::OsString> = vec![
-                mock.into(),
-                "dbus-proxy".into(),
-                "--log".into(),
-                log.clone().into(),
-            ];
-            let bus = SecretsBus::start(dir, &cmd, "unix:path=/run/user/0/bus")
-                .await
-                .expect("the bus starts");
-            let sock = dir.join(runstav::paths::SESSION_SECRETS_SOCKET);
-            assert_eq!(bus.socket(), sock.as_path());
-            assert!(
-                eitri::fs::symlink_metadata_async(&sock)
-                    .await
-                    .unwrap()
-                    .file_type()
-                    .is_socket(),
-                "no socket at start"
-            );
-            let asked = eitri::fs::read_to_string_async(&log).await.unwrap();
-            for want in [
-                "unix:path=/run/user/0/bus",
-                "--filter",
-                "--talk=org.freedesktop.secrets",
-            ] {
-                assert!(asked.contains(want), "{want}: {asked}");
-            }
-            let status = bus.stop().await.expect("the proxy ends");
-            assert_eq!(
-                status.code(),
-                Some(0),
-                "it was killed, not ended: {status:?}"
-            );
-            assert!(
-                eitri::fs::symlink_metadata_async(&sock).await.is_err(),
-                "the socket stays"
-            );
-        })
-    })
-    .unwrap();
 }
 
 /// Pattern D. A session's proxy pins the names the setting pins (`sandbox.proxy-pinned-addresses`).

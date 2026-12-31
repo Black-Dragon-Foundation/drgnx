@@ -93,6 +93,10 @@ pub enum BlockBody {
         secs: u32,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         status: String,
+        /// The rules of the project that allowed it, in words.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        ruled: Vec<String>,
     },
     Step {
         title: String,
@@ -103,11 +107,19 @@ pub enum BlockBody {
         private: bool,
         #[serde(default)]
         secs: u32,
+        /// The rules of the project that allowed it, in words.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        ruled: Vec<String>,
     },
     Answered {
         title: String,
         answer: String,
         by: String,
+        /// The rules of the project that allowed it, in words.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        named: Vec<String>,
     },
     Subagent {
         title: String,
@@ -241,32 +253,32 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "agents/talk/open", AgentsTalkOpen(OpenParams) -> Talk,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the window of the conversation",
             doc: "a view of this connection holds the session's conversation: its last blocks, and agent-talk for each change while it is held",
         ),
         method!(
             "agents/talk/page", AgentsTalkPage(PageParams) -> Talk,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the window of the conversation",
             doc: "the blocks before or after one, at most 200 and 1 MiB",
             check: check_page,
         ),
         method!(
             "agents/talk/block", AgentsTalkBlock(BlockParams) -> Inside,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the window of the conversation",
             doc: "what is inside a block: its steps, its comparisons, its whole text, or the tool call of its output",
         ),
         method!(
             "agents/talk/close", AgentsTalkClose(HolderParams) -> bool,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the window of the conversation",
             doc: "the view holds the conversation no more",
         ),
         method!(
             "agents/talk/focus", AgentsTalkFocus(HolderParams) -> bool,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the window of the conversation",
             doc: "the user's last key or click was in this view: an agent's first call to the editor goes to its window",
         ),
     ]

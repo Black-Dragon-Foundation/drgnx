@@ -203,6 +203,53 @@ fn the_git_config_of_the_shell_is_taken_whole_or_not_at_all() {
     .unwrap();
 }
 
+/// The hub's own read takes the `PATH` and nothing else: a secret under a harmless name reaches no child.
+#[test]
+fn the_hubs_own_read_takes_the_path_and_nothing_else() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let startup = format!(
+            "export DATABASE_URL=postgres://u:hunter2@h/d GITHUB_PAT=hunter2\n{}",
+            path_line(tmp.path())
+        );
+        let base = shell(b, tmp.path(), &startup);
+        let own = ShellEnv::default();
+        let changed = set_from_login(b, &base, &own, tmp.path(), None, WITHIN, &[]).unwrap();
+        let taken: Vec<String> = own.overlay().into_iter().map(|(k, _)| k).collect();
+        assert!(changed);
+        assert_eq!(taken, ["PATH"]);
+        let child = own.vars_os();
+        assert!(
+            child
+                .iter()
+                .all(|(k, _)| k != "DATABASE_URL" && k != "GITHUB_PAT")
+        );
+    })
+    .unwrap();
+}
+
+/// A shell that printed its variables is not waited for, also when it does not end.
+#[test]
+fn a_shell_that_does_not_end_after_its_variables_is_not_waited_for() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = tmp.path().join("login-shell");
+        // the file is there only when somebody waited: the read ends the shell before it
+        let waited = tmp.path().join("waited");
+        let body = format!("/bin/sh -c \"$4\"\nsleep 20\n: >'{}'", waited.display());
+        program(b, &at, &body);
+        let env = ShellEnv::default();
+        env.replace(vec![(
+            "SHELL".to_owned(),
+            at.to_string_lossy().into_owned(),
+        )]);
+        let env = UserEnv::read_within(b, &env, tmp.path(), None, Duration::from_secs(60));
+        assert_eq!(env.unread(), None);
+        assert!(!eitri::fs::present(b, &waited), "the read waited");
+    })
+    .unwrap();
+}
+
 /// The agent socket of the login shell is the one that the user's git signs and pushes with.
 #[test]
 fn the_ssh_agent_socket_of_the_shell_reaches_git() {

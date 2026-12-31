@@ -39,6 +39,7 @@ mod files;
 mod hub_call;
 mod permission;
 mod resume;
+mod ruled;
 mod spawn;
 mod steps;
 pub(crate) mod talk;
@@ -147,6 +148,12 @@ struct Pending {
     pass: Option<verk::pair::PairWrite>,
     /// What the card says besides the request.
     note: Option<&'static str>,
+    /// What the rules of the project are asked again when the user adds one; none for a card that pairs the chat.
+    question: Option<Box<ruled::Question>>,
+    /// The rules that answered it.
+    rules: Vec<String>,
+    /// What the card does not show of the input ([`hub_call::unshown`]).
+    unshown: NotShown,
 }
 
 impl Pending {
@@ -226,6 +233,16 @@ pub(crate) struct RequestFacts {
     /// The change that it asks for, line by line.
     pub change: Vec<String>,
     pub note: Option<String>,
+    pub unshown: NotShown,
+}
+
+/// What a card does not show of the input of a request, secrets masked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct NotShown {
+    /// The values that a click on the card shows, each as `name: value`.
+    pub values: Vec<String>,
+    /// The request asks to run outside its sandbox: what the card says of that at once, besides its own words.
+    pub outside_sandbox: Option<Vec<String>>,
 }
 
 /// The files a tool call's `locations` name.
@@ -742,6 +759,8 @@ pub struct Launched {
     mcp_servers: Vec<String>,
     /// The writing style the agent runs with, and how it reached it.
     style: Option<runstav::methods::agents::SessionStyle>,
+    /// The chat's row on what was left out of the project's Claude settings.
+    project_note: Option<String>,
 }
 
 impl Launched {
@@ -1252,6 +1271,7 @@ impl Session {
                     options: p.public.options.clone(),
                     change: hub_call::change_lines(tool.and_then(|t| t.get("content"))),
                     note: p.note.map(str::to_owned),
+                    unshown: p.unshown.clone(),
                 })
             })
             .collect();
@@ -1953,13 +1973,9 @@ impl Session {
             .and_then(Value::as_str)
             .unwrap_or("");
         let untitled = tool.and_then(|t| t.get("title")).is_none();
-        let (kind, name, step) = {
+        let (name, step) = {
             let st = lock(&self.state);
             let folded = st.tools.get(id).and_then(|i| st.entries.get(*i));
-            let kind = folded
-                .and_then(|e| e.rest.get("kind"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
             let title = folded
                 .filter(|_| untitled)
                 .and_then(|e| e.rest.get("title"))
@@ -1972,9 +1988,10 @@ impl Session {
                 .as_ref()
                 .filter(|c| !id.is_empty() && c.tool_id.as_deref() == Some(id))
                 .map(|c| c.key);
-            (kind, name, step)
+            (name, step)
         };
-        crate::hook_points::ToolCallInfo::from_acp(tool, kind.as_deref(), name.as_deref(), step)
+        let judged = self.judged_call(tool);
+        crate::hook_points::ToolCallInfo::from_acp(judged.as_ref(), None, name.as_deref(), step)
     }
 
     /// What caused the agent's write at STEP (`step.seq`): this session, that step, the task it works on, and the

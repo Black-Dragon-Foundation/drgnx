@@ -182,6 +182,12 @@ fn path_words(text: &str) -> impl Iterator<Item = String> + '_ {
 /// What a card says instead of the change of a private file.
 const PRIVATE_CHANGE: &str = "A private file: its text is not shown here.";
 
+/// The line `name: value` with its name alone, for a request that names a private file.
+fn private_value(line: &str) -> String {
+    let name = line.split(':').next().unwrap_or_default();
+    format!("{name}: not shown, the request names a private file")
+}
+
 /// Whether TITLE or PATHS name a file that no list may show (a secret file, or one of the deny list). A list that cannot
 /// be asked hides what names a file.
 async fn private(front: &dyn Host, folder: &str, title: &str, paths: &[String]) -> bool {
@@ -439,7 +445,23 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
                 } else {
                     (r.change.iter().map(|l| redact(l)).collect(), r.note.clone())
                 };
+            // the values that the card does not show can name a private file that its title does not
+            let mut unshown = r.unshown.clone();
+            let values = unshown.values.iter();
+            let values = values.chain(unshown.outside_sandbox.iter().flatten());
+            let words: Vec<&str> = values.map(String::as_str).collect();
+            let words = format!("{} {}", r.title, words.join(" "));
+            if unshown != session::NotShown::default()
+                && private(front, &folder, &words, &r.paths).await
+            {
+                let outside = unshown.outside_sandbox.iter_mut().flatten();
+                for v in unshown.values.iter_mut().chain(outside) {
+                    *v = private_value(v);
+                }
+            }
             requests.push(RowRequest {
+                unshown: unshown.values,
+                outside_sandbox: unshown.outside_sandbox,
                 change,
                 note,
                 id: r.id.clone(),
@@ -520,7 +542,7 @@ fn outside_rows(front: &dyn Host, listed: &[store::Listed]) -> Vec<AgentRow> {
                 holds: Vec::new(),
                 turn: 0,
                 working: false,
-                since: 0.0,
+                since: a.since as f64,
                 doing: None,
                 waiting_on: None,
                 files: 0,
@@ -628,6 +650,15 @@ async fn last_start(hub: &crate::Hub, project: &str) -> Option<(String, String)>
 /// `agents/profiles`: read from the settings, and for a project from its folders and its last session; no program is
 /// started.
 pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, Error> {
+    /// The agent's own program, when PROGRAM is one that drgnx talks to it with.
+    fn bridge_of(program: &str) -> Option<&'static str> {
+        match program.rsplit('/').next()? {
+            "claude-agent-acp" => Some("claude"),
+            "codex-acp" => Some("codex"),
+            _ => None,
+        }
+    }
+
     let (mut folders, mut last) = (Vec::new(), None);
     if let Some(folder) = p.project {
         let project = project_of(front, folder.as_str()).await;
@@ -643,36 +674,62 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
         }
     }
     let all = front.settings().all_profiles();
+    let login = front.login_env();
+    let no_key: Vec<Option<String>> = all
+        .iter()
+        .map(|p| {
+            let chain = front.settings().gateway_chain(p);
+            let chain: Vec<String> = chain.into_iter().map(|(provider, _)| provider).collect();
+            let keyless = front.keyless(&chain);
+            (!keyless.is_empty()).then(|| keyless.join(", "))
+        })
+        .collect();
     let search = front.shell_env().var_os("PATH");
     let programs: Vec<Option<String>> = all.iter().map(|p| p.command.first().cloned()).collect();
-    let installed = crate::clock::blocking(move |b| {
+    let (installed, bridged): (Vec<bool>, Vec<bool>) = crate::clock::blocking(move |b| {
+        let found = |p: &str| {
+            if p.contains('/') {
+                eitri::fs::is_file(b, p)
+            } else {
+                crate::net::on_path(b, search.clone(), p).is_some()
+            }
+        };
         programs
             .iter()
             .map(|p| {
-                p.as_ref().is_some_and(|p| {
-                    if p.contains('/') {
-                        eitri::fs::is_file(b, p)
-                    } else {
-                        crate::net::on_path(b, search.clone(), p).is_some()
-                    }
-                })
+                let here = p.as_deref().is_some_and(found);
+                let own = p.as_deref().and_then(bridge_of);
+                (here, !here && own.is_some_and(found))
             })
-            .collect::<Vec<bool>>()
+            .unzip()
     })
     .await
     .unwrap_or_default();
     let named = |name: &str| all.iter().position(|p| p.name == name);
+    // the one that the user started last, else Claude, else the first: of the ones that can start
+    let here = |i: &usize| installed.get(*i).copied().unwrap_or_default();
+    let signs = |i: &usize| all.get(*i).is_some_and(|p| !crate::lock::no_sign_in(p));
+    let can = |i: &usize| here(i) && signs(i) && no_key.get(*i).is_some_and(Option::is_none);
+    let last = last.and_then(|(profile, _)| named(&profile));
+    let claude = named("claude");
     let default = last
-        .and_then(|(profile, _)| named(&profile))
-        .or_else(|| named("claude"))
+        .filter(can)
+        .or_else(|| claude.filter(can))
+        .or_else(|| (0..all.len()).find(can))
+        .or(last)
+        .or(claude)
         .unwrap_or_default();
     Ok(Profiles {
         folders,
+        reading: login.first,
+        unread: login.unread,
         profiles: all
             .iter()
             .zip(installed)
+            .zip(no_key)
+            .zip(bridged)
             .enumerate()
-            .map(|(i, (p, installed))| ProfileRow {
+            .map(|(i, (((p, installed), no_key), bridged))| ProfileRow {
                 name: p.name.clone(),
                 word: names::base_of(p),
                 sign: names::sign_of(&names::base_of(p), &[]),
@@ -683,6 +740,10 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
                 model: p.model.clone(),
                 default: i == default,
                 installed,
+                program: p.command.first().filter(|_| !installed).cloned(),
+                bridged,
+                no_key,
+                no_sign_in: crate::lock::no_sign_in(p),
             })
             .collect(),
     })

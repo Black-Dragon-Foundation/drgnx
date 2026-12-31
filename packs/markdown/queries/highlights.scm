@@ -31,14 +31,16 @@
 
 (link_label) @function.reference
 
+; the marks of a list have the colour of a keyword: punctuation is nearly the text's
 [
   (list_marker_plus)
   (list_marker_minus)
   (list_marker_star)
   (list_marker_dot)
   (list_marker_parenthesis)
-  (thematic_break)
-] @punctuation.special
+] @keyword.list
+
+(thematic_break) @punctuation.special
 
 [
   (block_continuation)

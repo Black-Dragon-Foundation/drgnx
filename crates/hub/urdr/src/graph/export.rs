@@ -639,6 +639,7 @@ fn import_entity(tx: &mut Tx<'_>, rec: &EntLine) -> Result<Outcome, WriteError> 
             id: &cur.id,
             project: rec.project,
             origin: None,
+            content: true,
         },
     )?;
     let id = tx.id();

@@ -1061,7 +1061,9 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   `invalid-params` at `sql`, a run past the deadline at `deadline_ms`.
 - **`graph/revert {tx} | {entity, ver}, cascade?`** → `{reverted?: {entities, links}, blocked?, listed?}`: a tx is put
   back by new versions, or blocked (nothing written) by the later txs named; an entity goes back to a version as a
-  new one. `cascade` only lists. A reverted grant changes scopes at once. **`graph/proposed {accept | reject: [tx]}`**
+  new one. A later link of the same kind to the same end blocks too (a move moved again), and so does a later link
+  that the link to add again would close into a circle (`blocks`, `parent_of`). Neither way makes a task `claimed`
+  or `running` again for somebody else, because no lease comes back: that is refused. `cascade` only lists. A reverted grant changes scopes at once. **`graph/proposed {accept | reject: [tx]}`**
   settles proposed txs the same way (`hist::settle_proposed`). Both are the user's (as scrub, compact, excise,
   grants and import are).
 - **`graph/excise {target: tx | id, fields?, reason, transcripts?}`** → the excise report, the
@@ -1095,10 +1097,25 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   backup's age (above 48 h) and check, the opt-in file's warnings and count, and the pre-migration copies. It does not
   open the live file: the full-text and integrity checks run on each copy before it is kept.
 - **Tasks for the editor:** `tasks/ready {labels?, limit?, project?}` and `tasks/find {query?, status?, assignee?,
-  labels?, project?, limit?, cursor?}` → `{tasks: [{id, title, status, priority, assignee, labels, project, ver, lease}],
+  labels?, type?, project?, limit?, cursor?}` → `{tasks: [{id, title, status, priority, assignee, labels, project, ver, lease}],
   next?, remaining?}` (50 at a time, `limit` up to 200; `next` is the `cursor` of the next page); `tasks/write {op, …}` runs one tracker op as the user (`create` needs `project` or
-  `cwd`; `tools {id, tracker?}` sets a task's tracker tools) and answers `{id, title, ver, lease?, parts?}` or the
-  op's `{conflict}`, `{lease_lost}` or `{proposed}`.
+  `cwd`; `tools {id, tracker?}` sets a task's tracker tools; `create` and `update` take `type`; `move {moves}` and
+  `set {items}` act on 1 to 500 tasks) and answers `{id, title, ver, lease?, parts?, tx}`, `{moved, tx}`,
+  `{set, tx}` or the op's `{conflict}`, `{set_conflict}`, `{lease_lost}` or `{proposed, tx}`.
+- **The outline** (`tasks/outline {project, ids?, closed_since?, all?, cursor?}`, the user's; `norn::read::outline`):
+  the specs, plans and tasks of a project as one tree. By default the open tasks, their parents and what was done in
+  the last 7 days (`closed_since`, in seconds, names another time); `all` gives every task. A row is `{id, kind,
+  parent, title, type, state, can_claim, parts, waits_for, priority, labels, holder {kind, id, name}, ver,
+  below {done, all, aside}, steps?, from_file}`, with no text and no acceptance. A holder's kind is `user`, `agent`
+  or `outside-agent`. The answer also has the store's `version` and the project's `types` with their numbers; a page
+  is 2,000 rows at most and stays under the reply budget (`next`). Sums and `can_claim` are calculated at each read
+  and never stored. `below` counts the tasks under a row that have no part; dropped and superseded ones do not
+  count, parked ones are `aside`. `can_claim` is what `claim` accepts: ready, and no task of a job or of a file.
+  - `ids` (at most 256) takes the names that the bus gives for a change (`task:`, `plan:`, `spec:`, `merge:`,
+    `row:link:N`; others give nothing) and answers only what they touched: each named one, the tasks that it blocks,
+    a merge's tasks, both ends of a `parent_of`, `blocks` or `derives` link, and all above these. What is not in the
+    outline (any more) is in `gone`. `whole: true` says that one answer does not hold it: read the outline whole.
+  - A circle of parents in the store is cut at one link for the sums; each row still names its parent.
 
 **Cards the store settles** (`cards/settle`): an `access` card's choices are `session`, `project`, `profile` (a read
 grant of the target project for the requesting session, its project or its profile, made in the settle's tx; a

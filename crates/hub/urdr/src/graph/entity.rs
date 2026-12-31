@@ -323,6 +323,7 @@ fn target(e: &Ent) -> Target<'_> {
         id: &e.id,
         project: e.project,
         origin: None,
+        content: false,
     }
 }
 
@@ -366,6 +367,7 @@ pub fn create(tx: &mut Tx<'_>, new: EntityNew) -> Result<Ent, WriteError> {
             id: &new.id,
             project: new.home.project_n(),
             origin: Some(new.origin),
+            content: true,
         },
     )?;
     if !new.data.is_object() {
@@ -472,8 +474,9 @@ fn changed_since(tx: &Tx<'_>, cur: &Ent, expect: i64) -> Result<Vec<FieldChange>
         .unwrap_or(0);
     let mut out = Vec::new();
     for (field, &txid) in &cur.field_tx {
-        // a data key's own writer is in `data` already
-        if txid <= base || field.starts_with("data.") {
+        // a data key's own writer is in `data` already, but for the keys that a user edits as fields of their own
+        let key = field.strip_prefix("data.");
+        if txid <= base || key.is_some_and(|k| !matches!(k, "type" | "labels")) {
             continue;
         }
         let who: Option<(String, String)> = tx
@@ -484,8 +487,11 @@ fn changed_since(tx: &Tx<'_>, cur: &Ent, expect: i64) -> Result<Vec<FieldChange>
             .optional()?;
         let (by, class) = who.unwrap_or_else(|| ("unknown".into(), "system".into()));
         out.push(FieldChange {
-            field: field.clone(),
-            to: field_value(cur, field),
+            field: key.unwrap_or(field).to_owned(),
+            to: match key {
+                Some(k) => cur.data.get(k).cloned().unwrap_or(Value::Null),
+                None => field_value(cur, field),
+            },
             by,
             class: serde_json::from_value(Value::String(class)).unwrap_or(Class::System),
             tx: txid,
@@ -511,6 +517,10 @@ pub fn update(
             id: &cur.id,
             project: changes.project.unwrap_or(cur.project),
             origin: None,
+            content: changes.project.is_some()
+                || changes.title.is_some()
+                || changes.body.is_some()
+                || changes.data_patch.is_some(),
         },
     )?;
     if let Some(v) = expect_ver
@@ -690,6 +700,7 @@ pub(crate) fn set_version(
             id: &cur.id,
             project: snap.project,
             origin: None,
+            content: true,
         },
     )?;
     let old = Snap::of(cur);

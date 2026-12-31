@@ -529,6 +529,50 @@ fn a_runs_tasks_made_at_once_share_one_store() {
     })
 }
 
+/// Pattern D: a task's tree holds what its base reaches and nothing else of the user's repository: a branch that was
+/// never pushed, a tag, a stash and an object that no ref holds are not in it, by name or by id.
+#[test]
+fn a_snapshot_tree_holds_the_history_of_its_base_only() {
+    saman::block_on_current(async move {
+        let e = env().await;
+        let git = async |args: &[&str]| sh(&e.home, &e.repo, args).await.trim().to_owned();
+        let start = base(&e).await;
+        let main = git(&["symbolic-ref", "--short", "HEAD"]).await;
+        let write = async |name: &str, text: &str| {
+            eitri::fs::write_async(e.repo.join(name), text.to_owned())
+                .await
+                .unwrap();
+        };
+        // a branch of its own, with a tag on it
+        git(&["checkout", "-q", "-b", "private"]).await;
+        write("secret.txt", "unpushed\n").await;
+        git(&["add", "secret.txt"]).await;
+        git(&["commit", "-qm", "private"]).await;
+        git(&["tag", "marked"]).await;
+        let branched = git(&["rev-parse", "HEAD:secret.txt"]).await;
+        git(&["checkout", "-q", &main]).await;
+        // a stash, and an object that only the database has
+        write("stashed.txt", "stashed\n").await;
+        git(&["add", "stashed.txt"]).await;
+        let stashed = git(&["rev-parse", ":stashed.txt"]).await;
+        git(&["stash", "push", "-q"]).await;
+        write("loose.txt", "never committed\n").await;
+        let loose = git(&["hash-object", "-w", "loose.txt"]).await;
+        let (h, _) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
+        let w = h.task_worktree(&e.repo, "r1", "t1", &start).await.unwrap();
+        let inside = async |args: &[&str]| super::super::tick::git(&w.path, args).await;
+        assert_eq!(inside(&["rev-parse", "HEAD"]).await.unwrap(), start);
+        for id in [&branched, &stashed, &loose] {
+            assert!(inside(&["cat-file", "-e", id]).await.is_err(), "{id}");
+        }
+        let refs = inside(&["for-each-ref", "--format=%(refname)"])
+            .await
+            .unwrap();
+        assert_eq!(refs, format!("refs/heads/{}", w.branch));
+        assert!(!eitri::fs::present_async(&w.path.join(".git/FETCH_HEAD")).await);
+    })
+}
+
 #[test]
 fn a_rebuilt_snapshot_trees_base_is_read_against_the_repository_now() {
     saman::block_on_current(async move {
@@ -547,11 +591,12 @@ fn a_rebuilt_snapshot_trees_base_is_read_against_the_repository_now() {
         // the manager merged the worker: the repository's integration branch is at the worker's tip
         h.import(&e.repo, &w).await.unwrap();
         sh(&e.home, &e.repo, &["branch", "-f", "integ", &w.branch]).await;
-        // the tree's own copy of the integration branch is where it was: a merge-base read there is stale
-        let stale = super::super::tick::git(&w.path, &["merge-base", &w.branch, "integ"])
-            .await
-            .unwrap();
-        assert_eq!(stale, base(&e).await);
+        // the tree has no copy of the integration branch to read a merge-base from
+        assert!(
+            super::super::tick::git(&w.path, &["merge-base", &w.branch, "integ"])
+                .await
+                .is_err()
+        );
         let got = h
             .rebuilt_base(&e.repo, &w.path, &w.branch, "integ")
             .await

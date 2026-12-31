@@ -1,0 +1,23 @@
+{"scenario": "rules/a-program-of-an-agent-makes-no-rule", "requires": ["v1"], "doc": "Once the bridge of an agent is attached, a program below that agent that connects as the user neither reads, makes, changes, removes nor gives back a rule of a project."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/alpha && cd $ROOT/work/alpha && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m alpha"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/rules/add", "params": {"folder": "$ROOT/work/alpha", "command": "cargo test"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"rules": [{"id": "$capture:rule"}]}}}
+{"do": "connect", "conn": "b", "hub": "h", "as": "raw"}
+{"do": "expect_next", "conn": "b", "json": {"event": "challenge", "data": {"nonce": "$string"}}, "within_ms": 2000}
+{"do": "send", "conn": "b", "json": {"id": 1, "method": "hello", "params": {"proto": 1, "nonce": "0123456789abcdef0123456789abcdef", "client": "mcp-bridge", "cwd": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "b", "json": {"id": 1, "result": {"class": "service"}}}
+{"do": "send", "conn": "b", "json": {"id": 2, "method": "mcp/attach", "params": {"kind": "claude"}}}
+{"do": "expect", "conn": "b", "json": {"id": 2, "result": {"identity": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/rules/add", "params": {"folder": "$ROOT/work/alpha", "command": "cargo run"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/rules/add", "params": {"folder": "$ROOT/work/alpha", "replace": "$rule"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/rules/list", "params": {"folder": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/rules/remove", "params": {"id": "$rule"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/rules/restore", "params": {"id": "$rule"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "not-allowed"}}}

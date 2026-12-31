@@ -211,6 +211,14 @@ impl Front {
 }
 
 impl einherjar::host::Host for Front {
+    fn private_list<'a>(&'a self) -> Boxed<'a, Result<einherjar::rules::Listed, Error>> {
+        Box::pin(async move {
+            let list = self.search.deny_list().await?;
+            let listed: einherjar::rules::Listed =
+                Arc::new(move |b: &saman::Blocking, path: &Path| list.refusal(b, path));
+            Ok(listed)
+        })
+    }
     fn why_private<'a>(&'a self, path: PathBuf) -> Boxed<'a, villa::Result<Option<String>>> {
         Box::pin(async move {
             let listed = self
@@ -256,6 +264,14 @@ impl einherjar::host::Host for Front {
     }
     fn provider_key_envs(&self) -> Vec<String> {
         Front::provider_key_envs(self)
+    }
+    fn login_env(&self) -> einherjar::host::LoginState {
+        let state = self.core.login_env.state();
+        self.read_login_env();
+        state
+    }
+    fn keyless(&self, providers: &[String]) -> Vec<String> {
+        self.gate.keyless(providers)
     }
     fn hub_cell(&self) -> &Arc<einherjar::host::HubCell> {
         &self.tool_hub.cell
@@ -694,6 +710,17 @@ async fn machine_memory() -> tulkr::host::Memory {
 
 /// The edit history's port ([`laekr::host::Host`]).
 impl laekr::host::Shown for Front {
+    fn privacy_below<'a>(
+        &'a self,
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
+        Box::pin(async move {
+            crate::private::words_below(self, paths, Some(root))
+                .await
+                .map_err(|e| villa::Error::unavailable(e.message))
+        })
+    }
     fn privacy<'a>(
         &'a self,
         paths: Vec<PathBuf>,

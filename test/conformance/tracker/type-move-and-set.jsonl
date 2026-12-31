@@ -1,0 +1,37 @@
+{"scenario": "tracker/type-move-and-set", "requires": ["v1"], "doc": "A task has a free type, with the spelling of the project, and tasks/find filters by it. move puts several tasks under one parent in one act, names the parents they had, and refuses a circle, a stale `from` and a second parent by link. set writes fields of several tasks at once and names a field that changed since the version read, writing nothing. Each answer that wrote gives tx."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/alpha && cd $ROOT/work/alpha && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m alpha"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "tasks/write", "params": {"op": "create", "title": "Release", "type": "Epic", "cwd": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$any", "tx": "$any"}}}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'task' and title = 'Release'", "rows": [["$capture:top"]]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "tasks/write", "params": {"op": "create", "title": "Storage", "type": "epic", "cwd": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$any"}}}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'task' and title = 'Storage'", "rows": [["$capture:a"]]}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "tasks/write", "params": {"op": "create", "title": "Feed", "type": "epic", "cwd": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$any"}}}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'task' and title = 'Feed'", "rows": [["$capture:b"]]}
+{"do": "sql_expect", "sql": "select count(*) from entity where kind = 'task' and json_extract(data, '$.type') = 'Epic'", "rows": [[3]]}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "tasks/find", "params": {"type": "EPIC"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"tasks": ["$any", "$any", "$any"]}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "tasks/write", "params": {"op": "move", "moves": [{"id": "$a", "parent": "$top"}, {"id": "$b", "parent": "$top", "from": ""}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"moved": {"moved": [{"id": "$a", "ver": "$any"}, {"id": "$b", "ver": "$any"}]}, "tx": "$any"}}}
+{"do": "sql_expect", "sql": "select count(*), count(distinct tx_from) from link where kind = 'parent_of'", "rows": [[2, 1]]}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "tasks/write", "params": {"op": "move", "moves": [{"id": "$top", "parent": "$a"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "tasks/write", "params": {"op": "move", "moves": [{"id": "$a", "from": "$b"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "error": {"code": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "tasks/write", "params": {"op": "link", "src": "$b", "kind": "parent_of", "dst": "$a"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "error": {"code": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "tasks/write", "params": {"op": "move", "moves": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "error": {"code": "invalid-params", "path": "moves"}}}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "tasks/write", "params": {"op": "move", "moves": [{"id": "$a", "from": "$top"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"moved": {"moved": [{"id": "$a", "from": "$top"}]}, "tx": "$any"}}}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "tasks/write", "params": {"op": "set", "items": [{"id": "$a", "ver": 1, "priority": 1, "type": "bug", "add": ["ui"]}, {"id": "$b", "ver": 1, "status": "done"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "result": {"set": {"set": [{"id": "$a", "ver": "$any"}, {"id": "$b", "ver": "$any"}]}, "tx": "$any"}}}
+{"do": "send", "conn": "c", "json": {"id": 12, "method": "tasks/write", "params": {"op": "set", "items": [{"id": "$a", "ver": 1, "type": "idea"}, {"id": "$top", "ver": 1, "priority": 2}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 12, "result": {"set_conflict": {"conflicts": [{"id": "$a", "field": "type", "value": "bug", "by": "user"}]}}}}
+{"do": "sql_expect", "sql": "select json_extract(data, '$.type'), priority from entity where kind = 'task' and title in ('Release', 'Storage') order by n", "rows": [["Epic", null], ["bug", 1]]}
+{"do": "send", "conn": "c", "json": {"id": 13, "method": "tasks/write", "params": {"op": "set", "items": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 13, "error": {"code": "invalid-params", "path": "items"}}}

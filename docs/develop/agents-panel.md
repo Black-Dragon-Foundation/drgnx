@@ -261,7 +261,8 @@ colour. The list, the head of a conversation, the form, the earlier conversation
 two agents can have one; the number tells them apart.
 
 The scenes of the form and of the earlier conversations are in `app/src/scene/agents_new.rs`: `new`, `newmissing` (the agent is not
-installed), `newfailed` (the start failed), `newpick` (the list of agents), `earlier`, `earliermenu`, `earlierone` and
+installed), `newfailed` (the start failed), `newpick` (the list of agents), `newnosign` and `newnosignthin` (an agent
+that cannot sign in, the second in the narrowest dock), `earlier`, `earliermenu`, `earlierone` and
 `earlierall` (the two questions), `earlierfound` (a search), `earliernone` (nothing is found), `earliermany` (a long list, with a long
 title and one with no agent), `earlierread` (one of them is read) and `panelmenu`.
 

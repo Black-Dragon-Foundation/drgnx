@@ -1,0 +1,7 @@
+{"scenario": "agents/profiles-say-a-login-shell-that-was-not-read", "requires": ["v1"], "doc": "A login shell that does not start: agents/profiles says why, names the program that was not found, and the hub answers the rest as before."}
+{"do": "root"}
+{"do": "start", "hub": "h", "env": {"SHELL": "$ROOT/no-such-shell", "PATH": "/usr/bin:/bin"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "agents/profiles", "params": {}}, "expect": {"id": 1, "result": {"unread": "$string", "profiles": {"$contains": [{"name": "claude", "installed": false, "program": "claude-agent-acp"}, {"name": "claude (OpenRouter)", "no_key": "openrouter"}]}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "env/set", "params": {"env": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"applied": []}}}

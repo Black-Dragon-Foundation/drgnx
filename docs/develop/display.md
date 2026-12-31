@@ -53,8 +53,10 @@ hidden ranges (`Model::set_hidden`), so the minimap and the scroll bar count vis
   past it.
 - A tab is blanks up to the next multiple of the tab width. A column is one cell of the code font; a wide char (CJK, an
   emoji) is two. All counts are by grapheme cluster, so a family emoji is one cluster.
-- With soft wrap, a row holds `width / cell` cells and breaks between clusters (never inside one). A row holds at least
-  one cluster. A tab is measured from the start of its row.
+- With soft wrap, a row holds `width / cell` cells and breaks after a blank, or between clusters (never inside one) when
+  it has none past its indent. The rows after the first are moved in by the line's indent (`DisplayLine::pad`), unless
+  that leaves less than half of a row. In Markdown (`DisplayCfg::hang`) the rows of a list item or a quote start under
+  its text, past the mark (`wrap::hang`). A row holds at least one cluster. A tab is measured from the start of its row.
 - With `words` (the field of a talk), a row holds letters by their width in the interface's font, and breaks after a
   blank. A word that has no room in a row breaks inside.
 - `to_display` and `to_buffer` map a char to a row and a column, and back. A char inside a fold is shown at the end of
@@ -64,8 +66,15 @@ hidden ranges (`Model::set_hidden`), so the minimap and the scroll bar count vis
 
 The map holds the `local_version` of the buffer it was synced to (`version`). `sync` asks the buffer for the edits since
 that version (`Buffer::edits_since`). With wrap off a sync measures only the lines the edits touched (`measured` counts
-them); with wrap on, one edit measures its own lines and several edits measure all lines. A version older than the text
-remembers is a full build.
+them); with wrap on, one edit measures its own lines. A text of up to `EXACT` (5,000) lines is measured whole; above that,
+`ensure` measures the lines round the top of the view and the cursor when they are looked at, so that a new width, an
+opening and several edits cost no look at each line. A line not measured counts as one row. A version older than the
+text remembers is a full build.
+
+Which views wrap is `mynd::WrapRule` (the settings `editor.wrap` and `editor.wrap-languages`), unless the user chose
+for a view (`view.toggle-wrap`). The top of a view can be a row within a line (`Scroll::top_sub`). A view that does
+not wrap and has a line wider than it has a bar at the lower edge; the width of the widest line is `DisplayMap::widest`
+(the measured lines, held by block, and the rows that show).
 
 ### The version rule
 

@@ -84,7 +84,8 @@ pub fn authored(
     let Some(text) = text else {
         return Ok(None);
     };
-    let tx = ent.field_tx.get(field).copied().unwrap_or(ent.updated_tx);
+    // each write names its fields, so a field with no name was not changed since the entity was made
+    let tx = ent.field_tx.get(field).copied().unwrap_or(ent.created_tx);
     let (by, class) = match conn.query_row("select actor, class from tx where id = ?1", [tx], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
     }) {

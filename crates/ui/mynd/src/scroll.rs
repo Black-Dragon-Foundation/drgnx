@@ -16,6 +16,10 @@ pub enum Wheel {
     Px(f32),
     /// Rows (a wheel's steps).
     Rows(f32),
+    /// Logical px to the side; only a text has lines that are wider than it.
+    SidePx(f32),
+    /// Columns to the side (a wheel's steps).
+    SideCols(f32),
 }
 
 impl Documents {
@@ -261,6 +265,8 @@ impl Documents {
             let (px, lines) = match by {
                 Wheel::Px(px) => (px, 0.0),
                 Wheel::Rows(n) => (0.0, n),
+                Wheel::SidePx(px) => return self.wheel_across(v, px, 0.0),
+                Wheel::SideCols(n) => return self.wheel_across(v, 0.0, n),
             };
             return self.wheel_view(v, px, lines);
         }
@@ -400,6 +406,7 @@ impl Documents {
         let dy = match by {
             Wheel::Px(px) => px,
             Wheel::Rows(n) => n * est,
+            Wheel::SidePx(_) | Wheel::SideCols(_) => return false,
         };
         let (mut a, mut off) = at_top(was.0, was.1 - dy);
         // no room is left below the last row: a list as tall as its rows does not move at all

@@ -278,6 +278,17 @@ fn answer<T: serde::Serialize>(r: Result<T, Error>) -> Result<Value, Error> {
     r.and_then(|v| serde_json::to_value(v).map_err(|e| err(e.to_string())))
 }
 
+/// `debug/fork/run`: the code what-if ID runs, if its folder is still trusted: it was asked when the fork was made.
+async fn run_fork(front: &dyn Host, id: &str) -> Result<bool, Error> {
+    let forks = forks(front).map_err(err)?;
+    if let Some(root) = forks.root_of(id)
+        && !front.trusted(Path::new(&root)).await
+    {
+        return Err(err(format!("the folder {root} is no longer trusted")));
+    }
+    forks.resume(id).map(|()| true).map_err(err)
+}
+
 /// The fork methods' answers (the front hands only these here).
 pub async fn serve(front: &dyn Host, params: Params) -> Result<Value, Error> {
     // a fork is of the run as recorded so far
@@ -286,13 +297,7 @@ pub async fn serve(front: &dyn Host, params: Params) -> Result<Value, Error> {
     }
     match params {
         Params::DebugFork(p) => answer(fork(front, p).await),
-        Params::DebugForkRun(DebugForkId { fork }) => answer(
-            forks(front)
-                .map_err(err)?
-                .resume(&fork)
-                .map(|()| true)
-                .map_err(err),
-        ),
+        Params::DebugForkRun(DebugForkId { fork }) => answer(run_fork(front, &fork).await),
         Params::DebugForkDrop(DebugForkId { fork }) => answer(
             forks(front)
                 .map_err(err)?

@@ -776,6 +776,25 @@ run!(a_closed_tab_opens_again_after_a_restart, |b, rt, at| {
     drop(app);
 });
 
+run!(
+    a_file_whose_wrap_the_user_turned_off_comes_back_so,
+    |b, rt, at| {
+        let long = format!("{}\nend\n", "word ".repeat(200));
+        eitri::fs::write(b, at.file("one", "c.txt"), long).unwrap();
+        let mut app = at.with(b, &rt, &["c.txt"]);
+        let wraps = |app: &mut App| app.window_rows(1)[1] != "end";
+        assert!(wraps(&mut app), "a plain text wraps at first");
+        command(&mut app, b, "view.toggle-wrap");
+        common::draw(&mut app, b, 1);
+        assert!(!wraps(&mut app));
+        ends(b, app);
+        let mut app = at.open(b, &rt);
+        ready(b, &rt, &mut app, &at.file("one", "c.txt"));
+        assert!(!wraps(&mut app), "the choice is of the file");
+        drop(app);
+    }
+);
+
 // ---- the writer
 
 /// A wheel or a touchpad movement EV over the text of window 1, and its turn.

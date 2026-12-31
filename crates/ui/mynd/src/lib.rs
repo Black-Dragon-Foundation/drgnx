@@ -63,7 +63,7 @@ pub use under::Under;
 pub use value::Icon;
 pub use view::{
     Erase, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked, Motion, PASTE_MAX,
-    PastePlace, Pointed, Press, Scan, Scanned, ScrollBy, Taken, TooMany, cursors_word, indent_of,
-    thousands,
+    PastePlace, Pointed, Press, Scan, Scanned, ScrollBy, Taken, TooMany, WrapRule, cursors_word,
+    indent_of, thousands,
 };
 pub use why::{Why, WhyLine};

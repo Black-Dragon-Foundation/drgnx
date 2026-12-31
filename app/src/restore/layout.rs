@@ -46,6 +46,8 @@ fn tab_of(t: &SnapTab, root: Option<&Path>) -> Option<Tab> {
             Shows::File(Place::of(&path, root))
         }
         Ref::Page { page_kind, .. } if page_kind == crate::forget::PAGE => return None,
+        // the project of its list is that of the window when it opens
+        Ref::Page { page_kind, .. } if page_kind == crate::rules::PAGE => return None,
         // what it showed is of the moment when it opened
         Ref::Page { page_kind, .. } if page_kind == crate::review::CARD => return None,
         Ref::Page { page_kind, key } => Shows::Page {

@@ -223,7 +223,13 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 - **Folders of records.** A project can say which of its folders hold only records of the hub:
   `agents.record-folders = ["docs/plans"]` (folders below the project's git top; empty by default, then this rule
   does nothing). No agent writes an md file there, new or existing: not with its own Edit or Write, not with a shell
-  redirect or `tee` (or `sed -i` on a file that Hrafn holds), not with `change` or `tx commit`. The refusal names the call to make instead: `work
+  redirect, `tee`, `cp`, `mv`, `install`, `ln` or `dd` (or `sed -i` on a file that Hrafn holds), not with `change` or
+  `tx commit`. A script or another program writes what no hook can read first: after each shell command, the hook looks
+  in these folders and tells the agent each md file that the command left, to make the record and to take the file
+  away. It deletes nothing. What you save in your editor between two commands is not told, and neither is what the hub
+  or git (a checkout, a merge, a pull) writes. After a command in the background the hook also looks when the agent
+  stops. A Write of a plan outside these folders gets a hint. `drgnx agents setup --project DIR` and `drgnx doctor`
+  say when a project keeps md files in `docs/plans`, `docs/specs` or `docs/decisions` and the setting is empty. The refusal names the call to make instead: `work
   op=plan_write` for a plan, `op=records_write` for a design, `op=note` for progress. Your editor is never refused,
   the hub still writes its mirrors, and files outside these folders are as before. To let an agent write there, give
   it a grant: `drgnx graph grants grant WHO WHAT --access edit-records`, with WHO `agent:ID`, `kind:claude`,
@@ -280,10 +286,48 @@ of the one before. `drgnx agents hook stats
 The counts are of what the two halves of each log hold. They start with the entries that `agents setup` writes for `pre-mcp`: run it again after an update. opencode's
 plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are only in the bridge's counts.
 
+## A project's Claude settings
+
+drgnx takes no environment values and no helper commands from a project's Claude settings (`.claude/settings.json`
+and `.claude/settings.local.json`), because a project that you downloaded could start a program with them. It takes
+only `model`, `effortLevel`, `outputStyle`, `language`, `attribution` and the `deny` and `ask`
+rules. The chat names what it left out, by name and without values. Put such values in your own
+`~/.claude/settings.json` or in the agent's profile.
+
+A project's subagent keeps only `name`, `description`, `tools`, `disallowedTools`, `model`, `effort`, `color`,
+`skills` and `maxTurns` of its front matter, so it has no permission mode, hooks or tool servers of its own. drgnx
+reads there `key: value` lines, simple lists, comment lines, a value in double quotes with escapes such as `\n`, and
+block text (`|` or `>`) with an indent of two spaces. A file with more, such as a nested map, is not loaded, nor is a
+link that leads out of the project. A value that holds `---` also keeps its file out. The chat names these files.
+
+The project's `CLAUDE.md`, `.claude/rules`, commands, skills and output styles load as before. drgnx
+hands Claude a `CLAUDE.local.md` only when git says that it does not track it: a tracked one came with the project,
+and in a folder with no repository git cannot say, so the chat names the file instead. Not loaded: `.claude/workflows` and `.claude/routines`, and the `.claude`
+folders of a folder above the one the chat works in. In a project's skill or command, `$CLAUDE_PROJECT_DIR` names
+drgnx's copy of the settings and not your project.
+
+A Claude session starts only with claude-agent-acp 0.93.0 or later, because only that is known to keep these
+settings out: not with another agent program or a wrapper that gives another name, and not with a profile that sets
+`CLAUDE_CODE_EXECUTABLE`.
+
+A Claude session starts in the mode that asks, also when the project's settings name another. A subagent of your own
+can have a mode that lets edits through. Claude still asks drgnx for each use of its edit tools and of `mkdir`,
+`touch`, `rm`, `rmdir`, `mv`, `cp` and `sed`, and your rules answer as they do for the main agent.
+
 ## Private files
 
 A chat that reads a file through drgnx gets no text of a file with the name of a secret (such as `.env`) and none of
 a file on your deny list, also through a link. While drgnx cannot read your deny list, it reads no file for a chat.
+
+## What an agent's command can reach
+
+A command that an agent runs is in the same sandbox as the agent program. So it can read what that program reads to
+sign in, its login file among it, and it can reach the hosts that the program reaches, its provider among them. drgnx
+does not yet keep the two apart. Give an agent only work that you would trust with that account.
+
+A worker of a plan gets a tree with its own `.git`. That holds the history of the commit that the task starts from
+and nothing else of your repository: no other branch, tag, stash or remote. A chat works in your project folder and
+reads all of its repository.
 
 ## Trusted folders
 

@@ -65,7 +65,7 @@ pub fn layout_visible(
     let line_h = i64::from(f.metrics(b, Role::Code, win.scale).line_height.0.max(1));
     let height = i64::from(win.height.to_px(win.scale).0.max(1));
     let visible = u64::try_from((height + line_h - 1) / line_h).unwrap_or(1);
-    let top = m.row_of_line(win.scroll.top_line);
+    let top = m.top_row(win.scroll);
     let first = top.saturating_sub(u64::from(OVERSCAN));
     let end = (top + visible + u64::from(OVERSCAN)).min(m.display_lines());
     let mut lines = Vec::with_capacity(end.saturating_sub(first) as usize);
@@ -106,11 +106,12 @@ fn text_spans(
         return spans;
     }
     let raw = buf.slice(line.chars.clone());
-    let at = if raw.contains('\t') {
+    let mut at: Vec<usize> = if raw.contains('\t') {
         tabs::offsets(&raw, tab_width)
     } else {
         (0..=raw.chars().count()).collect()
     };
+    at.iter_mut().for_each(|a| *a += line.pad as usize);
     let inlay = m
         .inlay()
         .filter(|(a, _)| line.chars.contains(a) && line.fold.is_none());

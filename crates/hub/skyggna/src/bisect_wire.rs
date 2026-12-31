@@ -281,6 +281,25 @@ impl Bisects {
         self.front.get()?.upgrade()
     }
 
+    /// The folders of the bisects that run now.
+    pub(super) fn roots(&self) -> Vec<String> {
+        let live = self.live();
+        live.values()
+            .filter(|l| l.cancel.is_some())
+            .map(|l| l.root.clone())
+            .collect()
+    }
+
+    /// The bisects of the folder ROOT that run now end.
+    pub(super) fn cancel_root(&self, root: &str) {
+        for l in self.live().values().filter(|l| l.root == root) {
+            if let Some(c) = &l.cancel {
+                c.cancel();
+                l.jobs.cancel();
+            }
+        }
+    }
+
     fn live(&self) -> std::sync::MutexGuard<'_, HashMap<String, Live>> {
         saman::lock(&self.live)
     }
@@ -832,6 +851,18 @@ fn cancel(front: &dyn Host, p: &DebugBisectId) -> bool {
 }
 
 async fn narrow(front: &dyn Host, p: DebugBisectId) -> Result<bool, Error> {
+    // narrowing runs the project's command again
+    let root = front
+        .debug()
+        .bisects
+        .live()
+        .get(&p.bisect)
+        .map(|l| l.root.clone());
+    if let Some(root) = root
+        && !front.trusted(Path::new(&root)).await
+    {
+        return Err(invalid(format!("the folder {root} is no longer trusted")));
+    }
     let (stage, jobs, found, sink) = {
         let live = front.debug().bisects.live();
         let l = live

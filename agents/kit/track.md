@@ -33,6 +33,7 @@ that is not below.
 ## Plans and designs
 
 - A plan of several tasks: `work op=plan_write` (`drgnx-plan`). A few loose tasks need no plan: create and link them.
+  A task that exists already is a step with its id: `tasks: [{number, id}]`. Never write it a second time.
 - A design or a decision that the user must approve: `work op=records_write args={kind: "spec", base_version: 0, project,
   path, title, sections: [{heading, body}]}`. To change it, read it with `work op=records args={record}` and give back its
   version as `base_version`, and the `key` of each section that you replace.

@@ -74,6 +74,8 @@ pub struct OutsideActor {
     pub project: Option<String>,
     pub home: PathBuf,
     pub peer: i32,
+    /// When this bridge attached, in seconds since the epoch.
+    pub since: u64,
 }
 
 #[derive(Default)]
@@ -93,6 +95,9 @@ type Told = Arc<std::sync::OnceLock<Box<dyn Fn(&str) + Send + Sync>>>;
 pub struct Bound {
     live: Table,
     told: Told,
+    /// The process of each agent that ever attached, with its start time, and its kind. A process stays here after its
+    /// bridge has gone: what runs below it is still the agent's.
+    processes: Mutex<HashMap<(i32, u64), String>>,
 }
 
 /// One bridge's place in [`Bound`]: its drop detaches it.
@@ -146,13 +151,19 @@ impl Bound {
         }
     }
 
-    /// The agents attached now (each by its latest bridge), the one attached first, first.
+    /// The agents attached now (each by its latest bridge, with the time of its oldest one), the one attached first,
+    /// first.
     pub fn list(&self) -> Vec<OutsideActor> {
         let live = saman::lock(&self.live);
         let mut all: Vec<(u64, OutsideActor)> = live
             .by_id
             .values()
-            .filter_map(|l| Some((l.first()?.0, l.last()?.1.clone())))
+            .filter_map(|l| {
+                let (ticket, first) = l.first()?;
+                let mut latest = l.last()?.1.clone();
+                latest.since = first.since;
+                Some((*ticket, latest))
+            })
             .collect();
         all.sort_by_key(|(ticket, _)| *ticket);
         all.into_iter().map(|(_, a)| a).collect()
@@ -165,6 +176,20 @@ impl Bound {
             .get(id)
             .and_then(|l| l.last())
             .map(|(_, a)| a.clone())
+    }
+
+    /// The process PID, started at START, is an agent of KIND.
+    pub fn note_process(&self, pid: i32, start: f64, kind: &str) {
+        if pid > 1 {
+            saman::lock(&self.processes).insert((pid, start.to_bits()), kind.to_owned());
+        }
+    }
+
+    /// The kind of the agent whose process is PID, started at START.
+    pub fn agent_at(&self, pid: i32, start: f64) -> Option<String> {
+        saman::lock(&self.processes)
+            .get(&(pid, start.to_bits()))
+            .cloned()
     }
 
     /// The attached bridge of an agent of KIND whose process is the first of PIDS that has one (`ext:KIND:PID[-HASH]`).
@@ -252,6 +277,12 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
     let (Some(id), Some(kind), Some(home)) = (who.id(), who.outside_kind(), who.home()) else {
         return Attached::of(who, None);
     };
+    // the agent is the bridge's parent: known from now on, also in a folder that is no project
+    if let Ok(parent) = stofn::peer::parent_of(peer)
+        && let (Ok(pid), Some(start)) = (i32::try_from(parent.pid), parent.start)
+    {
+        f.outside().note_process(pid, start, kind);
+    }
     let in_folder = match folder_check_async(peer, home).await {
         Ok(()) => true,
         Err(why) => {
@@ -276,6 +307,9 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
         project: Some(found.id),
         home: home.to_path_buf(),
         peer,
+        since: stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
     };
     let role = match role_now(f, &actor.kind, &actor.root).await {
         Ok(r) => r.filter(|_| in_folder),
@@ -589,6 +623,7 @@ mod tests {
             project: None,
             home: PathBuf::from("/h"),
             peer: 1,
+            since: 7,
         };
         let guard = bound.attach(agent);
         assert_eq!(

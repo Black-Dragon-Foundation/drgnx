@@ -8,7 +8,7 @@ use runstav::methods::past::PastHits;
 use serde_json::{Value, from_value, json};
 
 use super::WINDOW;
-use super::agents::{NOW, show, works};
+use super::agents::{NOW, agent, show, works};
 use super::made::ROOT;
 use crate::frame::App;
 use crate::menus::Ask;
@@ -16,6 +16,9 @@ use crate::menus::Ask;
 fn wrong(e: serde_json::Error) -> villa::Error {
     villa::Error::internal("The scene's answer is not one.").with_source(e)
 }
+
+/// The agent of another program in the scene of its page.
+const OUTSIDE: &str = "ext:claude:1";
 
 /// The agents of the scene SCENE, when it is one of these.
 pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
@@ -25,6 +28,8 @@ pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
             | "newmissing"
             | "newfailed"
             | "newpick"
+            | "newnosign"
+            | "newnosignthin"
             | "earlier"
             | "earliermenu"
             | "earlierone"
@@ -34,8 +39,17 @@ pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
             | "earliermany"
             | "earlierread"
             | "panelmenu"
+            | "outside"
     );
-    mine.then(|| Ok(vec![works("Codex", 3, "Editing src/gateway.rs")?]))
+    mine.then(|| {
+        let mut rows = vec![works("Codex", 3, "Editing src/gateway.rs")?];
+        if scene == "outside" {
+            let more =
+                json!({ "id": OUTSIDE, "outside": true, "folder": ROOT, "since": NOW - 1800.0 });
+            rows.push(agent("Claude", 30, more)?);
+        }
+        Ok(rows)
+    })
 }
 
 /// The agents that can start in the scene SCENE.
@@ -61,6 +75,11 @@ fn profiles(scene: &str) -> villa::Result<Profiles> {
         all.swap(0, 1);
     } else if scene != "newpick" {
         all.pop();
+    }
+    if scene.starts_with("newnosign") {
+        all[0]["default"] = json!(false);
+        all[2]["default"] = json!(true);
+        all[2]["no_sign_in"] = json!(true);
     }
     let tree = scene == "newmissing";
     from_value(json!({ "profiles": all, "folders": [
@@ -164,6 +183,9 @@ pub(super) fn draw(
         app.agents_command(WINDOW, "agent.focus", None)?;
         show(b, app, theme)?;
         app.agents_more(b, WINDOW);
+    } else if scene == "outside" {
+        app.show_agent(WINDOW, OUTSIDE)?;
+        app.agents_command(WINDOW, "agent.open", None)?;
     } else if scene.starts_with("new") {
         app.agents_command(WINDOW, "agent.new", None)?;
         app.hold_made_profiles(profiles(scene)?);

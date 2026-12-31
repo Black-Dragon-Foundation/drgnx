@@ -249,6 +249,12 @@ pub struct RowRequest {
     /// What the user should know before the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The values of the request that title, detail and change do not show, each as `name: value`, secrets masked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unshown: Vec<String>,
+    /// The request asks to run outside its sandbox (none: it does not). The card says so at once, with these values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_sandbox: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -295,6 +301,12 @@ pub struct Profiles {
     /// Of the project that was asked about: its own folder first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<StartFolder>,
+    /// The hub reads the login shell for the first time: a program can be there that this answer does not see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reading: bool,
+    /// Why the login shell gave no variables; none: it did, or no read has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -313,6 +325,19 @@ pub struct ProfileRow {
     pub default: bool,
     /// The program is on this machine.  Whether it can work is known only at a start.
     pub installed: bool,
+    /// The program that the profile starts, when it is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// The agent's own program is there, and only `program`, which drgnx talks to it with, is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridged: bool,
+    /// The providers whose key the hub does not hold, when the agent can use no other: it does not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_key: Option<String>,
+    /// The agent cannot sign in: its sign-in is in the user's keyring, which no agent reaches, and its profile gives no
+    /// key.  It does not start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_sign_in: bool,
 }
 
 /// `agents/forget`: the row leaves the list; its conversation stays.
@@ -472,38 +497,38 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "agents/rows", AgentsRows(RowsParams) -> Rows,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the rows of the agents of a project (live, ended and connected from outside), with the bus place they are at and the other projects that need you; a change is `bus/change` of the store `agents`",
         ),
         method!(
             "agents/profiles", AgentsProfiles(ProfilesParams) -> Profiles,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the profiles that can be started, and whether each program is on this machine; with a project, also its folders and the choice of its last start; no program is started",
         ),
         method!(
             "agents/forget", AgentsForget(ForgetParams) -> bool,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Never,
             doc: "an ended session's row leaves the list; its conversation stays; refused for a session that has not ended",
         ),
         method!(
             "agents/conversation/list", AgentsConversationList(ConversationsParams) -> Conversations,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the saved conversations of a project, of no project (none) or all, the newest first",
         ),
         method!(
             "agents/conversation/delete", AgentsConversationDelete(DeleteParams) -> Deleted,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Never,
             doc: "conversations deleted for good (sessions, a project's or all); refused when their number is not count",
             check: check_delete,
         ),
         method!(
             "agents/conversation/clean", AgentsConversationClean(CleanParams) -> Cleaned,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Never,
             doc: "the text of private files taken out of the conversations saved before the hub did this; without apply only counted and named; no file is deleted; refused when the number of files is not count",
         ),
     ]

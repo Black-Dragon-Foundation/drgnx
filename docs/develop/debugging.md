@@ -419,7 +419,9 @@ This page describes the hub's side only.
   a session; `needs: "trust"` names the command `drgnx trust add PATH`; inputs (`pickString`, `promptString`, a password,
   `pickProcess`) are asked by the client and sent back as `inputs`.
 - Trust: the client tells the hub nothing. The user trusts a folder with `drgnx trust add PATH`, and takes the trust
-  back with `drgnx trust remove PATH`, which also stops the folder's sessions.
+  back with `drgnx trust remove PATH`, which also stops the folder's sessions. `debug/start` asks for the trust again
+  after its `preLaunchTask` and once more when the session is in the list, so a start that runs while the trust is taken
+  back ends with `needs: "trust"`.
 - `debug/install` installs a built-in adapter that has an `install` entry in the table; the answer or the error is shown
   to the user.
 

@@ -17,4 +17,5 @@ pub mod log;
 pub mod process;
 pub mod setup;
 pub mod shell;
+pub mod strays;
 pub mod texts;

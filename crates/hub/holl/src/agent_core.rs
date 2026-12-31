@@ -55,6 +55,8 @@ pub struct Core {
     pub job_key_names: std::sync::Arc<crate::runners_port::keys::Names>,
     /// Moves with each change of the environment that the jobs service is told ([`crate::runners_port::shell`]).
     pub shell_moved: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+    /// The hub's own reads of the login shell, which put its variables into the shell environment.
+    pub(crate) login_env: crate::login_env::LoginEnv,
     pub runs: crate::runner::Runs,
     pub matrix: crate::matrix_gate::MatrixGate,
     pub timeline: crate::timeline::Timeline,

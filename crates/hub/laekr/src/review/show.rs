@@ -208,7 +208,7 @@ async fn newer(
     }
     let same = act::recorded(ops, checkout, &f.path, &f.history, &f.parts.now, bytes).await?;
     Ok(match same {
-        Some(false) => Some(act::why_newer(ops, checkout).await?),
+        Some(false) => Some(act::why_newer(ops, checkout, &f.parts.now, bytes).await?),
         _ => None,
     })
 }

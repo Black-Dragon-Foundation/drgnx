@@ -198,12 +198,34 @@ pub(super) fn memory_text(m: &Memory) -> String {
     })
 }
 
+/// The head of the file of a research that was written as a record (its text has no title of its own): the title, the
+/// question, the method and the findings, each under its heading, and the heading of the sources.
+fn research_head(f: &ResearchFields) -> String {
+    if f.head.trim_start().starts_with("# ") {
+        return f.head.clone();
+    }
+    let mut out = format!("# {}\n", f.title);
+    for (heading, text) in [
+        ("Question", f.question.as_deref()),
+        ("Method", f.method.as_deref()),
+        ("Findings", Some(f.head.as_str())),
+    ] {
+        if let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) {
+            out.push_str(&format!("\n## {heading}\n\n{text}\n"));
+        }
+    }
+    if !f.sources.is_empty() {
+        out.push_str("\n## Sources\n\n");
+    }
+    out
+}
+
 /// A research record as a file's text.
 pub(super) fn research_text(r: &Research) -> String {
     let f = &r.fields;
     saga::research::render_research(&saga::research::ResearchFields {
         title: f.title.clone(),
-        head: f.head.clone(),
+        head: research_head(f),
         sources: f
             .sources
             .iter()

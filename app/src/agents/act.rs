@@ -115,13 +115,16 @@ impl App {
             "agent.next-needs-you" => return self.next_needs(os),
             "agent.show-project" => return self.show_other(os),
             "agent.connect" => self.say_connect(),
+            "agent.rules" => self.open_rules(os)?,
             "agent.start-hub" => {
                 let link = self.link.as_ref();
                 let link = link.ok_or_else(|| invalid("The editor has no hub link."))?;
                 link.hub().retry();
             }
+            "agent.select" | "agent.open" if self.open_outside(os, arg) => {}
             // the click selected the row
             "agent.select" => {}
+            "agent.new-here" => self.new_here(os)?,
             "agent.group" => {
                 if let Some(v) = self.team.views.get_mut(&os)
                     && let Some(Pick::Heading(group)) = arg.and_then(|a| v.item_of(a))
@@ -159,6 +162,13 @@ impl App {
                 // the keys go on with what the button began
                 if docs.read_on(&mut self.engine, os, &list::card(os)) {
                     docs.want_list(os, &list::card(os));
+                }
+            }
+            "agent.ask-values" => self.toggle_ask_values(os)?,
+            "agent.values-more" => {
+                let docs = self.docs.documents();
+                if docs.read_on(&mut self.engine, os, &list::card_values(os)) {
+                    docs.want_list(os, &list::card_values(os));
                 }
             }
             "agent.dialog-no" => {
@@ -228,6 +238,16 @@ impl App {
             "agent.allow-once" | "agent.allow-chat" | "agent.deny" | "agent.answer" => {
                 self.answer(os, id, arg, &row)
             }
+            "agent.allow-again"
+            | "agent.again-yes"
+            | "agent.again-back"
+            | "agent.again-chat"
+            | "agent.again-project"
+            | "agent.rule-wide"
+            | "agent.rule-exact"
+            | "agent.rule-place-0"
+            | "agent.rule-place-1"
+            | "agent.rule-place-2" => self.allow_again(os, id, &row),
             _ => Err(villa::Error::unavailable("The editor cannot do this yet.")),
         }
     }
@@ -267,7 +287,7 @@ impl App {
     }
 
     /// The hub is asked for METHOD with PARAMS, for the command ID of window OS. UNDO is what is shown as done already.
-    fn ask_hub(
+    pub(super) fn ask_hub(
         &self,
         os: u64,
         id: &'static str,
@@ -523,6 +543,17 @@ impl App {
         });
     }
 
+    /// The card of the question of the selected agent shows the values that it leaves out, or hides them again.
+    fn toggle_ask_values(&mut self, os: u64) -> villa::Result<()> {
+        let row = self.agent_of(os, None)?;
+        let key = self.team.asked(&row).next().map(|a| super::key_of(&row, a));
+        if let Some(v) = self.team.views.get_mut(&os) {
+            v.opened = if v.opened == key { None } else { key };
+            v.dirty = true;
+        }
+        Ok(())
+    }
+
     /// The question over the panel of window OS closes, and the panel has the keys.
     fn close_question(&mut self, os: u64) -> Option<Open> {
         let v = self.team.views.get_mut(&os)?;
@@ -693,7 +724,7 @@ impl App {
     /// The answer of the command ID, or of the button ARG, to the question of ROW. It is for the question that the user
     /// saw: a key from before the card was drawn, or a click on a card that changed in between, answers nothing, and
     /// a held key never does.
-    fn answer(
+    pub(super) fn answer(
         &mut self,
         os: u64,
         id: &str,
@@ -710,6 +741,14 @@ impl App {
             None => self.agents_seen(os),
         };
         if seen.as_ref() != Some(&key) {
+            return Ok(());
+        }
+        // a key that answers waits until the card is seen
+        let view = self.team.views.get(&os);
+        let young = view
+            .and_then(|v| v.asked.as_ref())
+            .is_some_and(super::again::Asked::young);
+        if self.team.press.is_some() && young && id != "agent.deny" {
             return Ok(());
         }
         let answers = rows::answers(&ask);
@@ -821,6 +860,10 @@ impl App {
                 Side::List => {}
                 Side::New => return self.start_key(b, os, ev),
                 Side::Earlier => return self.shelf_key(b, os, ev),
+                Side::Outside if named == Some(Named::Escape) => {
+                    return Some(self.agents_do(os, "agent.back"));
+                }
+                Side::Outside => {}
             }
         }
         let answers = matches!(ev.key, KeyCode::Named(Named::Enter | Named::Escape));
@@ -861,10 +904,11 @@ impl App {
             }
             Some(Named::Escape) if in_card => {
                 let v = self.team.views.get(&os);
-                let denies = v
-                    .and_then(|v| v.drawn.ask.0.as_ref()?.no.as_ref())
-                    .is_some();
-                if !denies {
+                // Esc is the card's: it denies, or it goes back from the open choice
+                let cards = v
+                    .and_then(|v| v.drawn.ask.0.as_ref())
+                    .is_some_and(|c| c.keys.iter().any(|(_, w)| w == "deny" || w == "back"));
+                if !cards {
                     self.agents_home(os);
                     return Some(self.all_dirty());
                 }
@@ -1061,6 +1105,12 @@ agent_command!(
     "agent.go-on",
     "Go on with the conversation",
     "Start the agent of an ended conversation again, with all that was said in it.",
+    KeyOnly
+);
+agent_command!(
+    "agent.new-here",
+    "New agent in this folder",
+    "Open the form of a new agent with the folder of the agent whose page shows.",
     KeyOnly
 );
 agent_command!(
@@ -1281,6 +1331,73 @@ agent_command!(
     KeyOnly
 );
 agent_command!(
+    "agent.allow-again",
+    "Allow again…",
+    "Open the choice of what to allow from now on. Nothing is allowed yet.",
+    KeyOnly
+);
+agent_command!(
+    "agent.again-yes",
+    "Allow what is chosen",
+    "Allow what the open choice says.",
+    KeyOnly
+);
+agent_command!(
+    "agent.again-back",
+    "Back",
+    "Close the choice. Nothing is denied.",
+    KeyOnly
+);
+agent_command!(
+    "agent.again-chat",
+    "In this chat",
+    "Choose this chat in the open choice.",
+    KeyOnly
+);
+agent_command!(
+    "agent.again-project",
+    "In this project",
+    "Choose the project in the open choice.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-wide",
+    "All of these",
+    "The rule of the project covers all that the card says.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-exact",
+    "Only this command",
+    "The rule of the project covers only this command.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rules",
+    "Allowed without a question",
+    "Show what agents of this project may do without a question, try a command, and change the list.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 3, 4).short("Allowed without a question\u{2026}")
+);
+agent_command!(
+    "agent.rule-place-0",
+    "The first place",
+    "The rule of the project covers the first place of the card.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-place-1",
+    "The second place",
+    "The rule of the project covers the second place of the card.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-place-2",
+    "The third place",
+    "The rule of the project covers the third place of the card.",
+    KeyOnly
+);
+agent_command!(
     "agent.deny",
     "Deny",
     "Do not allow what the agent asks for. Only while the question has the keys.",
@@ -1296,6 +1413,18 @@ agent_command!(
     "agent.show-more",
     "Show more of what the agent asks for",
     "Go on in a command that is longer than the card of the question. Only while the question shows.",
+    KeyOnly
+);
+agent_command!(
+    "agent.ask-values",
+    "Show the values that the card leaves out",
+    "Add to the card of the question the values of the request that it does not show, or hide them again.",
+    KeyOnly
+);
+agent_command!(
+    "agent.values-more",
+    "Show more of the other values",
+    "Go on in the values that the card of the question left out, when they are longer than their room.",
     KeyOnly
 );
 agent_command!(

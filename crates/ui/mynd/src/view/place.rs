@@ -71,7 +71,7 @@ impl Documents {
                 .collect(),
             folds: most(folds, "folds").into_iter().map(lines).collect(),
             // no command changes the wrap of one view away from the setting yet, so only a wrap says something
-            wrap: (view.wrap == Wrap::Soft).then_some(true),
+            wrap: view.chosen_wrap.map(|w| w == Wrap::Soft),
             zoom: None,
         })
     }
@@ -112,11 +112,12 @@ impl Documents {
             view.scroll = Scroll {
                 top_line: line(place.top.line),
                 left_col: place.left as usize,
+                top_sub: 0,
             };
-            view.wrap = match place.wrap {
-                Some(true) => Wrap::Soft,
-                Some(false) | None => Wrap::Off,
-            };
+            view.chosen_wrap = place
+                .wrap
+                .map(|soft| if soft { Wrap::Soft } else { Wrap::Off });
+            view.wrap = view.chosen_wrap.unwrap_or(view.wrap);
             view.folds.clear();
             for (first, last) in &place.folds {
                 if let Some((a, b)) = end_of(*first).zip(end_of(*last)).filter(|(a, b)| a < b) {

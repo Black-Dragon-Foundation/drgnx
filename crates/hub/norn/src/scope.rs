@@ -216,7 +216,8 @@ pub fn for_caller(
             | What::Plan(_)
             | What::OptionsGlobal
             | What::OptionsProject
-            | What::Matrix { .. } => {
+            | What::Matrix { .. }
+            | What::Rule(_) => {
                 continue;
             }
         }

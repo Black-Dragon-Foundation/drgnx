@@ -3,13 +3,14 @@
 //! tasks behind the user's grant — and the agents affected get notices (docs/develop/coordination.md, "The
 //! tracker").
 //!
-//! A tracker task is an entity of kind `task`, origin `recorded`, id `task:<prefix>-<5 base36>`, in its project, with
+//! A tracker task is an entity of kind `task`, origin `recorded`, id `task:<prefix>-<10 base36>`, in its project, with
 //! `data {labels?, acceptance?, tracker_tools?, lease_end?}` and no `data.job` (a job's task is `task:JOB#N`, the job
 //! runner's: call 5). Every op is one tx (the caller's) and one `event` of kind `task`; [`op`] runs it, [`ops`] holds
 //! one function per op, [`notices`] says who is told.
 
 pub mod notices;
 pub mod ops;
+pub mod tree;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -191,6 +192,19 @@ pub enum TaskOp {
         add: Vec<String>,
         remove: Vec<String>,
     },
+    /// OP (a `create` or an `update`) and the type WORD for its task (empty: none), in one write.
+    Typed {
+        op: Box<TaskOp>,
+        word: String,
+    },
+    /// Put 1 to 500 tasks, each with all below it, under another parent or at the top.
+    Move {
+        moves: Vec<tree::MoveOne>,
+    },
+    /// User class only: fields of 1 to 500 tasks in one write, all or nothing.
+    Set {
+        items: Vec<tree::SetItem>,
+    },
     /// User class only: set or clear `data.tracker_tools`.
     Tools {
         id: String,
@@ -214,6 +228,9 @@ impl TaskOp {
             TaskOp::Link { .. } | TaskOp::Wait { .. } => "link",
             TaskOp::Unlink { .. } => "unlink",
             TaskOp::Label { .. } => "label",
+            TaskOp::Typed { op, .. } => op.name(),
+            TaskOp::Move { .. } => "move",
+            TaskOp::Set { .. } => "set",
             TaskOp::Note { .. } => "note",
             TaskOp::Tools { .. } => "tools",
         }
@@ -229,6 +246,7 @@ impl TaskOp {
                 status: Some(s),
                 ..
             } if s == "done" => Some(id),
+            TaskOp::Typed { op, .. } => op.closing(),
             _ => None,
         }
     }
@@ -236,7 +254,8 @@ impl TaskOp {
     /// The existing entity the op is about (a link's source); `None` for `Create`.
     fn subject(&self) -> Option<&str> {
         match self {
-            TaskOp::Create { .. } => None,
+            TaskOp::Create { .. } | TaskOp::Move { .. } | TaskOp::Set { .. } => None,
+            TaskOp::Typed { op, .. } => op.subject(),
             TaskOp::Link { src, .. } | TaskOp::Unlink { src, .. } | TaskOp::Wait { src, .. } => {
                 Some(src)
             }
@@ -292,20 +311,26 @@ pub enum TaskAnswer {
     },
     /// "Only I close my tasks": a close card instead of `done`.
     Proposed { card: i64 },
+    /// A `move` is done: each task with the parent it had, and what grants reach more (after a move of the user's).
+    Moved {
+        moved: Vec<tree::Touched>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        gained: Vec<tree::Gain>,
+    },
+    /// A `set` is done.
+    Set { set: Vec<tree::Touched> },
+    /// A `set` found fields that changed since the caller read them: nothing written.
+    SetConflict { conflicts: Vec<tree::Clash> },
 }
 
-/// Run OP for CALLER in TX: one tx and one `event`, plus the notices it raises. A conflict or a lost lease writes
-/// nothing (no event; a request rolls it back with [`op_or_roll_back`]); a refusal is an error, so the caller's
-/// request rolls back. The hub's `notify()` is the caller's, after `COMMIT`.
-pub fn op(
+/// The op's own work, without its event.
+fn run(
     tx: &mut Tx<'_>,
     caller: &Caller,
     closes: &CloseRule,
     op: TaskOp,
 ) -> Result<TaskAnswer, WriteError> {
-    let name = op.name();
-    let subject = op.subject().map(str::to_owned);
-    let answer = match op {
+    Ok(match op {
         TaskOp::Create {
             title,
             body,
@@ -374,7 +399,65 @@ pub fn op(
         TaskOp::Label { id, add, remove } => ops::label(tx, caller, &id, &add, &remove)?,
         TaskOp::Note { id, text } => ops::note(tx, caller, &id, &text)?,
         TaskOp::Tools { id, tracker } => ops::tools(tx, caller, &id, tracker)?,
-    };
+        TaskOp::Typed { op, word } => typed(tx, caller, closes, *op, &word)?,
+        TaskOp::Move { moves } => tree::move_tasks(tx, caller, &moves)?,
+        TaskOp::Set { items } => tree::set(tx, caller, closes, &items)?,
+    })
+}
+
+/// OP, and the type WORD for its task.  The type is written before an update's own fields, so that a close card names
+/// the version that stays.
+fn typed(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    closes: &CloseRule,
+    op: TaskOp,
+    word: &str,
+) -> Result<TaskAnswer, WriteError> {
+    match op {
+        TaskOp::Update {
+            id,
+            ver,
+            title,
+            body,
+            priority,
+            acceptance,
+            status,
+        } => {
+            let typed = tree::set_type(tx, caller, &id, Some(ver), word)?;
+            let fields = ops::Fields {
+                title,
+                body,
+                priority,
+                acceptance,
+                status,
+            };
+            match typed {
+                TaskAnswer::Done { ver, .. } if fields != ops::Fields::default() => {
+                    ops::update(tx, caller, closes, &id, ver, fields)
+                }
+                other => Ok(other),
+            }
+        }
+        op => match run(tx, caller, closes, op)? {
+            TaskAnswer::Done { id, .. } => tree::set_type(tx, caller, &id, None, word),
+            other => Ok(other),
+        },
+    }
+}
+
+/// Run OP for CALLER in TX: one tx and one `event`, plus the notices it raises. A conflict or a lost lease writes
+/// nothing (no event; a request rolls it back with [`op_or_roll_back`]); a refusal is an error, so the caller's
+/// request rolls back. The hub's `notify()` is the caller's, after `COMMIT`.
+pub fn op(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    closes: &CloseRule,
+    op: TaskOp,
+) -> Result<TaskAnswer, WriteError> {
+    let name = op.name();
+    let subject = op.subject().map(str::to_owned);
+    let answer = run(tx, caller, closes, op)?;
     // The ops answer from the entity as they read it; an `Update` may have changed the title since.
     let answer = match answer {
         TaskAnswer::Done {
@@ -422,7 +505,19 @@ pub fn op(
                 &data,
             )?;
         }
-        TaskAnswer::Conflict { .. } | TaskAnswer::LeaseLost { .. } => {}
+        TaskAnswer::Moved { moved: touched, .. } | TaskAnswer::Set { set: touched } => {
+            for one in touched {
+                let title = entity::by_id(tx.sql(), &one.id)?
+                    .and_then(|e| e.title)
+                    .unwrap_or_default();
+                let data = json!({"op": name, "id": one.id, "ver": one.ver});
+                let summary = format!("{name} {}: {title}", one.id);
+                task_event(tx, caller, &summary, &one.id, &data)?;
+            }
+        }
+        TaskAnswer::Conflict { .. }
+        | TaskAnswer::LeaseLost { .. }
+        | TaskAnswer::SetConflict { .. } => {}
     }
     Ok(answer)
 }
@@ -430,7 +525,13 @@ pub fn op(
 impl TaskAnswer {
     /// Whether the op wrote: a conflict or a lost lease wrote nothing.
     pub fn wrote(&self) -> bool {
-        matches!(self, TaskAnswer::Done { .. } | TaskAnswer::Proposed { .. })
+        matches!(
+            self,
+            TaskAnswer::Done { .. }
+                | TaskAnswer::Proposed { .. }
+                | TaskAnswer::Moved { .. }
+                | TaskAnswer::Set { .. }
+        )
     }
 }
 
@@ -772,7 +873,11 @@ pub(crate) fn writable_task_with(
     Ok(e)
 }
 
-/// A new id `KIND:<prefix>-<5 base36>`: the prefix is the first two letters of PROJECT's first alias (`xx` without
+/// The random digits of a new id: enough that two hubs that never met give no equal id. An older id has five digits
+/// and stays as it is; nothing reads the length.
+const SUFFIX_DIGITS: usize = 10;
+
+/// A new id `KIND:<prefix>-<10 base36>`: the prefix is the first two letters of PROJECT's first alias (`xx` without
 /// one), the suffix random; an id already taken is drawn again.
 pub fn new_id(tx: &Tx<'_>, kind: &str, project: Option<i64>) -> Result<String, WriteError> {
     let slug: Option<String> = match project {
@@ -802,7 +907,7 @@ pub fn new_id(tx: &Tx<'_>, kind: &str, project: Option<i64>) -> Result<String, W
         h.write_i64(tx.id());
         h.write_u32(attempt);
         h.write_u128(nanos);
-        let id = format!("{kind}:{prefix}-{}", base36(h.finish(), 5));
+        let id = format!("{kind}:{prefix}-{}", base36(h.finish(), SUFFIX_DIGITS));
         if entity::by_id(tx.sql(), &id)?.is_none() {
             return Ok(id);
         }

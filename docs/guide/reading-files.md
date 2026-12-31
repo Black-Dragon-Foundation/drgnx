@@ -34,6 +34,18 @@ three times to select a line. `ctrl+a` selects all, and `ctrl+c` copies the sele
 The pointer is a text cursor over text that you can select or change, an arrow over rows, buttons and tabs, and a double
 arrow over a divider that you can drag.
 
+## Long lines
+
+A Markdown file and a plain text file wrap their long lines: a line that is wider than the view goes on in the next
+rows, and a row of code keeps the indent of its line. Code does not wrap.
+
+`Wrap long lines` (in the View menu and the palette) turns the wrap of the open file on or off, and the editor keeps
+that choice for the file. The setting `editor.wrap` wraps every file. The setting `editor.wrap-languages` names the
+languages that wrap when `editor.wrap` is off (at first `markdown` and `text`). A change works at once.
+
+A line that is wider than the view of a file that does not wrap has a bar at the lower edge: drag its thumb, click its
+track, or move the touchpad to the side.
+
 These are the keys of the VS Code profile. The Emacs profile has its own keys ([turn it on](typing.md#turn-on-the-emacs-keys);
 [text pane](../develop/text-pane.md)).
 

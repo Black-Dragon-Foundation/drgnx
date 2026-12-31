@@ -183,10 +183,15 @@ impl Session {
     /// Whether PATH (from the session's folder) is a file that an agent may read: the user's rules of private files, asked
     /// at each read. While they cannot be asked, nothing is read.
     async fn not_private(&self, path: &str) -> Result<(), String> {
+        self.not_private_at(path, self.cwd.join(path)).await
+    }
+
+    /// [`Session::not_private`] of the file AT, which the agent named PATH.
+    async fn not_private_at(&self, path: &str, at: PathBuf) -> Result<(), String> {
         let Some(hub) = self.hub.get() else {
             return Err(format!("{path}: not read: the deny list cannot be asked"));
         };
-        match hub.why_private(self.cwd.join(path)).await {
+        match hub.why_private(at).await {
             Ok(None) => Ok(()),
             Ok(Some(why)) => Err(format!("{path}: {why}, hidden from agents")),
             Err(e) => Err(format!("{path}: not read: {e}")),
@@ -197,6 +202,8 @@ impl Session {
         let path = req.get("path").and_then(Value::as_str).unwrap_or("");
         let real = self.fenced(path, false).await?;
         self.not_private(path).await?;
+        // and the path that is opened: `fenced` removes `..` by its text, so with a link before it that is another file
+        self.not_private_at(path, real.clone()).await?;
         let text = tokio::fs::read_to_string(&real)
             .await
             .map_err(|e| format!("{path}: {e}"))?;
@@ -577,6 +584,16 @@ impl Session {
             ),
         };
         self.steer_in(out);
+    }
+
+    /// NOTE, on what was left out of the project's Claude settings, as a row of the chat: not said when the chat's
+    /// last such row says the same.
+    pub(super) fn say_left_out(self: &Arc<Self>, note: Option<String>) {
+        let Some(note) = note else { return };
+        let said = lock(&self.state).say_left_out(&note);
+        if said {
+            self.changed();
+        }
     }
 
     /// Notes from the hooks, shown in the transcript under the step.

@@ -80,6 +80,34 @@ impl Size {
     }
 }
 
+/// What a program of an agent may do with a method (docs/develop/hub.md, "What a program of an agent may do").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FromProgram {
+    /// As any program of the account.
+    Free,
+    /// As any program of the account; the write is the agent's.
+    AsAgent,
+    /// It needs the user's yes, or a right that the user gave.
+    Asks,
+    /// Only the user does this.
+    Never,
+    /// It answers a question of the user: only the user's editor.
+    Answer,
+}
+
+impl FromProgram {
+    /// The word as the class matrix and the method table have it.
+    pub fn word(self) -> &'static str {
+        match self {
+            FromProgram::Free => "free",
+            FromProgram::AsAgent => "as-agent",
+            FromProgram::Asks => "asks",
+            FromProgram::Never => "never",
+            FromProgram::Answer => "answer",
+        }
+    }
+}
+
 /// One method.
 pub struct Method {
     pub name: &'static str,
@@ -87,6 +115,10 @@ pub struct Method {
     pub classes: &'static [Class],
     /// It writes work.db.
     pub writes: bool,
+    /// The row's word for a program of an agent; a row with none is read as `never` ([`Method::word`]).
+    pub from_program: Option<FromProgram>,
+    /// Where the user does this in the editor, when the editor has a place for it.
+    pub place: Option<&'static str>,
     /// The service that serves it; none: the hub. A row may name one only when no gate of the hub reads its params
     /// (the hub forwards them undecoded).
     pub served_by: Option<crate::service::Service>,
@@ -107,6 +139,11 @@ pub struct Method {
 impl Method {
     pub fn allows(&self, class: Class) -> bool {
         self.classes.contains(&class)
+    }
+
+    /// What a program of an agent may do with it.
+    pub fn word(&self) -> FromProgram {
+        self.from_program.unwrap_or(FromProgram::Never)
     }
 }
 
@@ -279,18 +316,20 @@ fn sorted(v: Value) -> Value {
     }
 }
 
-/// The Markdown table of the registry, as `ratatoskr methods --markdown` prints it (the docs point to the command and
+/// The Markdown table of the registry, as `drgnx methods --markdown` prints it (the docs point to the command and
 /// keep no copy).  The schemas' keys are sorted first (as the JSON's are): a build where serde_json
 /// keeps insertion order (the ACP schema crate turns its `preserve_order` on in the hub's build) prints the same table.
 pub fn markdown_table() -> String {
-    let mut s =
-        String::from("| Method | Class | Params | Result | Writes |\n|---|---|---|---|---|\n");
+    let mut s = String::from(
+        "| Method | Class | From a program of an agent | Params | Result | Writes |\n|---|---|---|---|---|---|\n",
+    );
     for m in registry() {
         let classes: Vec<&str> = m.classes.iter().map(|c| c.name()).collect();
         s.push_str(&format!(
-            "| `{}` | {} | `{}` | `{}` | {} |\n",
+            "| `{}` | {} | {} | `{}` | `{}` | {} |\n",
             m.name,
             classes.join(", "),
+            m.word().word(),
             cell(&schema_words(&sorted((m.params)().to_value()), true)),
             cell(&schema_words(&sorted((m.result)().to_value()), false)),
             if m.writes { "yes" } else { "no" },
@@ -490,6 +529,10 @@ mod tests {
                 "agents/do",
                 "agents/forget",
                 "agents/grants/revoke",
+                // the user's rules of a project: a grant in work.db
+                "agents/rules/add",
+                "agents/rules/remove",
+                "agents/rules/restore",
                 // a past session resumed: a session starts
                 "agents/history/resume",
                 // a hook session joined to its agent's session: the runtime store gets a row
@@ -821,15 +864,19 @@ mod tests {
     fn the_docs_table_has_no_home_column() {
         let t = markdown_table();
         assert!(
-            t.starts_with("| Method | Class | Params | Result | Writes |\n"),
+            t.starts_with(
+                "| Method | Class | From a program of an agent | Params | Result | Writes |\n"
+            ),
             "{t}"
         );
         assert!(
-            t.contains("| `cards/settle` | user | `{card: natnum, choice: Text}` | `{settled: boolean}` | yes |\n"),
+            t.contains("| `cards/settle` | user | answer | `{card: natnum, choice: Text}` | `{settled: boolean}` | yes |\n"),
             "{t}"
         );
         assert!(
-            t.contains("| `coord/notify` | user, agent, service | `{}` | `boolean` | no |\n"),
+            t.contains(
+                "| `coord/notify` | user, agent, service | free | `{}` | `boolean` | no |\n"
+            ),
             "{t}"
         );
     }
@@ -888,23 +935,61 @@ mod tests {
     fn classes_match_the_hand_written_matrix() {
         saman::entry(|b| {
             let text = crate::testfs::read(b, repo("test/conformance/class-matrix.json")).unwrap();
-            let matrix: BTreeMap<String, Vec<Class>> = serde_json::from_str(&text).unwrap();
-            let ours: BTreeMap<String, Vec<Class>> = registry()
+            // each row: the classes, then the word for a program of an agent
+            let matrix: BTreeMap<String, Vec<String>> = serde_json::from_str(&text).unwrap();
+            let ours: BTreeMap<String, Vec<String>> = registry()
                 .iter()
                 .map(|m| {
                     let mut c = m.classes.to_vec();
                     c.sort();
-                    (m.name.to_string(), c)
+                    let mut row: Vec<String> = c.iter().map(|c| c.name().to_owned()).collect();
+                    row.push(m.word().word().to_owned());
+                    (m.name.to_string(), row)
                 })
                 .collect();
-            let matrix: BTreeMap<String, Vec<Class>> = matrix
+            let matrix: BTreeMap<String, Vec<String>> = matrix
                 .into_iter()
                 .map(|(k, mut v)| {
-                    v.sort();
+                    let word = v.pop();
+                    v.sort_by_key(|c| ["user", "agent", "service"].iter().position(|n| n == c));
+                    v.extend(word);
                     (k, v)
                 })
                 .collect();
             assert_eq!(ours, matrix);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn each_row_says_its_word_for_a_program_of_an_agent() {
+        let none: Vec<&str> = registry()
+            .iter()
+            .filter(|m| m.from_program.is_none())
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(none, Vec::<&str>::new());
+        let row = Method {
+            from_program: None,
+            ..*find("ping").unwrap()
+        };
+        assert_eq!(row.word(), FromProgram::Never);
+    }
+
+    /// The acts that only the user does and that have no place in the editor. The hub only counts them for a program
+    /// of an agent, so the list only gets shorter: a new row of this kind names its place.
+    #[test]
+    fn the_rows_with_no_place_only_get_fewer() {
+        saman::entry(|b| {
+            let listed = crate::testfs::read(b, repo("test/conformance/no-place.txt")).unwrap();
+            let listed: Vec<&str> = listed.lines().collect();
+            let without: Vec<&str> = registry()
+                .iter()
+                .filter(|m| matches!(m.word(), FromProgram::Never | FromProgram::Answer))
+                .filter(|m| m.place.is_none())
+                .map(|m| m.name)
+                .collect();
+            assert_eq!(without, listed);
         })
         .unwrap();
     }
@@ -1182,11 +1267,11 @@ mod tests {
     fn the_table_spells_out_params() {
         let t = markdown_table();
         assert!(
-            t.contains("| `ping` | user, agent, service | `{}` | `{pid: natnum}` | no |\n"),
+            t.contains("| `ping` | user, agent, service | free | `{}` | `{pid: natnum}` | no |\n"),
             "{t}"
         );
         assert!(
-            t.contains("| `job/stop` | user | `{id: Id}` | `JobSummary` | yes |\n"),
+            t.contains("| `job/stop` | user | never | `{id: Id}` | `JobSummary` | yes |\n"),
             "{t}"
         );
         assert!(

@@ -48,7 +48,7 @@ impl Step {
         FILE_CHANGES.contains(&self.kind.as_str())
     }
 
-    /// Whether this is a command that always asks: one of the list ([`crate::command`]), or one whose text the request
+    /// Whether this is a command that always asks: one of the list ([`crate::rules`]), or one whose text the request
     /// does not give.
     pub fn always_asks(&self) -> bool {
         self.kind == "execute"
@@ -56,7 +56,7 @@ impl Step {
                 .input
                 .get("command")
                 .and_then(Value::as_str)
-                .is_none_or(crate::command::always_asks)
+                .is_none_or(crate::rules::always_asks)
     }
 }
 
