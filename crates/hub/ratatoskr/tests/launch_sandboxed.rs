@@ -221,6 +221,63 @@ fn an_agent_sessions_stdin_reaches_the_program_inside() {
     .unwrap();
 }
 
+/// A view's rule with the names of secret files and nothing else.
+struct Names;
+
+impl gleipnir::view::Rule for Names {
+    fn refuses(&self, path: PathBuf) -> gleipnir::view::Answer<'_> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let why = stig::secret::named(&name).then(|| "a secret".to_owned());
+        Box::pin(async move { why })
+    }
+
+    fn number(&self) -> u64 {
+        0
+    }
+}
+
+/// A chat in the real sandbox reads its project through the view: it searches the whole project, and no way that it
+/// tries gives it the text of a private file, also of one that comes or is saved after the launch.
+#[test]
+#[ignore = "needs the real sandbox (bwrap with user namespaces) and /dev/fuse: the sandbox lane"]
+fn a_chat_searches_the_whole_project_and_gets_no_private_text() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let put = |rel: &str, text: &str| eitri::fs::write(b, fx.p(rel), text).unwrap();
+        put("wt/ok.txt", "plain text\n");
+        put("wt/.env", "MADE_UP=1\n");
+        eitri::fs::symlink(b, ".env", fx.p("wt/to-env")).unwrap();
+        let at = fx.p("run/view");
+        eitri::fs::create_dir_all(b, &at).unwrap();
+        // not the test's own thread: it waits for the program whose reads the pool answers
+        let pool = saman::Executor::new(2).unwrap();
+        let view = pool
+            .drive(gleipnir::view::View::new(fx.p("wt"), Names))
+            .unwrap();
+        let mounted = gleipnir::view::serve::mount(view, &at, pool.handle()).expect("the view");
+        let script = "grep -rq 'plain text' . || exit 11
+            grep -rq MADE_UP . 2>/dev/null && exit 12
+            cat .e* 2>/dev/null | grep -q MADE_UP && exit 13
+            cat to-env 2>/dev/null | grep -q MADE_UP && exit 14
+            cat late.key 2>/dev/null | grep -q MADE_UP && exit 15
+            [ -e late.key ] || exit 16
+            exit 0";
+        let mut shape = fx.shape(NetCell::ProviderOnly);
+        shape.write = vec![];
+        shape.read = vec![fx.p("wt")];
+        shape.view = Some(at.clone());
+        let code = fx.run_with(b, Tier::Full, &fx.plan(script), &shape, || {
+            put("wt/late.key", "MADE_UP=2\n");
+            put("wt/.env.saving", "MADE_UP=3\n");
+            eitri::fs::rename(b, fx.p("wt/.env.saving"), fx.p("wt/.env")).unwrap();
+        });
+        assert_eq!(code, 0, "see the script for the check that this code is");
+        drop(mounted);
+    })
+    .unwrap();
+}
+
 /// A Messages API request body the mock LLM's script answers (`msg-1`).
 const BODY: &str =
     r#"{"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}"#;

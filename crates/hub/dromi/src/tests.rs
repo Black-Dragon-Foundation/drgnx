@@ -596,6 +596,67 @@ fn a_claude_session_starts_apart_from_its_project() {
     .unwrap();
 }
 
+/// With a view, a chat's sandbox gets the view at the path of the project, and the project's `.git` folder, and reads
+/// the project by no other way.
+#[test]
+fn the_spec_of_a_project_chat_does_not_read_the_project_itself() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        for dir in ["wt/.git", "view"] {
+            eitri::fs::create_dir_all(b, fx.p(dir)).unwrap();
+        }
+        let env = fx.env();
+        let ctx = context_for(b, &env, None);
+        let shape = SessionShape {
+            sid: "S4".into(),
+            cwd: fx.p("wt"),
+            write: vec![],
+            read: vec![fx.p("wt")],
+            net: crate::NetCell::ProviderOnly,
+            sockets: vec![],
+            browser: None,
+            resume: None,
+            view: Some(fx.p("view")),
+        };
+        let scratch = crate::scratch_dir(b, &env, "S4").unwrap();
+        let plan = las::LaunchPlan {
+            argv: vec!["/bin/sh".into()],
+            env: vec![],
+            session_meta: None,
+            protected_ro: vec![],
+            login_dir: None,
+            enforced: las::Enforced::Yes,
+            gateway: false,
+            trace: None,
+            ro_files: Vec::new(),
+            gateway_url_env: Vec::new(),
+            secrets_bus: false,
+            starts_apart: false,
+        };
+        let (tier, target) = (Tier::Full, Target::LinuxBwrap);
+        let on = crate::On { b, tier, target };
+        let spec = session_spec(b, on, &env, &ctx, &plan, &shape, &scratch)
+            .unwrap_or_else(|r| panic!("refused: {r}"))
+            .spec;
+        assert!(!spec.read.contains(&fx.p("wt")), "{:?}", spec.read);
+        assert!(!spec.write.contains(&fx.p("wt")), "{:?}", spec.write);
+        let on_project: Vec<_> = spec
+            .binds
+            .iter()
+            .filter(|bind| bind.dest.starts_with(fx.p("wt")))
+            .map(|bind| (bind.source.clone(), bind.dest.clone()))
+            .collect();
+        assert_eq!(
+            on_project,
+            [
+                (fx.p("view"), fx.p("wt")),
+                (fx.p("wt/.git"), fx.p("wt/.git"))
+            ]
+        );
+    })
+    .unwrap();
+}
+
 // [D] pure: the spec of an Antigravity CLI session, in both tiers, never names the user's session bus: with a key it
 // names no bus, and without one the only bus is the guard of its keyring entry, in the session's folder.
 #[test]

@@ -157,8 +157,8 @@ impl ViewServer {
         path: Option<OsString>,
     ) -> io::Result<ViewServer> {
         // a list that cannot be read: no chat in a project starts
-        if let Some(why) = deny.look().await.failed() {
-            return Err(no_view(why));
+        if let Err(why) = deny.look().await.search() {
+            return Err(no_view(&why.to_string()));
         }
         let folder = at.clone();
         let before = path.clone();
@@ -240,6 +240,85 @@ impl ViewServer {
     pub(crate) async fn end(mut self) {
         drop(self.stop.take());
         annall::done(self.pump.await, "the private view's end");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use norn::deny::DenyList;
+
+    /// A program in DIR that says the line FIRST and ends.
+    fn says(b: &saman::Blocking, dir: &Path, first: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let at = dir.join("private-view");
+        eitri::fs::write(b, &at, format!("#!/bin/sh\necho '{first}'\n")).unwrap();
+        eitri::fs::set_permissions(b, &at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        at
+    }
+
+    fn start(first: &str, broken: bool) -> (tempfile::TempDir, io::Result<bool>) {
+        let dir = tempfile::tempdir().unwrap();
+        let got = saman::entry(|b| {
+            let config = dir.path().join("config");
+            eitri::fs::create_dir_all(b, &config).unwrap();
+            if broken {
+                let list = config.join(norn::deny::DENY_FILE);
+                eitri::fs::write(b, list, "not a list [").unwrap();
+            }
+            let load = DenyList::load(b, &dir.path().join("home"), &config);
+            let deny = SharedDeny::new(load);
+            let program = says(b, dir.path(), first);
+            let at = dir.path().join("at");
+            let root = dir.path().to_path_buf();
+            let pool = saman::Executor::new(2).unwrap();
+            pool.drive(async move {
+                let view = ViewServer::start(program, root, at, deny, None).await?;
+                let mut ended = view.ended();
+                let over = stund::real::timeout(ANSWER, ended.wait_for(|over| *over)).await;
+                view.end().await;
+                Ok(matches!(over, Ok(Ok(_))))
+            })
+        })
+        .unwrap();
+        (dir, got)
+    }
+
+    #[test]
+    fn no_view_no_start() {
+        let (_dir, got) = start(r#"{"failed": "no /dev/fuse here"}"#, false);
+        let why = got.unwrap_err().to_string();
+        assert!(
+            why.contains("no /dev/fuse here") && why.contains("fuse3"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_broken_deny_list_no_start() {
+        let (dir, got) = start(r#"{"serving": true}"#, true);
+        assert!(got.is_err());
+        saman::entry(|b| assert!(!eitri::fs::present(b, dir.path().join("at")))).unwrap();
+    }
+
+    #[test]
+    fn the_end_of_the_server_is_told_and_its_folder_goes() {
+        let (dir, got) = start(r#"{"serving": true}"#, false);
+        assert!(got.unwrap(), "the end was not told");
+        saman::entry(|b| assert!(!eitri::fs::present(b, dir.path().join("at")))).unwrap();
+    }
+
+    #[test]
+    fn a_start_of_the_hub_removes_old_views() {
+        let dir = tempfile::tempdir().unwrap();
+        saman::entry(|b| {
+            let views = views_in(dir.path());
+            eitri::fs::create_dir_all(b, views.join("S1")).unwrap();
+            eitri::fs::create_dir_all(b, views.join("S2")).unwrap();
+            clear(b, &views, None);
+            assert_eq!(eitri::fs::read_dir(b, &views).unwrap().count(), 0);
+        })
+        .unwrap();
     }
 }
 
