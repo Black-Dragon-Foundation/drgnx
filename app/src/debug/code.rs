@@ -348,6 +348,7 @@ impl App {
                 params["count"] = json!(BYTES);
                 ask!(
                     self,
+                    std::path::PathBuf::new(),
                     DebugMemory,
                     "debug/read-memory",
                     params,
@@ -363,6 +364,7 @@ impl App {
                 params["count"] = json!(INSTRUCTIONS);
                 ask!(
                     self,
+                    std::path::PathBuf::new(),
                     DebugDisassembly,
                     "debug/disassemble",
                     params,
@@ -381,6 +383,7 @@ impl App {
                 };
                 ask!(
                     self,
+                    std::path::PathBuf::new(),
                     DebugHeapGraph,
                     "debug/heap",
                     params,
@@ -395,6 +398,7 @@ impl App {
                 let params = json!({ "run": place.session, "stop": place.offset });
                 ask!(
                     self,
+                    std::path::PathBuf::new(),
                     DebugPastStop,
                     "debug/run/stop",
                     params,

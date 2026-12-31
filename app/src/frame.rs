@@ -239,8 +239,9 @@ pub struct App {
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
     /// The Source Control of each held project, by its root ([`crate::scm`]).
     pub(crate) scm: std::collections::BTreeMap<std::path::PathBuf, Box<crate::scm::Scm>>,
-    /// The open project's Run and Debug ([`crate::debug`]).
-    pub(crate) debugger: Option<Box<crate::debug::Debugger>>,
+    /// The Run and Debug of each held project, by its root ([`crate::debug`]).
+    pub(crate) debugger:
+        std::collections::BTreeMap<std::path::PathBuf, Box<crate::debug::Debugger>>,
     /// The memory and machine code page of a debug session.
     pub(crate) debug_code: crate::debug::code::Pages,
     pub(crate) extensions: crate::extensions::Extensions,
@@ -614,7 +615,7 @@ impl App {
             explorers: Default::default(),
             explorer_raised: Default::default(),
             scm: Default::default(),
-            debugger: None,
+            debugger: Default::default(),
             debug_code: Default::default(),
             extensions: Default::default(),
             _explorer_watch: None,
@@ -792,16 +793,24 @@ impl App {
         Ok(self.opened(project))
     }
 
-    /// PROJECT is the open one: its root is the newest recent project, and every window shows it, as it was there last.
+    /// PROJECT is open in every window, as it was there last, and its root is the newest recent project: the editor's
+    /// start and a test. A window that asks for a project uses [`App::opened_as`].
     pub(crate) fn opened(&mut self, project: Project) -> Changed {
-        self.opened_as(project, Comes::Asked)
+        self.opened_as(None, project, Comes::Asked);
+        self.all_dirty()
     }
 
-    /// [`App::opened`] for a project that COMES so. One whose folder is not there is no newest recent project.
-    pub(crate) fn opened_as(&mut self, project: Project, comes: Comes) -> Changed {
+    /// Window ASKING (none: every window) has PROJECT open, which COMES so. The answer is the windows that show it from
+    /// now on. One whose folder is not there is no newest recent project.
+    pub(crate) fn opened_as(
+        &mut self,
+        asking: Option<u64>,
+        project: Project,
+        comes: Comes,
+    ) -> Vec<u64> {
         let there = comes != Comes::Gone;
-        // what the windows show for the project before goes away with it
-        let inside = self.change_places(project.root(), comes);
+        // what those windows show for the project before goes away with it
+        let (inside, shows) = self.change_places(asking, project.root(), comes);
         if there {
             // the list's file is read and written on the work pool: a failure is one notice
             // the page follows the file: each write tells what the file holds, in the writes' order
@@ -819,7 +828,7 @@ impl App {
         }
         self.end_pick();
         self.check_recent();
-        self.open_projects.show(project);
+        self.open_projects.show_in(&shows, project);
         for (os, inside) in &inside {
             self.fill_window(*os, inside);
         }
@@ -829,7 +838,8 @@ impl App {
         self.open_agents();
         self.open_work();
         self.sync_chrome();
-        self.all_dirty()
+        self.all_dirty();
+        shows
     }
 
     /// Take ROOT out of the recent list, off this thread; the page follows when the file is written ([`Msg::Forgot`]). Its
@@ -1171,7 +1181,7 @@ impl App {
                 Msg::Rules(told) => shown |= self.rules_told(told),
                 Msg::Term(told) => shown |= self.term_told(told),
                 Msg::Scm(told) => shown |= self.scm_told(&told.0, &told.1),
-                Msg::Debug(told) => shown |= self.debug_told(told),
+                Msg::Debug(told) => shown |= self.debug_told(&told.0, &told.1),
                 Msg::Extensions(told) => shown |= self.extensions_told(told),
                 Msg::SettingsPage(told) => shown |= self.settings_told(told),
                 Msg::Work(told) => shown |= self.work_told(told),

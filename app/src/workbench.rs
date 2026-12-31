@@ -458,7 +458,9 @@ impl App {
         .map_err(|r| villa::Error::internal(format!("A window could not start: {r}")))?;
         self.workbench.write(&mut self.engine, &snap, &changes);
         self.wins.insert(id, win);
+        self.open_projects.join(id);
         self.install_scm();
+        self.install_debugger();
         // the window has its Explorer before its documents name it
         if self.sync_explorers() {
             self.explorer_step();
@@ -497,6 +499,7 @@ impl App {
         // the layout forgets the window and its tabs; the places of the run have them already. The last one stays: the
         // editor ends
         let place = self.wins.remove(&id);
+        self.open_projects.leave(id);
         if !self.wins.is_empty() {
             self.sync_explorers();
         }
@@ -1217,8 +1220,10 @@ impl App {
             self.keys_to(os, tab);
         }
         // the configurations follow the language of the open file
-        if place == crate::debug::DOC {
-            self.debug_read();
+        if place == crate::debug::DOC
+            && let Some(root) = self.root_at(os).map(std::path::Path::to_path_buf)
+        {
+            self.debug_read(&root);
         }
         Ok(self.all_dirty())
     }

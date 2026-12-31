@@ -139,8 +139,8 @@ impl App {
         self.all_dirty();
     }
 
-    /// Window OS shows the project of PATH and the other windows keep theirs: for a test, until the editor opens a
-    /// project in one window (task:bl-89p7a, step S7).
+    /// Window OS opens the project of PATH and the other windows keep theirs, for a test that has no hub to look for
+    /// the folder.
     #[doc(hidden)]
     pub fn show_project_in_for_test(
         &mut self,
@@ -149,12 +149,7 @@ impl App {
         path: &Path,
     ) -> villa::Result<()> {
         let project = Project::open(b, path)?;
-        self.open_projects.show_in(os, project);
-        self.sync_project_states(true);
-        self.open_explorer();
-        self.read_packs();
-        self.sync_chrome();
-        self.all_dirty();
+        self.opened_as(Some(os), project, crate::restore::Comes::Asked);
         Ok(())
     }
 }

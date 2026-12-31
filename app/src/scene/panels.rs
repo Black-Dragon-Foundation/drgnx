@@ -140,13 +140,14 @@ fn run_and_debug(app: &mut App) -> villa::Result<()> {
         "filters": [{"adapter": "lldb", "filter": "rust_panic", "label": "Rust: on panic", "on": true}],
     }))
     .map_err(bad)?;
-    app.debug_told(&DebugMsg::State(Ok(got)));
+    app.debug_told(Path::new(ROOT), &DebugMsg::State(Ok(got)));
     let got = serde_json::from_value(json!({"result": "5.97e24"})).map_err(bad)?;
-    app.debug_told(&DebugMsg::Evaluated {
+    let told = DebugMsg::Evaluated {
         expr: "body.mass".to_owned(),
         watch: true,
         got: Ok(got),
-    });
+    };
+    app.debug_told(Path::new(ROOT), &told);
     // a turn of the run loop does this; a picture has none
     app.sync_marks();
     Ok(())

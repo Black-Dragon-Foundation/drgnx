@@ -115,17 +115,20 @@ impl App {
     /// Each turn: the views of the file of the chosen frame show its values; every other view shows none. Whether
     /// something changed on the screen.
     pub(crate) fn sync_inline_values(&mut self) -> bool {
-        let frame = self
+        // one for each project that has a stopped program
+        let frames: Vec<Frame<'_>> = self
             .debugger
-            .as_ref()
+            .values()
             .filter(|_| self.fixed.inline_values)
-            .and_then(|d| chosen(&d.data));
+            .filter_map(|d| chosen(&d.data))
+            .collect();
         let docs = self.docs.docs();
         let mut shown = Vec::new();
         for (path, view) in self.tab_views() {
-            let ghosts = frame
-                .as_ref()
-                .filter(|f| f.0 == path_text::encode(&path))
+            let name = path_text::encode(&path);
+            let ghosts = frames
+                .iter()
+                .find(|f| f.0 == name)
                 .and_then(|(_, line, function, vars)| {
                     let doc = docs.view_doc(view).ok()?;
                     let read = docs.text_doc(doc, |d| {

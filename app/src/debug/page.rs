@@ -339,9 +339,15 @@ fn editing(ui: &mut mynd::Ui, h: Obj<Head>, fields: Fields) {
     .pad(Pad::xy(size::S2, size::S1));
 }
 
-pub(super) fn install(docs: &mut mynd::Documents, h: Obj<Head>, list: List<Row>, fields: Fields) {
+pub(super) fn install(
+    docs: &mut mynd::Documents,
+    name: &str,
+    h: Obj<Head>,
+    list: List<Row>,
+    fields: Fields,
+) {
     docs.present::<Row>();
-    docs.register(DOC, move |ui, _| {
+    docs.register(name, move |ui, _| {
         ui.column(move |ui| {
             head(ui, h);
             ui.when(
