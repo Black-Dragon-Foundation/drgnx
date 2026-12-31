@@ -254,8 +254,9 @@ impl App {
     /// no longer held are dropped.
     pub(crate) fn open_scm(&mut self, root: Option<PathBuf>) {
         let held = &self.open_projects;
-        self.scm.retain(|r, _| {
-            root.as_ref() == Some(r) || held.holding(r).is_some_and(|p| p.root() == r)
+        // one whose commit still runs stays for the answer: the message goes only when git took it
+        self.scm.retain(|r, s| {
+            s.busy || root.as_ref() == Some(r) || held.holding(r).is_some_and(|p| p.root() == r)
         });
         let Some(root) = root.filter(|r| !self.scm.contains_key(r)) else {
             self.install_scm();
@@ -329,6 +330,12 @@ impl App {
             }
         }
         came
+    }
+
+    /// The commit message in the field of window OS, for a test.
+    pub fn scm_message(&self, os: u64) -> Option<String> {
+        let root = self.scm_root(os)?;
+        Some(self.engine.peek(self.scm.get(&root)?.message))
     }
 
     /// The draft SESSION is deleted: a commit message of that name leaves its field, or the field would write it again.

@@ -271,12 +271,6 @@ fn write(
             break;
         }
     }
-    if !failed
-        && saman::lock(state).whole.ended.is_some()
-        && let Err(e) = log.ended(b)
-    {
-        tracing::warn!("the places of the version before were not removed: {e}");
-    }
 }
 
 /// The notice that a write failed for the reason WHY; none: the places are written again.
