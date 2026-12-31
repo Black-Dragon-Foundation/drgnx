@@ -110,17 +110,24 @@ fn the_long_values_of_a_card_wrap_and_are_not_cut() {
             .filter(|x| x.kind == "text")
             .collect();
         let one = texts.iter().find(|x| x.text == "Runs").expect("the label");
-        for part in ["--theme-follows-the-editor", "login.example.org:443"] {
+        let value = |part: &str| {
             let value = texts
                 .iter()
                 .find(|x| x.text.contains(part))
                 .unwrap_or_else(|| panic!("no value holds {part}"));
             assert!(value.rect.x.0 + value.rect.w.0 <= 640.0, "{part}");
-            assert!(
-                value.rect.h.0 > 1.5 * one.rect.h.0,
-                "{part} stands on one line"
-            );
-        }
+            value.rect
+        };
+        let long = value("--theme-follows-the-editor");
+        assert!(
+            long.h.0 > 1.5 * one.rect.h.0,
+            "the long value stands on one line"
+        );
+        let (first, second) = (value("api.example.org:443"), value("login.example.org:443"));
+        assert!(
+            second.y.0 >= first.y.0 + first.h.0,
+            "the hosts stand on one line"
+        );
     })
     .unwrap();
 }

@@ -153,28 +153,25 @@ fn reach_words(kind: &str, name: &str) -> String {
     format!("{what} {name}").trim_end().to_owned()
 }
 
-/// A line for each thing of REACH, with `new` for what ADDED has; all hosts stand in one line, one below the other,
-/// and all settings of the environment too.
+/// A line for each thing of REACH, with `new` for what ADDED has; each host and each setting of the environment has
+/// its own line, and only the first of them has the label. A line of the page holds no line break.
 fn reach_lines(reach: &[Reach], added: &[Reach]) -> Vec<ExtensionLine> {
     let mut out: Vec<ExtensionLine> = Vec::new();
     let mut last = "";
     for r in reach {
         let state = if added.contains(r) { "new" } else { "" };
         let words = match r.kind.as_str() {
-            "install" => format!("{}\ndrgnx does not run this.", r.value),
             "agent-refused" => format!("Its agent program: {}", r.value),
             _ => r.value.clone(),
         };
-        let joins = matches!(r.kind.as_str(), "host" | "environment") && last == r.kind;
-        match out.last_mut() {
-            Some(before) if joins => {
-                before.words.push('\n');
-                before.words.push_str(&words);
-                if !state.is_empty() {
-                    state.clone_into(&mut before.state);
-                }
-            }
-            _ => out.push(line(&reach_words(&r.kind, &r.name), &words, state)),
+        let name = if matches!(r.kind.as_str(), "host" | "environment") && last == r.kind {
+            String::new()
+        } else {
+            reach_words(&r.kind, &r.name)
+        };
+        out.push(line(&name, &words, state));
+        if r.kind == "install" {
+            out.push(line("", "drgnx does not run this.", ""));
         }
         last = &r.kind;
     }
