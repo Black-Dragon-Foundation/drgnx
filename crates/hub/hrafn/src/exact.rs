@@ -366,6 +366,7 @@ pub fn scan_texts(q: &ExactQuery, asides: &Asides) -> Result<Vec<ExactHit>, Exac
 /// The structural PATTERN's matches in ASIDES, as [`scan_texts`] reads them: parsed
 /// at read time, only the files of the pattern's language, at most `q.limit` hits. A text that does not parse has no hit.
 pub fn scan_pattern_texts(
+    b: &saman::Blocking,
     pattern: &crate::structural::Pattern,
     q: &ExactQuery,
     asides: &Asides,
@@ -387,7 +388,7 @@ pub fn scan_pattern_texts(
             continue;
         }
         let blob = blob_id(bytes);
-        let Ok(found) = pattern.find(bytes) else {
+        let Ok(found) = pattern.find_isolated(b, bytes) else {
             continue;
         };
         let room = q.limit - out.len();

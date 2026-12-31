@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The tracer, written into the replay's tree.
 pub const TRACER: &str = include_str!("../../../../etc/debug-origin.py");
@@ -251,7 +252,7 @@ pub struct Ask<'a> {
 /// The trail of ASK; SET parses the files; SOURCES gives the files (path, text) the static candidates are looked for
 /// in when the replay's Python is older than 3.12.  ON_LEVEL sees each level's links.
 pub async fn trail(
-    set: &hrafn::chunk::ParserSet,
+    set: &Arc<hrafn::chunk::ParserSet>,
     replay: &dyn Replay,
     ask: &Ask<'_>,
     sources: impl Fn() -> Vec<(String, String)>,
@@ -284,7 +285,10 @@ pub async fn trail(
         let recs = match got {
             Traced::Records(r) => r,
             Traced::Old(version) => {
-                let c = candidates(set, &sources(), question);
+                let (set, files, q) = (Arc::clone(set), sources(), question.to_owned());
+                let c = crate::clock::blocking(move |b| candidates(b, &set, &files, &q))
+                    .await
+                    .map_err(|e| villa::Error::invalid(e.to_string()))?;
                 on_level(&c);
                 return Ok(Trail {
                     links: c,
@@ -321,7 +325,7 @@ pub async fn trail(
 /// one replay (see the module's doc).
 #[allow(clippy::too_many_arguments)]
 async fn probed_trail(
-    set: &hrafn::chunk::ParserSet,
+    set: &Arc<hrafn::chunk::ParserSet>,
     replay: &dyn Replay,
     run: &str,
     stop: u64,
@@ -333,7 +337,7 @@ async fn probed_trail(
 ) -> villa::Result<Trail> {
     // the stores are found with the language's grammar: without it (its pack not built) there is nothing to put
     // logpoints on, and an empty trail would read as a program that never stored the value
-    if hrafn::structural::Grammar::of(set, lang).is_none() {
+    if !hrafn::structural::has_grammar(set, lang) {
         return Ok(Trail {
             links: Vec::new(),
             note: Some(format!("no grammar for {}", lang.as_str())),
@@ -344,10 +348,18 @@ async fn probed_trail(
     let mut questions = vec![question.to_owned()];
     for level in 1..=depth.clamp(1, DEPTH_MAX) {
         asked.extend(questions.iter().cloned());
-        let lines: Vec<(String, Vec<StoreLine>)> = questions
-            .iter()
-            .map(|q| (q.clone(), stores(set, lang, files, q)))
-            .collect();
+        let (set, texts, asked_now) = (Arc::clone(set), files.to_vec(), questions.clone());
+        let lines: Vec<(String, Vec<StoreLine>)> = crate::clock::blocking(move |b| {
+            asked_now
+                .into_iter()
+                .map(|q| {
+                    let found = stores(b, &set, lang, &texts, &q);
+                    (q, found)
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| villa::Error::invalid(e.to_string()))?;
         // one logpoint a line, whichever questions it answers
         let mut probes: Vec<(RunProbe, StoreLine)> = Vec::new();
         for s in lines.iter().flat_map(|(_, s)| s) {
@@ -504,6 +516,7 @@ impl StoreLine {
 /// The lines of FILES (in LANG) that store to QUESTION: a plain name's assignments and declarations, or (dotted) a
 /// store to its attribute on any object; plain or compound; in file order.
 pub fn stores(
+    b: &saman::Blocking,
     set: &hrafn::chunk::ParserSet,
     lang: hrafn::Lang,
     files: &[(String, String)],
@@ -532,16 +545,16 @@ pub fn stores(
     forms.extend(semi);
     let patterns: Vec<(Pattern, bool)> = forms
         .iter()
-        .filter_map(|(f, plain)| Some((Pattern::new(set, lang, f, None).ok()?, *plain)))
+        .filter_map(|(f, plain)| Some((Pattern::new_isolated(b, set, lang, f, None).ok()?, *plain)))
         .collect();
     let mut out: Vec<StoreLine> = Vec::new();
     for (path, text) in files
         .iter()
-        .filter(|(_, t)| hrafn::structural::shaped(set, lang, t))
+        .filter(|(_, t)| hrafn::structural::shaped(b, set, lang, t))
     {
         let mut found: Vec<StoreLine> = Vec::new();
         for (p, plain) in &patterns {
-            for m in p.find(text.as_bytes()).unwrap_or_default() {
+            for m in p.find_isolated(b, text.as_bytes()).unwrap_or_default() {
                 if found.iter().any(|s| s.line == m.line) {
                     continue;
                 }
@@ -670,6 +683,7 @@ pub struct Trail {
 /// The static candidates of QUESTION in FILES: every assignment to the name (or, dotted, to the attribute on any
 /// object), plain or augmented, found with Hrafn's Python grammar; in file order.
 pub fn candidates(
+    b: &saman::Blocking,
     set: &hrafn::chunk::ParserSet,
     files: &[(String, String)],
     question: &str,
@@ -683,7 +697,8 @@ pub fn candidates(
     let patterns: Vec<Pattern> = ["=", "+=", "-=", "*=", "/=", "|=", "&="]
         .iter()
         .filter_map(|op| {
-            Pattern::new(
+            Pattern::new_isolated(
+                b,
                 set,
                 Lang::parse("python"),
                 &format!("{target} {op} $V"),
@@ -695,11 +710,11 @@ pub fn candidates(
     let mut out: Vec<Link> = Vec::new();
     for (path, text) in files
         .iter()
-        .filter(|(_, t)| hrafn::structural::shaped(set, Lang::parse("python"), t))
+        .filter(|(_, t)| hrafn::structural::shaped(b, set, Lang::parse("python"), t))
     {
         let mut found: Vec<(u32, String)> = Vec::new();
         for p in &patterns {
-            for m in p.find(text.as_bytes()).unwrap_or_default() {
+            for m in p.find_isolated(b, text.as_bytes()).unwrap_or_default() {
                 let line_text = text
                     .lines()
                     .nth(m.line.saturating_sub(1) as usize)

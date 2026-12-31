@@ -988,7 +988,7 @@ impl Service {
                     b,
                     st,
                     &seat,
-                    |texts| replace::plan(texts, &replace, &set, &seen, &seat.checkout),
+                    |texts| replace::plan(b, texts, &replace, &set, &seen, &seat.checkout),
                     (&disk, &words),
                     now,
                     Handles::Dropped,

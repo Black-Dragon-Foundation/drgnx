@@ -426,6 +426,7 @@ pub fn from_args(args: &Value) -> villa::Result<Replace> {
 /// The changes that make REPLACE over TEXTS (the overlay's text of a path, else the disk's), and what they do. SEEN is
 /// what the session was sent by its reads.
 pub(super) fn plan(
+    b: &saman::Blocking,
     texts: &BTreeMap<String, String>,
     replace: &Replace,
     set: &ParserSet,
@@ -472,7 +473,7 @@ pub(super) fn plan(
         } else {
             &mut done.unmatched
         };
-        let edits = file.matches(&ranges, &replace.matcher, set, unmatched)?;
+        let edits = file.matches(b, &ranges, &replace.matcher, set, unmatched)?;
         if edits.is_empty() {
             continue;
         }
@@ -776,6 +777,7 @@ impl<'a> File<'a> {
     /// The replacements of MATCHER that begin in RANGES, in order; a range with none goes into UNMATCHED.
     fn matches(
         &self,
+        blocking: &saman::Blocking,
         ranges: &[(usize, usize)],
         matcher: &Matcher,
         set: &ParserSet,
@@ -798,12 +800,12 @@ impl<'a> File<'a> {
                     villa::Error::invalid(format!("{}: {e}. Nothing is changed", self.path))
                 };
                 let lang = hrafn::files::classify(self.path, b"").0;
-                if !hrafn::structural::shaped(set, lang, self.text) {
+                if !hrafn::structural::shaped(blocking, set, lang, self.text) {
                     return Err(bad("the file is not shaped like code".to_owned()));
                 }
-                Pattern::new(set, lang, pattern, Some(rewrite))
+                Pattern::new_isolated(blocking, set, lang, pattern, Some(rewrite))
                     .map_err(|e| bad(e.to_string()))?
-                    .find(self.text.as_bytes())
+                    .find_isolated(blocking, self.text.as_bytes())
                     .map_err(|e| bad(e.reason().to_owned()))?
                     .into_iter()
                     .map(|m| Hit {

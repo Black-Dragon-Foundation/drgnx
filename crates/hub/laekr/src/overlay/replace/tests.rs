@@ -14,6 +14,17 @@ fn set() -> Arc<ParserSet> {
     out.unwrap()
 }
 
+/// [`plan`] with a token of this thread.
+fn planned(
+    texts: &BTreeMap<String, String>,
+    replace: &Replace,
+    set: &ParserSet,
+    seen: &[Sent],
+    checkout: &hefill::handle::Checkout,
+) -> villa::Result<(Vec<Change>, Replaced)> {
+    saman::entry(|b| plan(b, texts, replace, set, seen, checkout)).expect("a thread of a test")
+}
+
 /// The texts after ARGS over FILES, and the answer; SEEN is what the session read.
 fn run_seen(
     files: &[(&str, &str)],
@@ -24,7 +35,7 @@ fn run_seen(
         .iter()
         .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
         .collect();
-    let (changes, replaced) = plan(&all, &from_args(&args)?, &set(), seen, &MAIN)?;
+    let (changes, replaced) = planned(&all, &from_args(&args)?, &set(), seen, &MAIN)?;
     let out = hefill::apply::apply(&mut all, &changes, &|_| None);
     assert!(
         out.iter()
@@ -85,7 +96,7 @@ fn a_glob_names_each_matching_file_and_no_other() {
         .iter()
         .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
         .collect();
-    let (changes, done) = plan(&all, &replace, &set(), &[], &MAIN).unwrap();
+    let (changes, done) = planned(&all, &replace, &set(), &[], &MAIN).unwrap();
     hefill::apply::apply(&mut all, &changes, &|_| None);
     assert_eq!(all["src/a.rs"], "n\nn\n");
     assert_eq!(all["src/c.rs"], "old\nn\n");
@@ -350,7 +361,7 @@ fn the_handle_of_the_other_place_in_a_worktree_ends_in_its_tag() {
     let h = Handle::in_file("a.rs", None, was, 4, 4);
     let args = json!({"handles": [h.text(&MAIN)], "old": "X", "new": "n"});
     let all = BTreeMap::from([("a.rs".to_owned(), now)]);
-    let why = plan(&all, &from_args(&args).unwrap(), &set(), &[], &linked)
+    let why = planned(&all, &from_args(&args).unwrap(), &set(), &[], &linked)
         .map(|(changes, _)| changes)
         .unwrap_err()
         .to_string();

@@ -244,10 +244,12 @@ pub(super) fn plan(
                 after
             };
         }
-        let errors = |text: &str| {
-            parse_faults(b, set, hrafn::files::Lang::RUST, text).map_or(0, |f| f.errors().len())
+        let errors = |text: &str| -> villa::Result<usize> {
+            let faults = parse_faults(b, set, hrafn::files::Lang::RUST, text)
+                .map_err(|e| bad(format!("{file}: {e}")))?;
+            Ok(faults.map_or(0, |f| f.errors().len()))
         };
-        if errors(&after) > errors(before) {
+        if errors(&after)? > errors(before)? {
             return Err(bad(format!(
                 "{file}: with these edits the file does not parse: look at `decl` and `value`"
             )));
