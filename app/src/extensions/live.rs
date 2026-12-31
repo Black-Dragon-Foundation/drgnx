@@ -261,6 +261,16 @@ pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) ->
     if !working && !failed {
         return None;
     }
+    let ready: Vec<&str> = of
+        .iter()
+        .filter(|l| !matches!(l.stands, Stands::Working | Stands::Failed))
+        .map(|l| l.name.as_str())
+        .collect();
+    let all_of = of.len();
+    // after the end only what failed is listed: the lead names the ready ones
+    if !working {
+        of.retain(|l| l.stands == Stands::Failed);
+    }
     let lines = of
         .iter()
         .enumerate()
@@ -293,11 +303,6 @@ pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) ->
             ..Offered::default()
         })
         .collect();
-    let ready: Vec<&str> = of
-        .iter()
-        .filter(|l| !matches!(l.stands, Stands::Working | Stands::Failed))
-        .map(|l| l.name.as_str())
-        .collect();
     let waits = of.iter().filter(|l| l.stands == Stands::Failed).count();
     let project = root.and_then(Path::file_name);
     Some(if working {
@@ -307,7 +312,7 @@ pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) ->
                 || "Getting the languages".to_owned(),
                 |name| format!("Languages for {}", name.to_string_lossy()),
             ),
-            lead: format!("{} of {} are ready.", ready.len(), of.len()),
+            lead: format!("{} of {all_of} are ready.", ready.len()),
             lines,
             note: "Each file gets its colours when its language is ready.".to_owned(),
             primary: String::new(),
@@ -487,7 +492,8 @@ mod tests {
             .collect();
         assert_eq!(states, ["ready", "building"]);
         let q = progress(&of(ShelfState::Failed, ShelfState::Installed), &ids, None);
-        assert_eq!(q.map(|q| q.kind), Some("offline"));
+        // only the failed one is listed
+        assert_eq!(q.map(|q| (q.kind, q.lines.len())), Some(("offline", 1)));
         let done = of(ShelfState::Installed, ShelfState::Installed);
         assert!(progress(&done, &ids, None).is_none());
         let now = of(ShelfState::Working, ShelfState::Installed);
