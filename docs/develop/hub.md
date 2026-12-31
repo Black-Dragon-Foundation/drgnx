@@ -7442,6 +7442,20 @@ Tests: `extensions::catalog::` [D, one every-order test A], `extensions::rank::`
 `rows-keep-their-order`, `a-new-catalog-is-read-on-the-next-call`, `an-agent-may-search-but-not-send-modules` and
 `extensions/rows` [B].
 
+## Colours from a closed process
+
+`colours/open`, `colours/rows` and `colours/close` colour a file of a language whose parser is not ours
+(`holl/src/colours.rs`; the process is `drgnx hrafn-parse`, `hrafn::chunk::worker::colours`). They are for the user's own
+programs: a program of an agent is refused.
+
+- One process for each open file of each connection, four in the hub. A fifth ends the one that was asked longest ago,
+  which then answers `text_again`. They do not count in the limit of the index, and no file waits for another.
+- A text goes in parts of at most 128 KiB. The hub keeps no text.
+- A process that fails or is too slow is started one more time; at the second failure the file is off, with the reason,
+  until it is closed and opened again or the extension changes.
+- An answer holds what fits in its size: a wanted row that is not in it is asked for again.
+- Of a line of these methods that the hub cannot read, the log keeps the method and the length only.
+
 ## Plugins
 
 `plugins/list`, `plugins/approve` and `plugins/disable` are the user's alone (`runstav::methods::plugins`); no agent

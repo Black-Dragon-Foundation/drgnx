@@ -134,6 +134,8 @@ pub struct Front {
     pub(crate) packs: Arc<crate::packs::Packs>,
     /// The language servers ([`crate::language_servers`]).
     pub(crate) language_servers: crate::language_servers::Held,
+    /// The closed processes that colour files ([`crate::colours`]).
+    pub(crate) colours: Arc<crate::colours::Holder>,
     /// Test hooks (`--test-ignore-shutdown`): `shutdown` is answered and ignored, so `stop` reaches its signal.
     pub ignore_shutdown: AtomicBool,
     /// The store's other folders (home, config, `<state>/hub`), once the server opened it.
@@ -311,6 +313,7 @@ impl Front {
             me: std::sync::OnceLock::new(),
             packs: crate::packs::Packs::publishing(bus.bus(), urdr::new_instance()),
             language_servers: Default::default(),
+            colours: Default::default(),
             ignore_shutdown: AtomicBool::new(false),
             dirs: OnceLock::new(),
             stores: OnceLock::new(),
@@ -551,6 +554,12 @@ impl Front {
         self.explorer.gone(conn);
         self.turns.gone(conn);
         self.language_servers.gone(conn);
+        // a process is waited for at its end, never on this thread
+        let ended = self.colours.gone(conn);
+        annall::done(
+            saman::spawn_thread("colours-end", move |_b| drop(ended)),
+            "the end of a connection's colour processes",
+        );
     }
 
     /// EVENT with DATA to every subscribed connection: queued for each before any is written (a queue never waits),
@@ -973,11 +982,25 @@ impl Front {
                 return;
             }
             Err(ErrorAnswerOrDrop::Drop(why)) => {
-                tracing::info!(conn = s.conn, "dropped {why}");
+                // a line of the colours holds text of a file: its length is all that is kept of it
+                if text.contains("colours/") {
+                    tracing::info!(conn = s.conn, "dropped a line of {} bytes", text.len());
+                } else {
+                    tracing::info!(conn = s.conn, "dropped {why}");
+                }
                 return;
             }
             Err(ErrorAnswerOrDrop::Refused(r)) => {
-                self.refused(s.conn, s.class, r.method.as_deref(), &r.error);
+                let method = r.method.as_deref();
+                if method.is_some_and(|m| m.starts_with("colours/")) {
+                    let kept = Error::new(
+                        r.error.code,
+                        format!("a line of {} bytes that was refused", text.len()),
+                    );
+                    self.refused(s.conn, s.class, method, &kept);
+                } else {
+                    self.refused(s.conn, s.class, method, &r.error);
+                }
                 if let Some(id) = r.id {
                     out.push(answer_line(
                         s.conn,
@@ -1640,6 +1663,14 @@ impl Front {
                 let (conn, replaced) = (s.conn, s.replaced.clone());
                 arm!(
                     crate::language_servers::serve(self, conn, replaced, p)
+                        .await
+                        .unwrap_or_else(|_| unserved(method))
+                )
+            }
+            p @ (Params::ColoursOpen(_) | Params::ColoursRows(_) | Params::ColoursClose(_)) => {
+                let conn = s.conn;
+                arm!(
+                    crate::colours::serve(self, conn, p)
                         .await
                         .unwrap_or_else(|_| unserved(method))
                 )

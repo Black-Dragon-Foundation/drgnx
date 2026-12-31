@@ -61,6 +61,17 @@ pub struct Packs {
     shelf: Arc<crate::shelf::Shelf>,
 }
 
+impl Packs {
+    pub(crate) fn shelf(&self) -> &Arc<crate::shelf::Shelf> {
+        &self.shelf
+    }
+
+    /// The hub's environment, once it is open.
+    pub(crate) fn env(&self) -> Option<&Env> {
+        self.env.get()
+    }
+}
+
 /// The folders of the packs.
 #[derive(Clone)]
 struct Folders {
