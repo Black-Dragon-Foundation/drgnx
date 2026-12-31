@@ -395,12 +395,22 @@ The text that is taken out cannot come back. No conversation is deleted.
 
 When drgnx asks you about a step, it keeps the question with the command, your answer and its time, on your computer
 only. No agent can read it. A command with private text (a key, a password, the name of a private file, or a file
-that drgnx cannot judge) is not kept: the row says "a command with private text". The card on the screen shows you the
-full command in all cases.
+that drgnx cannot judge) is not kept: the row says "a command with private text". You still see the command: the hub
+holds it in memory until you answer. After a restart of the hub the command is gone, and you cannot allow the card;
+start the job again.
 
 After 30 days the command, the paths and the folder are removed; the answer and its time stay. `retention.answer-days`
 can make this longer, not shorter. When you delete a conversation, the same is removed from its questions at once. A
 copy of the store that was made before still has the text.
+
+drgnx counts these answers for one checkout, to help you with a rule:
+
+- **On the card** of a question: how many of your answers of the last 7 days the rule would have given. `Show` lists
+  the commands.
+- **In `Allowed without a question`**, the group "You say yes to these again and again": a command that you allowed
+  5 times or more in 7 days, with no no. `Allow in this project…` makes the rule; drgnx adds none by itself.
+- A command that you denied in the days that are kept is in no proposal.
+- **`Forget them…`** on the same page removes the commands of all these answers for this project.
 
 ## Running a scripted session
 

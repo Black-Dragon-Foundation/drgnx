@@ -43,6 +43,7 @@ mod cut_tests;
 mod gateway_host_tests;
 #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
 mod give_back_tests;
+mod graph_call;
 mod hosts;
 pub(crate) use hosts::DumpedQueue;
 pub(crate) mod index;
@@ -1181,6 +1182,9 @@ impl Front {
             Params::AgentsRulesCard(p) => arm!(self.rules_card(&caller, p).await.map(|r| json!(r))),
             Params::AgentsRulesAdd(p) => arm!(self.rules_add(&caller, p).await.map(|r| json!(r))),
             Params::AgentsRulesList(p) => arm!(self.rules_list(p).await.map(|r| json!(r))),
+            Params::AgentsRulesForget(p) => {
+                arm!(self.rules_forget(&caller, p).await.map(|r| json!(r)))
+            }
             Params::AgentsRulesRemove(p) => {
                 arm!(self.rules_remove(&caller, p).await.map(|r| json!(r)))
             }
@@ -1867,39 +1871,10 @@ impl Front {
             | Params::TasksFind(_)
             | Params::TasksOutline(_)
             | Params::TasksWrite(_)
-            | Params::TasksApprove(_)) => {
-                // a card's answer that moves a mirror tells it (`mirror-state`), broadcast once the method answered
-                let told: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-                let emit: stjorn::records::worker::Emit = {
-                    let told = told.clone();
-                    Arc::new(move |name: &str, body| {
-                        saman::lock(&told).push((name.to_owned(), body))
-                    })
-                };
-                let of_deny_list = matches!(p, Params::GraphPrivacy(_));
-                let answer = crate::graph::serve(
-                    &self.writer,
-                    &self.tools,
-                    stjorn::graph::Moves {
-                        emit: Some(&emit),
-                        lane: Some(self.core.records.lane()),
-                    },
-                    self.dirs.get(),
-                    &self.settings,
-                    &caller,
-                    p,
-                )
-                .await
-                .unwrap_or_else(|_| unserved(method));
-                // the user's answer comes when what they keep out is out of the open projects
-                if of_deny_list && answer.is_ok() {
-                    self.search.deny_followed().await;
-                }
-                for (name, body) in std::mem::take(&mut *saman::lock(&told)) {
-                    self.broadcast(&name, body);
-                }
-                arm!(answer)
-            }
+            | Params::TasksApprove(_)) => arm!(self.graph_call(&caller, p, method).await),
+            Params::CardsHidden(_) => Ok(json!(runstav::methods::coord::HiddenCards {
+                cards: self.core.matrix.held_commands(&self.writer).await,
+            })),
             // the coordination writes
             p @ (Params::MessagesSend(_)
             | Params::MessagesMark(_)
@@ -1911,6 +1886,7 @@ impl Front {
             ),
         };
         if let (Some(card), Ok(_)) = (settled, &result) {
+            self.core.matrix.forget_command(card);
             Box::pin(async {
                 self.core.agents.card_settled(card).await;
                 if let Some(me) = self.tool_hub.front() {

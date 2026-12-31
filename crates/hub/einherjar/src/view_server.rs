@@ -243,6 +243,23 @@ impl ViewServer {
     }
 }
 
+/// The input of PROCESS closes, it is waited for, and what is mounted on AT goes.
+async fn end_process(process: Process, at: PathBuf, path: Option<OsString>) {
+    let Process {
+        mut child,
+        orders,
+        said,
+    } = process;
+    drop(orders);
+    drop(said);
+    annall::done(
+        child.wait_deadline(ANSWER).await,
+        "the private view's process",
+    );
+    let removed = crate::clock::blocking(move |b| remove(b, &at, path)).await;
+    annall::done(removed, "the private view's folder");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,21 +337,4 @@ mod tests {
         })
         .unwrap();
     }
-}
-
-/// The input of PROCESS closes, it is waited for, and what is mounted on AT goes.
-async fn end_process(process: Process, at: PathBuf, path: Option<OsString>) {
-    let Process {
-        mut child,
-        orders,
-        said,
-    } = process;
-    drop(orders);
-    drop(said);
-    annall::done(
-        child.wait_deadline(ANSWER).await,
-        "the private view's process",
-    );
-    let removed = crate::clock::blocking(move |b| remove(b, &at, path)).await;
-    annall::done(removed, "the private view's folder");
 }

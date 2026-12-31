@@ -2626,7 +2626,7 @@ too, and `drgnx methods --markdown` prints it. A row with no word is read as `ne
 is decoded or forwarded to a service (`dispatch::prelude_judged`). The answers are `cards/settle`, `agents/permission`, `pair/answer`, the two answers about a setting
 (`settings/confirm`, `config/settings-confirm`), and those of a job that settle one of its cards (`job/approve`,
 `job/card`, `job/reply`, `job/resume`). A `never` method is refused to a program of an
-agent when it is `tasks/approve` or `agents/rules/add`, `list`, `remove` or `restore`, or when the setting
+agent when it is `tasks/approve` or `agents/rules/add`, `list`, `remove`, `restore` or `forget`, or when the setting
 `agents.programs` is `refuse` and the row names its place in the editor. A row with no place is only counted, and
 `test/conformance/no-place.txt` lists these rows: the list only gets shorter. A count is one line of the agent hook's
 count file, with the method and no argument; `drgnx agents hook stats` shows the sums. The refusal names the act, the

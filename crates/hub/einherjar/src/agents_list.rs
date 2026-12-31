@@ -945,6 +945,15 @@ async fn erase(front: &dyn Host, sid: &str) -> Result<(), Error> {
         .map_err(internal)?
         .map_err(internal)?;
     crate::session::retire_grants(&front.writer().db, sid).await;
+    // the answers of the conversation keep no command
+    let session = sid.to_owned();
+    front
+        .writer()
+        .write(&crate::runner::user(), "cards/empty", move |tx| {
+            norn::write::cards::card_empty_session(tx, &session)
+        })
+        .await
+        .map_err(internal)?;
     store::delete_session(db, sid).await.map_err(internal)
 }
 

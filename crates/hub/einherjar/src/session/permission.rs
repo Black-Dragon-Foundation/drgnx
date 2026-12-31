@@ -424,8 +424,11 @@ impl Session {
                     return;
                 }
             }
+            let (hidden, place) = s.kept_of(&question, call.as_ref()).await;
             let ctx = ActionCtx {
                 facts,
+                hidden,
+                place,
                 ..ActionCtx::of_session(&s.scopes, &s.id)
             };
             let gate = s
@@ -804,7 +807,11 @@ impl Session {
         let settled = self
             .writer
             .write(&crate::runner::user(), "cards/settle", move |tx| {
-                norn::write::cards::card_settle(tx, card, choice, at)
+                let settled = norn::write::cards::card_settle(tx, card, choice, at)?;
+                if settled && by_rule {
+                    norn::write::cards::card_by_rule(tx, card)?;
+                }
+                Ok(settled)
             })
             .await;
         if let Err(e) = settled {

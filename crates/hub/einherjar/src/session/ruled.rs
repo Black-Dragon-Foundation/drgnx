@@ -195,6 +195,51 @@ impl Session {
         })
     }
 
+    /// What the row of the card for Q may keep: whether the command of CALL has private text, and where it was asked
+    /// (none for a step that is no command in a project).
+    pub(super) async fn kept_of(
+        &self,
+        q: &Question,
+        call: Option<&Value>,
+    ) -> (bool, Option<Value>) {
+        // the whole command as sent: the facts' copy is bounded
+        let command = call
+            .and_then(|t| t.pointer("/rawInput/command").or_else(|| t.get("title")))
+            .and_then(Value::as_str);
+        let paths = q.facts.paths.iter().map(|p| p.as_str().to_owned());
+        let texts: Vec<String> = command
+            .map(str::to_owned)
+            .into_iter()
+            .chain(paths)
+            .collect();
+        if texts.is_empty() {
+            return (false, None);
+        }
+        let secret = command.is_some_and(|c| runstav::secrets::looks_like_secret(c).is_some());
+        let hidden = secret
+            || crate::private_entry::names_private(
+                self.front().as_deref(),
+                self.cwd.clone(),
+                texts,
+            )
+            .await;
+        if q.step.kind != "execute" {
+            return (hidden, None);
+        }
+        let folder = self.command_in(q).ok().map(|(_, folder)| folder);
+        let at = folder.clone().unwrap_or_else(|| self.cwd.clone());
+        let place = match rules::bound(&self.writer.db, &at).await {
+            Ok(bound) => bound.map(
+                |b| json!({"project": b.project, "checkout": b.checkout.path, "folder": folder}),
+            ),
+            Err(e) => {
+                tracing::debug!(session = %self.id, "a card names no place: {e:?}");
+                None
+            }
+        };
+        (hidden, place)
+    }
+
     /// The rules IDS of the project in words, as the line under the step says them.
     pub(super) async fn rule_names(&self, ids: &[String]) -> Vec<String> {
         let ids = ids.to_vec();
@@ -389,9 +434,12 @@ impl Session {
             return Ok(card::off("This folder is not a checkout of a project."));
         };
         let kept = rules::kept_anywhere(&self.writer.db, &bound).await?;
+        let days = self.settings.current().loaded.values.retention.answer_days;
+        let past = rules::past::of_store(&self.writer.db, &bound, days).await?;
         let trusted = self.cwd_trusted().await;
         crate::clock::blocking(move |b| {
-            let kept = card::Rules::part(kept, &bound);
+            let mut kept = card::Rules::part(kept, &bound);
+            kept.past = past;
             match (command, change) {
                 (Some(command), _) => {
                     card::of_command(b, &bound, &command, (trusted, reach), &listed, &kept)

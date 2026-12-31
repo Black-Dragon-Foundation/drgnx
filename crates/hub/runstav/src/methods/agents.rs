@@ -674,6 +674,14 @@ pub struct RuleCard {
     pub before: Option<String>,
     /// What `agents/rules/add` takes as `seen`.
     pub seen: String,
+    /// How many questions about a command the user answered in this checkout in the last 7 days, and how many of them
+    /// the rules of this card would have answered; and those commands, the newest first.
+    #[serde(default)]
+    pub asked: u32,
+    #[serde(default)]
+    pub covered: u32,
+    #[serde(default)]
+    pub commands: Vec<String>,
 }
 
 /// A rule of a project.
@@ -730,6 +738,27 @@ pub struct RuleList {
     pub rules: Vec<ProjectRule>,
     /// The ids of the rules that this call made.
     pub added: Vec<String>,
+    /// Commands that the user said yes to again and again, which no rule answers.
+    #[serde(default)]
+    pub again: Vec<RuleAgain>,
+    /// How many answers of the last 30 days the hub holds for this checkout (`agents/rules/forget` empties them).
+    #[serde(default)]
+    pub answers: u32,
+    /// The days that the hub keeps them (`retention.answer-days`, 30 or more).
+    #[serde(default)]
+    pub days: u32,
+}
+
+/// A command that the user said yes to at least 5 times, and never no, in the last 7 days.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleAgain {
+    /// What `agents/rules/add` takes as `command`.
+    pub command: String,
+    pub times: u32,
+    /// The fixed words of the rule that a yes would give, and what can change in words.
+    pub chips: Vec<String>,
+    pub holes: Vec<String>,
 }
 
 /// Whether the agent has a rule of its own left after a revoke. `cleared`: none, which is so of each grant now, as the
@@ -1573,6 +1602,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false, program: Never at "the rules of the project",
             doc: "the rules that the user gave in this checkout; only the user reads them",
+        ),
+        method!(
+            "agents/rules/forget", AgentsRulesForget(RuleFolder) -> RuleList,
+            size: Small,
+            classes: [User], writes: true, program: Never at "the rules of the project",
+            doc: "the answers that the hub holds of the project keep no command; the rules stay; only the user forgets them",
         ),
         method!(
             "agents/rules/remove", AgentsRulesRemove(ById) -> bool,

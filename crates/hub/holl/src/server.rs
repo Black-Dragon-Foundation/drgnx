@@ -904,6 +904,16 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             Err(e) => tracing::warn!("matrix cards of an earlier hub not withdrawn: {e:?}"),
         }
     }
+    // the commands that a card shows and its row does not keep go as soon as their card is no longer open
+    let (of, mut commits) = (Arc::downgrade(&front), front.writer.signals.watch_commits());
+    crate::clock::spawn("server:held-commands", async move {
+        while commits.changed().await.is_ok() {
+            let Some(front) = of.upgrade() else {
+                break;
+            };
+            front.core.matrix.held_commands(&front.writer).await;
+        }
+    });
     // a settings card settled before a crash cut its follow-up short is finished now (its proposal, or its failure)
     let finished =
         stjorn::graph::follow_ups::on_start(&front.writer, Some(front.tools.as_ref())).await;

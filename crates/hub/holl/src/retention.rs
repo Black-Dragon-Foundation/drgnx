@@ -30,6 +30,7 @@ pub(crate) fn work_bounds(r: &Retention) -> work_rt::Bounds {
         step_days: r.step_days,
         spend_days: r.spend_days,
         message_days: r.message_days,
+        answer_days: r.answer_days,
     }
 }
 

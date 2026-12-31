@@ -243,7 +243,6 @@ impl gleipnir::view::Rule for Names {
 fn a_chat_searches_the_whole_project_and_gets_no_private_text() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        let env = fx.env();
         let put = |rel: &str, text: &str| eitri::fs::write(b, fx.p(rel), text).unwrap();
         put("wt/ok.txt", "plain text\n");
         put("wt/.env", "MADE_UP=1\n");

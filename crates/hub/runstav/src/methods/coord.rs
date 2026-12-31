@@ -251,6 +251,24 @@ pub struct RetractParams {
     pub id: u64,
 }
 
+/// The title words of a card whose command has private text: its row keeps no command (`stjorn/src/matrix_gate.rs`).
+pub const PRIVATE_COMMAND: &str = "a command with private text";
+
+/// The command of one open card, which its row does not keep.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HiddenCard {
+    pub card: u64,
+    pub command: String,
+}
+
+/// `cards/hidden`'s answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HiddenCards {
+    pub cards: Vec<HiddenCard>,
+}
+
 /// `messages/retract`'s answer: taken back only while it was still queued; else the status it had.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -278,6 +296,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: true, program: Answer,
             doc: "an open card settled with a choice, once (drgnx-coord-card-settle)",
+        ),
+        method!(
+            "cards/hidden", CardsHidden(Empty) -> HiddenCards,
+            size: Small,
+            classes: [User], writes: false, program: Never at "the cards that wait",
+            doc: "the commands of the open cards whose rows keep none, held in the hub's memory only",
         ),
         method!(
             "messages/send", MessagesSend(SendParams) -> SendResult,

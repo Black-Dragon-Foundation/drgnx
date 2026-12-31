@@ -62,6 +62,7 @@
     "retention.disk-evictions-days",
     "retention.disk-evictions-rows",
     "retention.event-days",
+    "retention.answer-days",
     "retention.event-rows",
     "retention.graph-event-days",
     "retention.job-check-days",

@@ -987,6 +987,7 @@ fn a_recorded_python_run_is_forked_end_to_end() {
                     Some(eykt::snapshot::Checkpoints::unguarded(
                         d.path().join("checkpoints"),
                     )),
+                    norn::deny::SharedDeny::empty(),
                 )),
                 Arc::new(Sealed {
                     env,

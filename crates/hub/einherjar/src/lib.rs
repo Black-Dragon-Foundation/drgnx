@@ -64,6 +64,7 @@ pub mod pair;
 pub mod past;
 pub mod port;
 mod private_entry;
+pub use private_entry::names_private_file;
 pub mod probe;
 pub mod rewind;
 pub mod rules;

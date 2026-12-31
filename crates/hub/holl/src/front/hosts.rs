@@ -1243,6 +1243,19 @@ impl leidangr::host::Host for Front {
                     serde_json::json!({"command": facts.command, "paths": paths}),
                 )
                 .unwrap_or_default();
+                // the card's row keeps no text that nobody judged: the job's folder is where its words name files
+                let texts: Vec<String> = facts
+                    .command
+                    .iter()
+                    .cloned()
+                    .chain(paths.iter().map(|p| p.to_string()))
+                    .collect();
+                ctx.question = (!facts.question.is_empty())
+                    .then(|| (facts.question.clone(), facts.start.clone()));
+                ctx.hidden = match facts.paths.first() {
+                    Some(root) => einherjar::names_private_file(self, root.clone(), texts).await,
+                    None => true,
+                };
             }
             Ok(
                 match self
@@ -1442,5 +1455,67 @@ mod tests {
             drop(tx);
             assert_eq!(ends.next().await.map(|d| d.id), Err(EndsGap::Closed));
         });
+    }
+
+    /// The card of a job that names a private file keeps its kind and its answer, and no name of the file. The word check
+    /// sees nothing in this command: git ignores the folder, which only the file judge knows.
+    #[test]
+    fn a_job_card_that_names_a_private_file_keeps_no_name_of_it() {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let f = crate::runner::graph_plan_tests::front(d.path()).await;
+            let root = d.path().join("alpha");
+            eitri::fs::create_dir_async(&root).await.unwrap();
+            let ok = crate::proc::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status_async()
+                .await
+                .unwrap();
+            assert!(ok.success());
+            eitri::fs::create_dir_async(&root.join("payroll"))
+                .await
+                .unwrap();
+            let ignore = root.join(".gitignore");
+            crate::clock::blocking(move |b| eitri::fs::write(b, &ignore, b"payroll/\n"))
+                .await
+                .unwrap()
+                .unwrap();
+            let call = crate::call::Open::new(&crate::dispatch::Caller {
+                class: runstav::registry::Class::Agent,
+                sid: Some("s1".into()),
+                job: None,
+                conn_id: 1,
+            });
+            let facts = Facts {
+                command: Some("cat payroll/plans.txt".into()),
+                paths: vec![root.clone()],
+                ..Facts::default()
+            };
+            let verdict =
+                leidangr::host::Host::judge(&f, &call, norn::matrix::Action::Network, facts)
+                    .await
+                    .unwrap();
+            assert!(matches!(verdict, Verdict::Ask { .. }), "not asked");
+            let kept: String = f
+                .writer
+                .db
+                .read(|c| {
+                    Ok(c.query_row(
+                        "select coalesce((select group_concat(coalesce(title, '') || coalesce(data, '')) \
+                         from card), '') || coalesce((select group_concat(coalesce(summary, '') || \
+                         coalesce(data, '')) from event), '')",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .await
+                .unwrap();
+            assert!(kept.contains("a command with private text"), "{kept}");
+            for name in ["payroll", "plans"] {
+                assert!(!kept.contains(name), "{name}: {kept}");
+            }
+            f.end_now().await;
+        })
     }
 }
