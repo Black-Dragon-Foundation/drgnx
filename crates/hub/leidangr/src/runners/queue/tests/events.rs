@@ -46,6 +46,69 @@ fn ready_with(
     });
 }
 
+// [D] pure: while jobs run, a runner's free memory and its pull move with each look. With no job waiting, ten such states
+// ask for no plan; with one waiting, a move inside one step asks for none, and a move past it asks for one. A move inside
+// one step that reaches what a waiting job needs asks for a plan at once
+#[test]
+fn free_memory_that_moves_is_no_plan_until_a_step_or_a_waiting_jobs_need() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            q.submit_on_owner(job("runs", Priority::P3, 64), 101);
+            q.tick(101);
+            assert_eq!(
+                q.row_on_owner("runs").unwrap().machine.as_deref(),
+                Some("r1")
+            );
+            let say =
+                |free: i64, now: u64| say_state(&q, "r1", now, false, None, |s| s.free_mib = free);
+            say(5000, 102);
+            q.batch_end(102);
+            let plans = (0..10)
+                .filter(|i| {
+                    say(5000 - i * 90, 103);
+                    q.batch_end(103).is_some()
+                })
+                .count();
+            assert_eq!(plans, 0, "nothing waits for the memory");
+            q.submit_on_owner(job("waits", Priority::P3, 90_000), 104);
+            q.tick(104);
+            say(5100, 105);
+            q.batch_end(105);
+            say(5000, 106);
+            assert!(q.batch_end(106).is_none(), "the same step of memory");
+            say(4000, 107);
+            assert!(
+                q.batch_end(107).is_some(),
+                "less memory for the waiting job"
+            );
+            q.submit_on_owner(job("near", Priority::P2, 6000), 108);
+            q.tick(108);
+            let need = q.core(|st| {
+                let crate::runners::job::Phase::Ready {
+                    why: crate::runners::job::Why::Machines(each),
+                    ..
+                } = st.job("near").unwrap().phase.clone()
+                else {
+                    panic!("it waits");
+                };
+                each.iter()
+                    .find_map(|r| match r.reason {
+                        forseti::WaitReason::NoRoom { need_mib, .. } => Some(need_mib as i64),
+                        _ => None,
+                    })
+                    .expect("it waits for memory")
+            });
+            say(need - 1, 109);
+            q.batch_end(109);
+            say(need, 110);
+            assert!(q.batch_end(110).is_some(), "one MiB more reaches the need");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a `ready` that changes only what a view reads (the memory figure, the time of its sample) asks for no pass; one
 // that changes a slot, an image or the battery asks for one
 #[test]
