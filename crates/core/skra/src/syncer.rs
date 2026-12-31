@@ -28,9 +28,20 @@ pub(crate) enum Job {
     Start { seg: Arc<Inner>, first: Made },
     /// Everything queued before this is on disk: answer.
     Flush { reply: Sender<()> },
+    /// Nothing that is queued after this is written until a flush is asked for: for a test.
+    HoldUntilFlush,
 }
-/// Waits until everything queued before this call is written.
-pub(crate) fn flush(b: &saman::Blocking) -> villa::Result<()> {
+
+/// The writer thread writes nothing that is queued from here on until someone asks for a flush: for a test.
+#[doc(hidden)]
+pub fn hold_writes_until_flush() -> villa::Result<()> {
+    queue()?
+        .send(Job::HoldUntilFlush)
+        .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))
+}
+
+/// Waits until everything queued before this call, by any writer of this process, is written.
+pub fn flush(b: &saman::Blocking) -> villa::Result<()> {
     let stopped = || villa::Error::unavailable("the log's writer thread has stopped");
     let (tx, rx) = std::sync::mpsc::channel();
     queue()?
@@ -62,20 +73,28 @@ fn run(b: &saman::Blocking, rx: Receiver<Job>) {
         let started = stund::real::Instant::now();
         let mut flush = is_flush(&first);
         let mut writes = usize::from(!flush);
+        let mut held = matches!(first, Job::HoldUntilFlush);
         let mut batch = vec![first];
-        while writes < BATCH && !flush {
-            let left = BATCH_WAIT.saturating_sub(started.elapsed());
-            if left.is_zero() {
-                break;
-            }
-            match saman::recv_timeout(b, &rx, left) {
-                Ok(j) => {
-                    flush = is_flush(&j);
-                    writes += usize::from(!flush);
-                    batch.push(j);
+        while !flush && (held || writes < BATCH) {
+            let j = if held {
+                match saman::recv(b, &rx) {
+                    Ok(j) => j,
+                    Err(_) => break,
                 }
-                Err(_) => break,
-            }
+            } else {
+                let left = BATCH_WAIT.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    break;
+                }
+                match saman::recv_timeout(b, &rx, left) {
+                    Ok(j) => j,
+                    Err(_) => break,
+                }
+            };
+            flush = is_flush(&j);
+            held |= matches!(j, Job::HoldUntilFlush);
+            writes += usize::from(!flush);
+            batch.push(j);
         }
         process(b, batch);
     }
@@ -104,6 +123,7 @@ fn process(b: &saman::Blocking, batch: Vec<Job>) {
                 commit(b, &mut pending);
                 saman::delivered(reply.send(()), "a log flush's waiter");
             }
+            Job::HoldUntilFlush => {}
         }
     }
     commit(b, &mut pending);

@@ -43,4 +43,4 @@ pub use kept::{KeptBase, KeptHead, KeptId, KeptList, KeptText, KeptWithText, Why
 pub use open::{Opened, open_document};
 pub use segment::{Records, Segment, Told, Trouble, refuse_writes_under};
 pub use step::{Caret, Made, Step, StepEdit, StepKind};
-pub use syncer::{BATCH, BATCH_WAIT};
+pub use syncer::{BATCH, BATCH_WAIT, flush as flush_queued, hold_writes_until_flush};
