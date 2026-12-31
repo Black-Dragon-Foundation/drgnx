@@ -26,11 +26,10 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 pub const TOP: usize = 8;
 
-/// How long the watchdog waits for the thread to run the handler (on the real clock). The first walk of the unwinder
-/// searches the tables of the binary, which takes seconds on a loaded machine; a thread that answers ends the wait at
-/// once, and only a run that asked for a stall file gets here.
+/// How long the watchdog waits for the thread to run the handler (on the real clock). Short, because [`prepare`] made the
+/// unwinder's set-up and first walk when the watchdog started; a thread that answers ends the wait at once.
 #[cfg(target_os = "linux")]
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_millis(200);
 
 /// The most raw addresses the handler keeps: the handler's own frames come first and are dropped.
 #[cfg(target_os = "linux")]
@@ -154,8 +153,9 @@ mod linux {
                     libc::sigemptyset(&mut action.sa_mask);
                     libc::sigaction(SIGNAL, &action, std::ptr::null_mut())
                 };
-                // the unwinder's one-time set-up runs here, outside any handler
-                backtrace::trace(|_| false);
+                // one whole walk outside any handler, when the watchdog starts: the unwinder's one-time set-up runs and
+                // the pages of its tables that a walk reads are in memory before there is a stall to look at
+                backtrace::trace(|_| true);
                 (rc != 0).then(|| {
                     format!(
                         "no frames (the signal handler was not installed: {})",
@@ -208,6 +208,13 @@ mod linux {
         all.into_iter().skip(skip).take(TOP).collect()
     }
 
+    /// Install the handler and walk once, ahead of the first stall.
+    pub fn prepare() {
+        if let Err(why) = install() {
+            tracing::debug!("stall frames: {why}");
+        }
+    }
+
     pub fn top(_b: &saman::Blocking, tid: i64) -> String {
         if let Err(why) = install() {
             return why;
@@ -248,6 +255,12 @@ mod linux {
         STATE.store(IDLE, Ordering::Release);
         names.join(" <- ")
     }
+}
+
+/// Make ready for a capture: the watchdog calls it as it starts (nothing off Linux).
+pub fn prepare() {
+    #[cfg(target_os = "linux")]
+    linux::prepare();
 }
 
 /// The text of the top frames of thread TID (a kernel thread id of this process), innermost first, joined with ` <- `;

@@ -338,6 +338,9 @@ fn start_to(
         "ratatoskr-stall",
         move || stopped.store(true, Ordering::Relaxed),
         move |b| {
+            if frames {
+                self::frames::prepare();
+            }
             // since when the stall being reported began
             let mut stalled: Option<stund::real::Instant> = None;
             // the episode of late: the one place that counts looks and tells each cause once
