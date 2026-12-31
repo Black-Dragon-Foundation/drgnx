@@ -2221,8 +2221,8 @@ group = "Editor"
 reach = "app"
 words = "caret"
 kind = "bool"
-default = false
-doc = "The cursor goes on and off while you do not type. Off, an editor that nobody uses wakes for nothing."
+default = true
+doc = "The cursor goes on and off while you do not type, unless your desktop asks for less motion. Off, an editor that nobody uses wakes for nothing."
 
 [[setting]]
 name = "editor.cursor.blink-time"

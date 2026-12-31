@@ -128,6 +128,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // plan has the model from the frame after it came
     let mut plan = glitnir::plan::Plan::new(glitnir::plan::CostModel::default(), clock.clone());
     drop(app.start_render_model(stig::state().to_path_buf(), pool.clone())?);
+    app.follow_less_motion(&pool);
     let mut mode = crate::raster::gpu_mode(app.settings());
     plan.set_mode(mode);
     let raster = start_step("the raster", || {

@@ -132,6 +132,8 @@ pub enum Msg {
         number: u64,
         answer: Box<skel::dialog::Answer>,
     },
+    /// Whether the desktop asks for less motion (`skel::less_motion`).
+    LessMotion(bool),
     /// A new file was made for window WINDOW, and opens in it.
     Created {
         window: u64,

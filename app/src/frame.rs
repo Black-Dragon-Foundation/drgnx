@@ -271,6 +271,8 @@ pub struct App {
     pub(crate) key_profile: &'static str,
     /// The values of the settings that were fixed numbers.
     pub(crate) fixed: crate::fixed::Fixed,
+    /// Whether the desktop asks for less motion, as it said last ([`App::less_motion_told`] writes it).
+    less_motion: bool,
     /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
     pub(crate) keys_in: Vec<(u64, Input)>,
     /// The first keys of a chord of two or more, and the window that got them: the next key ends it or goes on with it.
@@ -622,6 +624,7 @@ impl App {
             keys_in: Vec::new(),
             chord: (0, lykill::Session::new(fixed.chord_wait)),
             fixed,
+            less_motion: false,
             text_inputs: BTreeMap::new(),
             windows: BTreeMap::new(),
             commits: 0,
@@ -1174,6 +1177,7 @@ impl App {
                     number,
                     answer,
                 } => shown |= self.chosen(*window, *number, answer) != Changed::Nothing,
+                Msg::LessMotion(less) => shown |= self.less_motion_told(*less),
                 // the file is made; a window that closed meanwhile opens nothing
                 Msg::Created { window, .. } if !self.windows.contains_key(window) => {}
                 Msg::Created { window, path } => {
@@ -1276,7 +1280,7 @@ impl App {
         let f = &self.fixed;
         let rules = mynd::Rules {
             line_numbers: f.line_numbers,
-            cursor_blinks: f.cursor_blinks,
+            cursor_blinks: self.cursor_blinks(),
             blink_time: f.blink_time,
             cursor_width: f.cursor_width,
             cursors_most: f.cursors_most,
@@ -1312,6 +1316,32 @@ impl App {
         self.remake_compares();
         self.take_limits();
         Ok(true)
+    }
+
+    /// Follow the desktop's ask for less motion on POOL: each change wakes the UI thread.
+    pub(crate) fn follow_less_motion(&self, pool: &saman::Executor) {
+        let post = self.post.clone();
+        pool.spawn("app:less-motion", async move {
+            skel::less_motion::follow(move |less| post.send(Msg::LessMotion(less))).await;
+        })
+        .detach("it ends with the desktop's portal or with the editor");
+    }
+
+    /// The desktop asks for less motion, or no longer does; whether the windows are to be drawn again.
+    #[doc(hidden)]
+    pub fn less_motion_told(&mut self, less: bool) -> bool {
+        if self.less_motion == less {
+            return false;
+        }
+        self.less_motion = less;
+        self.give_rules();
+        true
+    }
+
+    /// Whether a cursor blinks: the setting says so and the desktop does not ask for less motion.
+    #[doc(hidden)]
+    pub fn cursor_blinks(&self) -> bool {
+        self.fixed.cursor_blinks && !self.less_motion
     }
 
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.

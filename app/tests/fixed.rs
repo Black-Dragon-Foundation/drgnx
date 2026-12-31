@@ -51,15 +51,21 @@ fn set(app: &mut App, b: &saman::Blocking, key: &str, value: Value) {
 #[test]
 fn every_new_key_ships_with_the_value_of_before() {
     saman::entry(|b| {
-        let app = App::new(b).unwrap();
+        let mut app = App::new(b).unwrap();
         let s = app.settings();
         for (key, was, _) in KEYS {
             let now = s.get::<i64>(key).unwrap();
             assert_eq!(now.unsigned_abs(), was, "{key}");
         }
         assert!(s.get::<bool>("editor.line-numbers").unwrap());
-        // the approved cursor does not blink
-        assert!(!s.get::<bool>("editor.cursor.blink").unwrap());
+        // the approved page has the blink on
+        assert!(s.get::<bool>("editor.cursor.blink").unwrap());
+        // the desktop's ask for less motion wins over the setting, and ends with it
+        assert!(app.cursor_blinks());
+        assert!(app.less_motion_told(true));
+        assert!(!app.cursor_blinks());
+        assert!(app.less_motion_told(false));
+        assert!(app.cursor_blinks());
     })
     .unwrap();
 }
