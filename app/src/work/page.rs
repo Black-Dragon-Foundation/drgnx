@@ -393,7 +393,7 @@ fn detail(ui: &mut Ui, core: Core, key: u64, wide: bool) {
             ui.switch(
                 move |r| it.card(r),
                 |ui, Keep(card)| {
-                    let block = ui.label(&card.title);
+                    let mut block = ui.label(&card.title);
                     if card.level > 0 {
                         block.style(Style::LabelStrong);
                     } else {
