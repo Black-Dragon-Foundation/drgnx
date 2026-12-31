@@ -31,7 +31,7 @@ fn row(id: &str, title: &str, labels: &[&str]) -> OutlineRow {
 }
 
 /// The hub's tasks are the one task ID, named TITLE.
-fn outline(t: &mut Bench<'_>, id: &str, title: &str) {
+fn hub_tasks(t: &mut Bench<'_>, id: &str, title: &str) {
     let answer = OutlineAnswer {
         version: 1,
         rows: Capped::new(vec![row(id, title, &[])]).0,
@@ -62,7 +62,7 @@ fn restarts(t: Bench<'_>) -> Bench<'_> {
 fn a_work_tab_comes_back_after_a_restart_and_says_that_its_task_is_gone() {
     saman::entry(|b| {
         let mut t = Bench::start(b, WIDE, &[]);
-        outline(&mut t, "task:a", "Release two");
+        hub_tasks(&mut t, "task:a", "Release two");
         t.press(1, "work.open");
         t.until("the task", |app| app.window_text(1).contains("Release two"));
         t.press(1, "work.next");
@@ -71,7 +71,7 @@ fn a_work_tab_comes_back_after_a_restart_and_says_that_its_task_is_gone() {
             app.window_text(1).contains("Release two")
         });
         assert!(!t.app.window_text(1).contains("is gone"));
-        outline(&mut t, "task:b", "Release three");
+        hub_tasks(&mut t, "task:b", "Release three");
         let mut t = restarts(t);
         t.until("that the task is gone", |app| {
             let text = app.window_text(1);
