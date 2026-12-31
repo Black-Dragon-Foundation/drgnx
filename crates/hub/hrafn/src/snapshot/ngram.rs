@@ -4,6 +4,10 @@
 //! - **A batch's blobs are one segment** ([`write_segment`]): `ngram_blob` rows (their ids ascend), and per gram one
 //!   `ngram_post` row with its count `n` and its delta-encoded ids; the `wild` blobs are the gram [`WILD`]. The total of
 //!   indexed blobs (`meta` `ngram_total`) moves in the same transaction, so a plan reads it, never counts.
+//! - **A small write's blobs are fresh** (fewer than [`FRESH`], a save most often): each is one `ngram_fresh` row with
+//!   all its grams and `ngram_blob.seg` 0, so it writes a few rows. A plan takes every fresh blob as a candidate. When
+//!   [`FRESH`] are there, the merger writes them as one segment, in steps, through a `building` segment with no inputs
+//!   (its `blobs` column holds the last id it takes), and the swap moves them there. The ids stay, so no epoch moves.
 //! - **A merge is steps** ([`merge_step`]), each one transaction: `begin` picks segments of one size tier and makes a
 //!   `building` segment (no query reads it); each `chunk` copies the next grams of the inputs into it, dropping the ids
 //!   of blobs no file names, and deleting those blobs' rows in the same transaction (so a blob that comes back is indexed
@@ -11,13 +15,15 @@
 //!   `dropped`; later chunks delete the dropped segments' rows. No epoch moves: a merge changes no answer.
 
 use crate::ngram::Grams;
-use crate::ngram::merge::MergeStep;
+use crate::ngram::merge::{FRESH, MergeStep};
 use crate::ngram::seg::{META_TOTAL, WILD, decode, encode, total_of};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// This many segments of one size tier are merged into one.
 pub(crate) const FANOUT: usize = 8;
+/// The most fresh blobs that one segment takes, so that a step reads few rows.
+const FLUSH_MOST: usize = 96;
 /// A merge's cursor before its first gram (real grams are not negative; the wild gram is -1).
 const START: i64 = -2;
 /// A merge's cursor once every gram of its inputs is copied.
@@ -59,6 +65,19 @@ pub(crate) fn write_segment(c: &Connection, items: &[(&str, &Grams)]) -> urdr::R
     if fresh.is_empty() {
         return Ok(());
     }
+    if fresh.len() < FRESH {
+        let mut add = c.prepare("insert into ngram_blob(blob, seg) values (?1, 0)")?;
+        let mut keep = c.prepare("insert into ngram_fresh(id, wild, grams) values (?1, ?2, ?3)")?;
+        for (blob, grams) in &fresh {
+            add.execute([blob])?;
+            keep.execute(params![
+                c.last_insert_rowid(),
+                grams.wild,
+                encode(&grams.keys)
+            ])?;
+        }
+        return bump_total(c, fresh.len() as i64);
+    }
     c.execute(
         "insert into ngram_seg(state, blobs) values ('live', ?1)",
         [fresh.len() as i64],
@@ -87,7 +106,9 @@ pub(crate) fn write_segment(c: &Connection, items: &[(&str, &Grams)]) -> urdr::R
 
 /// Every segment, blob and posting gone.
 pub(crate) fn clear(c: &Connection) -> urdr::Result<()> {
-    c.execute_batch("delete from ngram_post; delete from ngram_blob; delete from ngram_seg")?;
+    c.execute_batch(
+        "delete from ngram_post; delete from ngram_blob; delete from ngram_seg; delete from ngram_fresh",
+    )?;
     c.execute(
         "insert or replace into meta(key, value) values (?1, '0')",
         [META_TOTAL],
@@ -129,6 +150,8 @@ fn alive(
             if !named {
                 c.prepare("delete from ngram_blob where id = ?1")?
                     .execute([id])?;
+                c.prepare("delete from ngram_fresh where id = ?1")?
+                    .execute([id])?;
                 *gone += 1;
             }
             named
@@ -139,7 +162,7 @@ fn alive(
 }
 
 /// One step of the merge, in the caller's transaction: CHUNK is how many grams of each input one chunk reads.
-pub(crate) fn merge_step(c: &Connection, chunk: usize) -> urdr::Result<MergeStep> {
+pub(crate) fn merge_step(c: &Connection, chunk: usize, fresh: usize) -> urdr::Result<MergeStep> {
     let building: Option<(i64, Option<i64>)> = c
         .prepare("select id, cursor from ngram_seg where state = 'building' limit 1")?
         .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -158,7 +181,119 @@ pub(crate) fn merge_step(c: &Connection, chunk: usize) -> urdr::Result<MergeStep
         sweep_dropped(c, seg, chunk)?;
         return Ok(MergeStep::Chunk);
     }
-    begin(c)
+    match begin_flush(c, fresh)? {
+        Some(step) => Ok(step),
+        None => begin(c),
+    }
+}
+
+/// A `building` segment for the fresh blobs, when FRESH of them are there and three quarters of that count have a file
+/// still (those that have none are gone).
+fn begin_flush(c: &Connection, fresh: usize) -> urdr::Result<Option<MergeStep>> {
+    let count: i64 = c
+        .prepare("select count(*) from ngram_fresh")?
+        .query_row([], |r| r.get(0))?;
+    if count < fresh as i64 {
+        return Ok(None);
+    }
+    let ids: Vec<u32> = c
+        .prepare("select id from ngram_fresh order by id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let (mut memo, mut gone) = (HashMap::new(), 0i64);
+    let mut named = Vec::with_capacity(ids.len());
+    for id in ids {
+        if alive(c, id, &mut memo, &mut gone)? {
+            named.push(id);
+        }
+    }
+    bump_total(c, -gone)?;
+    if named.is_empty() || named.len() < fresh * 3 / 4 {
+        return Ok(None);
+    }
+    let last = named[named.len().min(FLUSH_MOST) - 1];
+    c.execute(
+        "insert into ngram_seg(state, blobs, cursor) values ('building', ?1, ?2)",
+        params![last, START],
+    )?;
+    Ok(Some(MergeStep::Began))
+}
+
+/// The last fresh id that BUILDING takes, when it is made of fresh blobs: a merge's has inputs.
+fn fresh_to(c: &Connection, building: i64) -> urdr::Result<Option<i64>> {
+    Ok(c.prepare(
+        "select blobs from ngram_seg where id = ?1
+         and not exists(select 1 from ngram_seg where merging = ?1)",
+    )?
+    .query_row([building], |r| r.get(0))
+    .optional()?)
+}
+
+/// The grams that a step reads, each with the ids that hold it, and the gram up to which every source was read whole
+/// (none: every source was read to its end).
+type Read = (BTreeMap<i64, Vec<u32>>, Option<i64>);
+
+/// The next LIMIT grams of each fresh blob up to LAST, after CURSOR.
+fn read_fresh(c: &Connection, last: i64, cursor: i64, limit: usize) -> urdr::Result<Read> {
+    let mut grams: BTreeMap<i64, Vec<u32>> = BTreeMap::new();
+    let mut cap: Option<i64> = None;
+    let mut rows =
+        c.prepare("select id, wild, grams from ngram_fresh where id <= ?1 order by id")?;
+    let rows = rows.query_map([last], |r| {
+        Ok((
+            r.get::<_, u32>(0)?,
+            r.get::<_, bool>(1)?,
+            r.get::<_, Vec<u8>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, wild, packed) = row?;
+        // the wild gram is before every real one
+        let keys: Vec<i64> = wild
+            .then_some(WILD)
+            .into_iter()
+            .chain(decode(&packed).into_iter().map(i64::from))
+            .collect();
+        let rest = &keys[keys.partition_point(|k| *k <= cursor)..];
+        let take = &rest[..rest.len().min(limit)];
+        for gram in take {
+            grams.entry(*gram).or_default().push(id);
+        }
+        if let Some(end) = take.last().filter(|_| rest.len() > limit) {
+            cap = Some(cap.map_or(*end, |m| m.min(*end)));
+        }
+    }
+    Ok((grams, cap))
+}
+
+/// The next LIMIT grams of each input of the merge into BUILDING, after CURSOR.
+fn read_inputs(c: &Connection, building: i64, cursor: i64, limit: usize) -> urdr::Result<Read> {
+    let inputs: Vec<i64> = c
+        .prepare("select id from ngram_seg where merging = ?1 order by id")?
+        .query_map([building], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let most = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut grams: BTreeMap<i64, Vec<u32>> = BTreeMap::new();
+    let mut cap: Option<i64> = None;
+    let mut next = c.prepare(
+        "select gram, ids from ngram_post where seg = ?1 and gram > ?2 order by gram limit ?3",
+    )?;
+    for seg in &inputs {
+        let mut got = 0i64;
+        let mut last = START;
+        let rows = next.query_map(params![seg, cursor, most], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        for row in rows {
+            let (gram, ids) = row?;
+            grams.entry(gram).or_default().extend(decode(&ids));
+            (got, last) = (got + 1, gram);
+        }
+        if got == most {
+            cap = Some(cap.map_or(last, |m| m.min(last)));
+        }
+    }
+    Ok((grams, cap))
 }
 
 /// The oldest FANOUT live segments of the smallest tier that has that many, as a `building` segment's inputs.
@@ -196,42 +331,20 @@ const STEP_BYTES: usize = 2 << 20;
 /// of one segment lie far apart.
 const PAGE_BYTES: usize = 4096;
 
-/// The next grams of BUILDING's inputs, copied with the dead ids left out. Each input gives its next CHUNK grams after
-/// CURSOR; the chunk goes up to the smallest of the last grams of the inputs that have more (so every input is read
+/// The next grams of BUILDING's inputs, or of its fresh blobs, copied with the dead ids left out. Each gives its next
+/// CHUNK grams after CURSOR; the chunk goes up to the smallest of the last grams of the inputs that have more (so every input is read
 /// whole up to there), or to the gram that passes [`STEP_BYTES`], and the cursor moves to it; with no input having more
 /// and nothing left over, the merge is done.
 fn copy_chunk(c: &Connection, building: i64, cursor: i64, chunk: usize) -> urdr::Result<MergeStep> {
-    let inputs: Vec<i64> = c
-        .prepare("select id from ngram_seg where merging = ?1 order by id")?
-        .query_map([building], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    let limit = i64::try_from(chunk.max(1)).unwrap_or(i64::MAX);
-    let mut grams: BTreeMap<i64, Vec<Vec<u8>>> = BTreeMap::new();
-    let mut cap: Option<i64> = None;
-    {
-        let mut next = c.prepare(
-            "select gram, ids from ngram_post where seg = ?1 and gram > ?2 order by gram limit ?3",
-        )?;
-        for seg in &inputs {
-            let mut got = 0i64;
-            let mut last = START;
-            let rows = next.query_map(params![seg, cursor, limit], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })?;
-            for row in rows {
-                let (gram, ids) = row?;
-                grams.entry(gram).or_default().push(ids);
-                (got, last) = (got + 1, gram);
-            }
-            if got == limit {
-                cap = Some(cap.map_or(last, |m| m.min(last)));
-            }
-        }
-    }
+    let limit = chunk.max(1);
+    let (grams, mut cap) = match fresh_to(c, building)? {
+        Some(last) => read_fresh(c, last, cursor, limit)?,
+        None => read_inputs(c, building, cursor, limit)?,
+    };
     let (mut memo, mut gone) = (HashMap::new(), 0i64);
     let mut put = c.prepare("insert into ngram_post(gram, seg, n, ids) values (?1, ?2, ?3, ?4)")?;
     let (mut reached, mut written) = (cursor, 0usize);
-    for (gram, rows) in grams {
+    for (gram, held) in grams {
         if cap.is_some_and(|m| gram > m) {
             break;
         }
@@ -242,11 +355,9 @@ fn copy_chunk(c: &Connection, building: i64, cursor: i64, chunk: usize) -> urdr:
         }
         reached = gram;
         let mut ids: Vec<u32> = Vec::new();
-        for row in rows {
-            for id in decode(&row) {
-                if alive(c, id, &mut memo, &mut gone)? {
-                    ids.push(id);
-                }
+        for id in held {
+            if alive(c, id, &mut memo, &mut gone)? {
+                ids.push(id);
             }
         }
         ids.sort_unstable();
@@ -271,6 +382,13 @@ fn copy_chunk(c: &Connection, building: i64, cursor: i64, chunk: usize) -> urdr:
 
 /// BUILDING becomes live (with the blobs of its inputs that are left), its inputs dropped: one small transaction.
 fn swap(c: &Connection, building: i64) -> urdr::Result<MergeStep> {
+    if let Some(last) = fresh_to(c, building)? {
+        c.execute(
+            "update ngram_blob set seg = ?1 where seg = 0 and id <= ?2",
+            params![building, last],
+        )?;
+        c.execute("delete from ngram_fresh where id <= ?1", [last])?;
+    }
     let inputs: Vec<i64> = c
         .prepare("select id from ngram_seg where merging = ?1")?
         .query_map([building], |r| r.get(0))?

@@ -113,6 +113,18 @@ pub(crate) async fn open_store_on(
     on_class(move |b| open_store(b, &path)).await
 }
 
+/// The fresh blobs of STORE are written as one segment now, by the merger's own steps: a small repository of a test has
+/// its postings in a segment, as a large one does.
+pub(crate) async fn settle(store: &hrafn::CodeStore) {
+    use hrafn::ngram::merge::{FRESH, MergeStep, step};
+    store.set_fresh_min(1);
+    while !matches!(
+        step(store).await.unwrap(),
+        MergeStep::Swapped | MergeStep::Idle
+    ) {}
+    store.set_fresh_min(FRESH);
+}
+
 /// A restart of STORE, as a new hub's: the old store ends (joined, so its file's lease is free), then its file opens
 /// again. Every clone of the old store is closed.
 pub(crate) async fn restart_store(store: &mut hrafn::CodeStore) {

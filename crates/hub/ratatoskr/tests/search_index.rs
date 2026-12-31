@@ -2504,6 +2504,8 @@ fn ten_overlay_writes_leave_fewer_than_eight_live_tier_0_segments() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
+            // each write's blob becomes a segment of its own
+            p.store().set_fresh_min(1);
             for i in 0..10 {
                 edit(b, &trees[0], "core/f1.el", &format!("wt-fn-{i}"));
                 p.view_for(&trees[0], false).await.unwrap();
@@ -2527,6 +2529,7 @@ fn a_merge_after_an_overlay_job_never_holds_the_next_query() {
             let key = seeded(&p, &trees[0]).await;
             // one gram a step: the merge of ten segments takes many steps, and the queries below run between them
             p.store().set_merge_chunk(1);
+            p.store().set_fresh_min(1);
             for i in 0..10 {
                 edit(b, &trees[0], "core/f1.el", &format!("wt-fn-{i}"));
                 let v = p.view_for(&trees[0], false).await.unwrap();
@@ -2612,8 +2615,8 @@ fn the_merges_of_a_pass_wait_for_a_saturated_disk_and_never_hold_the_pass() {
 }
 
 /// Pattern D. The merger gives the allocator's free pages back after a merge, and not after a look that found nothing to
-/// merge: each save asks for a look, and a trim holds every thread that needs memory. A save adds one live segment of the
-/// lowest tier, so a merge ran when their number did not grow.
+/// merge: each save asks for a look, and a trim holds every thread that needs memory. Here every third save finds enough
+/// fresh blobs for a segment, so a merge ran when the number of live segments of the lowest tier changed.
 #[test]
 fn the_merger_gives_free_pages_back_after_a_merge_and_not_after_a_look() {
     saman::entry(|b| {
@@ -2621,13 +2624,14 @@ fn the_merger_gives_free_pages_back_after_a_merge_and_not_after_a_look() {
             let (f, p, _trees) = with_trees(b, 0).await;
             let _tx = quiet_watch(b, &p);
             p.merged().await;
+            p.store().set_fresh_min(3);
             let (mut looks, mut merges) = (0, 0);
             for i in 0..10 {
                 let (live, trims) = (live_tier_0(&p).await, p.merge_trims());
                 edit(b, &f.root, "core/f0.el", &format!("trimmed-fn-{i}"));
                 p.refresh_now().await.unwrap();
                 p.merged().await;
-                let merged = live_tier_0(&p).await <= live;
+                let merged = live_tier_0(&p).await != live;
                 assert_eq!(p.merge_trims() > trims, merged, "save {i}");
                 if merged {
                     merges += 1;

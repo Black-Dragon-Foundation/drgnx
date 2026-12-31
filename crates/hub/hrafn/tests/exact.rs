@@ -380,6 +380,8 @@ fn what_stands_around_a_match_is_what_a_plain_run_sees() {
                 .collect();
             let indexed = Repo::new(b, &now).await;
             let changed = Repo::new(b, &then).await;
+            crate::settle(&indexed.store).await;
+            crate::settle(&changed.store).await;
             for (path, text) in AROUND {
                 write(&changed.root, path, text.as_bytes()).await;
             }

@@ -289,7 +289,9 @@ fn files() -> Vec<(&'static str, Vec<u8>)> {
 async fn repo(b2: &saman::Blocking) -> Repo {
     let owned = files();
     let refs: Vec<(&str, &[u8])> = owned.iter().map(|(p, b)| (*p, b.as_slice())).collect();
-    Repo::new(b2, &refs).await
+    let r = Repo::new(b2, &refs).await;
+    crate::settle(&r.store).await;
+    r
 }
 
 /// The pairing of every query kind: the answer with the index is the answer without it, and the index did narrow.
@@ -487,6 +489,7 @@ fn segments_merge_and_the_answers_stay() {
                 .await;
                 commit(b, &r.root, "more");
                 r.index(b).await;
+                crate::settle(&r.store).await;
             }
             // a pass merges nothing: the owner's `maintain` after the commits does, a step at a time
             hrafn::maintain(&r.store).await.unwrap();
@@ -533,6 +536,7 @@ fn a_reset_clears_the_index_and_the_next_pass_builds_it() {
             hrafn::reset(&r.store).await.unwrap();
             assert_eq!(r.store.ngram_stats().await.unwrap(), (0, 0));
             r.index(b).await;
+            crate::settle(&r.store).await;
             assert!(r.store.ngram_stats().await.unwrap().1 > 0);
             let (_, after) = r.store.snapshot_narrowed(View::Base, rare).await.unwrap();
             assert!(after.is_some(), "the rebuilt index narrows again");
