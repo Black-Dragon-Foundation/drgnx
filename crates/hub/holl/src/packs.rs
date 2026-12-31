@@ -533,7 +533,7 @@ impl Packs {
 }
 
 /// Has the search's process read the packs again.
-async fn reload(index: &dyn Index) {
+pub(crate) async fn reload(index: &dyn Index) {
     match index.ask(Params::SearchPacksReload(Empty {})).await {
         Ok(Err(e)) => tracing::warn!("packs: the search did not read them again: {}", e.message),
         Err(_) => tracing::error!("packs: the search takes no reload"),
@@ -583,21 +583,35 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
             let index = f.search.owned();
             own(async move { packs.remove(name, index).await }).await
         }
-        Params::ExtensionsInstall(p) => packs.shelf.install(p).await.map(|r| json!(r)),
-        Params::ExtensionsUpdate(p) => packs.shelf.update(p).await.map(|r| json!(r)),
+        Params::ExtensionsInstall(p) => {
+            packs.shelf.reaches(f.search.owned());
+            packs.shelf.install(p).await.map(|r| json!(r))
+        }
+        Params::ExtensionsUpdate(p) => {
+            packs.shelf.reaches(f.search.owned());
+            packs.shelf.update(p).await.map(|r| json!(r))
+        }
         Params::ExtensionsInspect(p) => on_shelf(&packs, move |b, shelf| shelf.inspect(b, p)).await,
-        Params::ExtensionsAdd(p) => on_shelf(&packs, move |b, shelf| shelf.add(b, p)).await,
+        Params::ExtensionsAdd(p) => {
+            let done = on_shelf(&packs, move |b, shelf| shelf.add(b, p)).await;
+            reload(&*f.search.owned()).await;
+            done
+        }
         Params::ExtensionsPage(ShelfId { id }) => {
             on_shelf(&packs, move |b, shelf| shelf.page(b, &id)).await
         }
         Params::ExtensionsBack(ShelfId { id }) => {
-            on_shelf(&packs, move |b, shelf| shelf.back(b, &id)).await
+            let done = on_shelf(&packs, move |b, shelf| shelf.back(b, &id)).await;
+            reload(&*f.search.owned()).await;
+            done
         }
         Params::ExtensionsShelf(Empty {}) => on_shelf(&packs, |b, shelf| shelf.shelf(b)).await,
         Params::ExtensionsRefresh(Empty {}) => on_shelf(&packs, |b, shelf| shelf.refresh(b)).await,
         Params::ExtensionsStop(Empty {}) => on_shelf(&packs, |b, shelf| shelf.stop(b)).await,
         Params::ExtensionsRemove(ShelfId { id }) => {
-            on_shelf(&packs, move |b, shelf| shelf.remove(b, &id)).await
+            let done = on_shelf(&packs, move |b, shelf| shelf.remove(b, &id)).await;
+            reload(&*f.search.owned()).await;
+            done
         }
         Params::ExtensionsMissing(ProjectParams { project }) => {
             let root = PathBuf::from(project.as_str());

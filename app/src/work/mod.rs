@@ -82,7 +82,24 @@ enum Got {
         key: u64,
         answer: Result<Value, String>,
         undo: Option<Undo>,
+        /// The number of a write of the field's words: its yes closes that field.
+        field: Option<u64>,
     },
+}
+
+/// The commands that open the field, or put other words in it.
+fn opens_field(id: &str) -> bool {
+    matches!(
+        id,
+        "work.new"
+            | "work.part"
+            | "work.type"
+            | "work.title"
+            | "work.note"
+            | "work.move"
+            | "work.state"
+            | "work.label"
+    )
 }
 
 /// What the field of a surface asks for.
@@ -224,6 +241,9 @@ struct Surface {
     /// The selected task shows.
     detail: bool,
     asking: Option<Asking>,
+    /// The write of the field's words that the hub did not answer yet. Until its yes the field and its words stay, and
+    /// nothing is sent from it again.
+    sent: Option<u64>,
     refused: String,
     undo: Vec<Undo>,
     /// What it shows is from the run before, and its tasks are not read yet: one that is gone is said.
@@ -252,6 +272,7 @@ impl Surface {
         }
         if self.of.is_some() {
             (self.root, self.selected, self.detail, self.asking) = (None, None, false, None);
+            self.sent = None;
             self.open.clear();
             self.undo.clear();
             self.version += 1;
@@ -366,6 +387,7 @@ impl Work {
             board: false,
             detail: false,
             asking: None,
+            sent: None,
             refused: String::new(),
             undo: Vec::new(),
             version: 0,
@@ -628,13 +650,20 @@ impl App {
         .detach("a read of a task ends with the hub's answer");
     }
 
-    fn write_task(&mut self, key: u64, params: Value, undo: Option<Undo>) {
+    /// Sends one write of the surface KEY; whether it went out. FIELD: see [`Got::Wrote`].
+    fn write_task(
+        &mut self,
+        key: u64,
+        params: Value,
+        undo: Option<Undo>,
+        field: Option<u64>,
+    ) -> bool {
         let Some(link) = self.link.as_ref().filter(|l| l.connection().is_some()) else {
             if let Some(s) = self.work.surfaces.get_mut(&key) {
                 s.refused = "The hub is away, so nothing was changed.".to_owned();
                 s.version += 1;
             }
-            return;
+            return false;
         };
         let call = link
             .hub()
@@ -643,10 +672,16 @@ impl App {
         let pool = link.pool().clone();
         pool.spawn("app:work-write", async move {
             let answer = call.await.map_err(|e| e.to_string());
-            let got = Got::Wrote { key, answer, undo };
+            let got = Got::Wrote {
+                key,
+                answer,
+                undo,
+                field,
+            };
             link.tell(Msg::Work(Box::new(Told(got))));
         })
         .detach("a change of a task ends with the hub's answer");
+        true
     }
 
     /// What a call of the Work view told; whether something that shows changed.
@@ -706,7 +741,12 @@ impl App {
                 }
                 self.sync_work()
             }
-            Got::Wrote { key, answer, undo } => {
+            Got::Wrote {
+                key,
+                answer,
+                undo,
+                field,
+            } => {
                 if let Some(s) = self.work.surfaces.get_mut(key) {
                     let refused = match answer {
                         Ok(a) => refusal(a),
@@ -718,6 +758,12 @@ impl App {
                         s.undo.push(undo.clone());
                         if s.undo.len() > UNDONE {
                             s.undo.remove(0);
+                        }
+                    }
+                    if field.is_some() && s.sent == *field {
+                        s.sent = None;
+                        if refused.is_none() {
+                            s.asking = None;
                         }
                     }
                     s.refused = refused.unwrap_or_default();
@@ -1250,6 +1296,18 @@ impl App {
         let Some(s) = self.work.surfaces.get_mut(&key) else {
             return Ok(Changed::Nothing);
         };
+        if s.sent.is_some() {
+            // one send at a time, and the words that are on their way are not written over
+            if matches!(id, "work.input-ok" | "work.choose") {
+                return Ok(Changed::Nothing);
+            }
+            if opens_field(id) {
+                "Wait: the hub did not answer the last change yet.".clone_into(&mut s.refused);
+                s.version += 1;
+                self.sync_work();
+                return Ok(self.all_dirty());
+            }
+        }
         let target = picked.clone().or_else(|| s.selected.clone());
         let empty = Tree::default();
         let tasks = s.of.as_ref().and_then(|r| self.work.projects.get(r));
@@ -1257,6 +1315,8 @@ impl App {
         let tree = feed.map_or(&empty, |f| &f.tree);
         let ver = |id: &str| tree.get(id).map_or(0, |r| r.ver);
         let mut write = None;
+        // the write is of the field's words
+        let mut of_field = false;
         let mut open_tab = false;
         s.refused.clear();
         match id {
@@ -1326,7 +1386,9 @@ impl App {
                 }
             }
             "work.back" => {
-                if s.asking.take().is_none() && !std::mem::take(&mut s.detail) {
+                if s.asking.take().is_some() {
+                    s.sent = None;
+                } else if !std::mem::take(&mut s.detail) {
                     s.root = s
                         .root
                         .as_deref()
@@ -1359,14 +1421,11 @@ impl App {
                     parent: s.root.clone(),
                 })
             }
-            "work.input-cancel" => s.asking = None,
+            "work.input-cancel" => (s.asking, s.sent) = (None, None),
             "work.choose" => {
                 if let (Some(value), Some(asking)) = (picked, s.asking.clone()) {
                     match write_of(tree, &asking, &value, s.of.as_ref()) {
-                        Ok(Some(w)) => {
-                            write = Some(w);
-                            s.asking = None;
-                        }
+                        Ok(Some(w)) => (write, of_field) = (Some(w), true),
                         Ok(None) => s.asking = None,
                         Err(why) => s.refused = why,
                     }
@@ -1376,10 +1435,7 @@ impl App {
                 let typed = self.engine.peek(s.core.entry).trim().to_owned();
                 if let Some(asking) = s.asking.clone() {
                     match write_of(tree, &asking, &typed, s.of.as_ref()) {
-                        Ok(Some(w)) => {
-                            write = Some(w);
-                            s.asking = None;
-                        }
+                        Ok(Some(w)) => (write, of_field) = (Some(w), true),
                         Ok(None) => s.asking = None,
                         Err(why) => s.refused = why,
                     }
@@ -1435,19 +1491,7 @@ impl App {
                 }
             }
         }
-        if s.asking.is_some()
-            && matches!(
-                id,
-                "work.new"
-                    | "work.part"
-                    | "work.type"
-                    | "work.title"
-                    | "work.note"
-                    | "work.move"
-                    | "work.state"
-                    | "work.label"
-            )
-        {
+        if s.asking.is_some() && opens_field(id) {
             let start = s
                 .asking
                 .as_ref()
@@ -1463,7 +1507,15 @@ impl App {
         // what the view keeps for the next start may have changed
         self.mark_places(false);
         if let Some((params, undo)) = write {
-            self.write_task(key, params, undo);
+            let field = of_field.then(|| {
+                self.work.last += 1;
+                self.work.last
+            });
+            if self.write_task(key, params, undo, field)
+                && let Some(s) = self.work.surfaces.get_mut(&key)
+            {
+                s.sent = field.or(s.sent);
+            }
         }
         if open_tab {
             let tab = self.open_work_tab(os)?;
