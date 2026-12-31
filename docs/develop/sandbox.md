@@ -46,7 +46,10 @@ the deny-list to it as it would untraced.
   (`HANDOFF_SHORT`) for the answer, because it holds the agent's command; the supervisor and the inner helper of a
   whole tree wait 30 s (`HANDOFF_WAIT`), and the hub adds that to its limit for the helper's status line. No
   supervisor, no answer or an EOF runs the command untraced; the hand-off never refuses a command. The one exception: a filter installed whose fd then did not reach the supervisor would fail every later
-  open (`ENOSYS`), so the wrapper exits 125 and the inner helper fails its setup. The supervisor reads the traced
+  open (`ENOSYS`), so the wrapper exits 125 and the inner helper fails its setup. One window stays: an fd that lands at the
+  moment when the supervisor gives up after 30 s is lost with the socket, and every later open of that command fails
+  with `ENOSYS`. At most 32 offers of one session hold a thread of the hub at once (`OFFERS_MOST`, a hand-off and then
+  its trace); a further connection is closed at once, and its command runs untraced. The supervisor reads the traced
   side's pid with `SO_PEERCRED`, in its own pid namespace. The filter's flags are a recorder's
   (`njosn::InstallOptions::recorder`): on a kernel of 5.19 or later an open that the supervisor received waits for its
   answer through every signal but `SIGKILL` ([njosn.md](njosn.md), "A recorder's flags come from the probe").
