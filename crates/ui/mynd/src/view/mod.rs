@@ -371,9 +371,9 @@ impl Documents {
     /// The tab width of the open text of FILE, for a test.
     #[doc(hidden)]
     pub fn tab_of(&self, file: &std::path::Path) -> Option<u32> {
-        let mut docs = self.text.store.get().docs.iter();
-        docs.find(|d| d.binding.as_deref() == Some(file))
-            .map(skjal::Document::tab)
+        let st = self.text.store.state();
+        let found = st.docs.iter().find(|d| d.binding.as_deref() == Some(file));
+        found.map(skjal::Document::tab)
     }
 
     /// Which texts wrap their lines from now on; whether that changed.
