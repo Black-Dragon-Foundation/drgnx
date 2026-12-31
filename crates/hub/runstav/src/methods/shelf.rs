@@ -65,6 +65,9 @@ pub struct ShelfRow {
     pub size: u64,
     /// It cannot be installed here yet: the list has ready parsers, none for this computer, and none is on its disk.
     pub needs_compiler: bool,
+    /// It is installed, and its parser is not on this computer: no colours and no definitions until an install.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parser_missing: bool,
     /// Why it is `failed` or `withdrawn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,

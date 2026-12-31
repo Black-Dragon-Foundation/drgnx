@@ -82,6 +82,149 @@ fn download(b: &saman::Blocking, root: &Path, platform: &str, hash: Option<&str>
     shelf
 }
 
+/// The rust grammar that the test run built: its commit and the bytes of its library.
+fn built_rust(b: &saman::Blocking) -> (String, Vec<u8>) {
+    let var = |name: &str| PathBuf::from(stig::var_os(name).expect("the grammars of the tests"));
+    let lock = eitri::fs::read(b, var("DRGNX_PACK_LOCK")).unwrap();
+    let lock = skald::lock::read(&lock).unwrap();
+    let rust = lock.grammars.iter().find(|g| g.name == "rust").unwrap();
+    let lib = skald::registry::lib_path(&var("DRGNX_PACK_GRAMMARS"), "rust", &rust.commit);
+    (rust.commit.clone(), eitri::fs::read(b, lib).unwrap())
+}
+
+/// A release with the text of `made-up`, whose parser is the built rust grammar, and the signed list with that parser
+/// ready; `ROOT/folder` answers for the repository. Nothing is on this computer.
+fn offered(b: &saman::Blocking, root: &Path) -> Arc<Shelf> {
+    let (commit, library) = built_rust(b);
+    let sha256 = skald::job::sha256(&library);
+    let ready = root.join("folder").join("ready");
+    eitri::fs::create_dir_all(b, &ready).unwrap();
+    eitri::fs::write(b, ready.join(&sha256), &library).unwrap();
+    let release = root.join("release");
+    let text = skald::builtin::download_texts(&release).join("made-up");
+    eitri::fs::create_dir_all(b, &text).unwrap();
+    let write = |name: &str, what: &str| eitri::fs::write(b, text.join(name), what).unwrap();
+    write(
+        "extension.toml",
+        "schema = 1\nid = \"made-up\"\nname = \"Made up\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+         maintainers = [\"test\"]\n[parts]\nlanguage = \"pack.toml\"\n",
+    );
+    write(
+        "pack.toml",
+        &format!(
+            "schema = 1\nsummary = \"made up\"\n[[grammars]]\nname = \"rust\"\n\
+             repo = \"https://example.org/grammar\"\ncommit = \"{commit}\"\n"
+        ),
+    );
+    let hash = skald::job::tree_hash(b, &text).unwrap();
+    let platform = store::platform().unwrap();
+    let list = format!(
+        "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\nversion = \"1\"\n\
+         address = \"https://example.org/made-up\"\nhash = \"{hash}\"\nendings = [\"mu\"]\n\
+         [[extension.ready.{platform}]]\ngrammar = \"rust\"\ncommit = \"x\"\nsha256 = \"{sha256}\"\n"
+    );
+    eitri::fs::write(b, release.join(store::LIST), &list).unwrap();
+    let signature = testkey::sign(list.as_bytes());
+    eitri::fs::write(b, release.join(store::SIGNATURE), signature).unwrap();
+    reopened(b, root)
+}
+
+/// The shelf of a hub that starts over ROOT.
+fn reopened(b: &saman::Blocking, root: &Path) -> Arc<Shelf> {
+    let release = Some(root.join("release"));
+    let shelf = Shelf::new(&[testkey::key()], release, Box::new(|_| {}));
+    let (data, config) = (root.join("data"), root.join("config"));
+    let folders = [
+        ("DRGNX_DATA_DIR", data.to_str().unwrap()),
+        ("DRGNX_CONFIG_DIR", config.to_str().unwrap()),
+    ];
+    shelf.open(b, Env::new(&folders, 1));
+    shelf
+}
+
+/// What the editor and the hub load for the rust grammar over ROOT: the hash of its library.
+fn loaded(b: &saman::Blocking, root: &Path) -> Option<String> {
+    let lock = root.join("config").join(skald::lock::FILE);
+    let grammars = root.join("data").join("grammars");
+    let set = skald::registry::Grammars::load_lock(b, &lock, &grammars).unwrap();
+    set.get("rust").ok().map(|g| g.sha256().to_owned())
+}
+
+/// The yes to `made-up`, from the folder that answers for its repository.
+fn install(b: &saman::Blocking, shelf: &Shelf, root: &Path) {
+    let mut started = shelf.start(b, &["made-up".to_owned()], None).unwrap();
+    let (row, op) = started.remove(0);
+    shelf.place(b, &row, op, Some(root.join("folder"))).unwrap();
+}
+
+fn offers(b: &saman::Blocking, shelf: &Shelf) -> usize {
+    let files = ["a.mu".to_owned()];
+    shelf.missing(b, &files).unwrap().languages.len()
+}
+
+/// Catches: a parser that an install put in place and that nothing loads, at once or after a restart.
+#[test]
+fn an_installed_language_gets_its_parser_with_no_restart_and_keeps_it() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = offered(b, root.path());
+        assert_eq!(loaded(b, root.path()), None);
+        install(b, &shelf, root.path());
+        let sha256 = skald::job::sha256(&built_rust(b).1);
+        assert_eq!(loaded(b, root.path()), Some(sha256.clone()));
+        let shelf = reopened(b, root.path());
+        assert_eq!(loaded(b, root.path()), Some(sha256));
+        assert!(!only(shelf.shelf(b).unwrap()).parser_missing);
+    })
+    .unwrap();
+}
+
+/// Catches: a language with no parser on this computer that shows as complete, or is never offered.
+#[test]
+fn on_an_empty_computer_a_language_without_its_parser_is_said_and_offered() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = offered(b, root.path());
+        let row = only(shelf.shelf(b).unwrap());
+        assert_eq!(
+            (row.state, row.parser_missing),
+            (ShelfState::Installed, true)
+        );
+        assert_eq!(offers(b, &shelf), 1);
+        install(b, &shelf, root.path());
+        assert!(!only(shelf.shelf(b).unwrap()).parser_missing);
+        assert_eq!(offers(b, &shelf), 0);
+    })
+    .unwrap();
+}
+
+/// Catches: a language whose parser pin moved since the older install: its old parser loaded, or nothing said.
+#[test]
+fn a_moved_pin_of_an_older_install_is_said_and_can_be_installed() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (data, config) = (root.path().join("data"), root.path().join("config"));
+        // the lock and the library that an older drgnx left, at another pin
+        let old = "1".repeat(40);
+        let lib = skald::registry::lib_path(&data.join("grammars"), "rust", &old);
+        eitri::fs::create_dir_all(b, lib.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &lib, built_rust(b).1).unwrap();
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let lock = format!(
+            "schema = 1\n[[grammars]]\nname = \"rust\"\ncommit = \"{old}\"\nlib_sha256 = \"{}\"\n",
+            skald::job::sha256(&built_rust(b).1)
+        );
+        eitri::fs::write(b, config.join(skald::lock::FILE), lock).unwrap();
+        let shelf = offered(b, root.path());
+        assert_eq!(loaded(b, root.path()), None);
+        assert!(only(shelf.shelf(b).unwrap()).parser_missing);
+        assert_eq!(offers(b, &shelf), 1);
+        install(b, &shelf, root.path());
+        assert!(loaded(b, root.path()).is_some());
+    })
+    .unwrap();
+}
+
 fn only(rows: Rows) -> ShelfRow {
     assert_eq!(rows.rows.len(), 1);
     rows.rows.into_iter().next().unwrap()

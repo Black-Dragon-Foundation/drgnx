@@ -124,6 +124,8 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         "A newer one comes with the download. Yours stays.".to_owned()
     } else if row.needs_compiler {
         "Not for this computer yet.".to_owned()
+    } else if row.parser_missing {
+        "No parser yet: no colours or definitions.".to_owned()
     } else if stands == Stands::Available && !size.is_empty() {
         // what a yes brings stands first, so that the end of a long line cannot cut it away
         if gives.is_empty() {
@@ -145,6 +147,7 @@ pub(super) fn language(row: &ShelfRow) -> Language {
             .unwrap_or_default(),
         version: held.or_else(|| row.listed.clone()).unwrap_or_default(),
         not_here: row.needs_compiler,
+        no_parser: row.parser_missing,
         about,
         address: row.address.clone().unwrap_or_default(),
         signed: row.ours,
@@ -486,6 +489,7 @@ mod tests {
             kinds: Vec::new(),
             size: 2_900_000,
             needs_compiler: false,
+            parser_missing: false,
             reason: (state == ShelfState::Failed).then(|| "no answer".to_owned()),
             address: None,
             asks_more: None,

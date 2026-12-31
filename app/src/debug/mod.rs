@@ -72,6 +72,12 @@ pub enum DebugMsg {
     Started(Result<DebugStarted, Why>),
     /// A control, a breakpoint's change or a selection ended.
     Done(Result<Value, Why>),
+    /// A control of the session ended (Continue, Pause, a step, Stop, Restart), from window OS by the command ID.
+    Controlled {
+        os: u64,
+        id: &'static str,
+        got: Result<Value, Why>,
+    },
     Watches(Result<DebugWatchList, Why>),
     Children {
         reference: i64,
@@ -563,6 +569,19 @@ impl App {
                     None => reread = answer.get("breakpoints").is_some(),
                 }
             }
+            DebugMsg::Controlled { got: Ok(_), .. } => {}
+            // said once: in the view while it shows, else in a notice
+            DebugMsg::Controlled {
+                os,
+                id,
+                got: Err(e),
+            } => {
+                d.error.clone_from(&e.1);
+                if self.views.left_view(*os) != Some(self.side_doc(*os, DOC)) {
+                    let why = villa::Error::new(e.0, e.1.clone());
+                    self.command_failed_in(*os, id, &why);
+                }
+            }
             DebugMsg::Code { .. } | DebugMsg::Event { .. } => {}
             DebugMsg::State(Err(e))
             | DebugMsg::Started(Err(e))
@@ -775,17 +794,24 @@ impl App {
         );
     }
 
-    fn debug_control(&mut self, os: u64, op: &str) -> villa::Result<()> {
+    /// The command ID of window OS: the operation OP on the session of its project. Its answer is that project's.
+    fn debug_control(&mut self, os: u64, id: &'static str, op: &str) -> villa::Result<()> {
         let session = self.debug_session(os)?;
+        let Some(root) = self.debug_root(os) else {
+            return Ok(());
+        };
+        if let Some(d) = self.debugger.get_mut(&root) {
+            d.error = String::new();
+        }
         let params = json!({ "session": session, "op": op });
         ask!(
             self,
-            PathBuf::new(),
+            root,
             Value,
             "debug/control",
             params,
             DEADLINE,
-            DebugMsg::Done
+            move |got| DebugMsg::Controlled { os, id, got }
         );
         Ok(())
     }
@@ -964,13 +990,13 @@ impl App {
             "debug.start" => self.debug_start(os, None)?,
             // F5 starts the program when none is debugged
             "debug.continue" if !self.debugging(os) => self.debug_start(os, None)?,
-            "debug.continue" => self.debug_control(os, "continue")?,
-            "debug.pause" => self.debug_control(os, "pause")?,
-            "debug.step-over" => self.debug_control(os, "next")?,
-            "debug.step-in" => self.debug_control(os, "step-in")?,
-            "debug.step-out" => self.debug_control(os, "step-out")?,
-            "debug.stop" => self.debug_control(os, "stop")?,
-            "debug.restart" => self.debug_control(os, "restart")?,
+            "debug.continue" => self.debug_control(os, "debug.continue", "continue")?,
+            "debug.pause" => self.debug_control(os, "debug.pause", "pause")?,
+            "debug.step-over" => self.debug_control(os, "debug.step-over", "next")?,
+            "debug.step-in" => self.debug_control(os, "debug.step-in", "step-in")?,
+            "debug.step-out" => self.debug_control(os, "debug.step-out", "step-out")?,
+            "debug.stop" => self.debug_control(os, "debug.stop", "stop")?,
+            "debug.restart" => self.debug_control(os, "debug.restart", "restart")?,
             "debug.toggle-breakpoint" => {
                 let (path, line) = self.debug_caret(os)?;
                 self.toggle_breakpoint(Some(os), Path::new(&path_text::decode(&path)), line);

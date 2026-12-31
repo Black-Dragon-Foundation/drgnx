@@ -5,7 +5,7 @@ use drgnx::frame::App;
 use serde_json::{Value, json};
 
 use crate::common;
-use crate::explorer::{Wire, app_at, pool};
+use crate::explorer::{Wire, app_at, pool, until};
 use crate::pane::until_app;
 
 const SAID: &str = "log: a message that is far too long for the row of a breakpoint";
@@ -41,6 +41,55 @@ fn all_inside(app: &mut App) -> (f32, f32) {
         );
     }
     (left, right)
+}
+
+// Proves: a control that the hub refuses is said in the view of the project that asked.
+#[test]
+fn a_refused_step_is_said_in_the_view() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let mut stub = Wire::start(&rt);
+        stub.hold("explorer/list");
+        stub.hold("debug/control");
+        stub.answer("debug/configs", json!({ "configs": [] }));
+        stub.answer("debug/runs/list", json!({ "runs": [] }));
+        stub.answer(
+            "debug/state",
+            json!({
+                "sessions": [{
+                    "id": "s1", "name": "Solve", "state": "stopped", "adapter": "lldb",
+                    "stop": {
+                        "epoch": 1, "thread": 1, "reason": "breakpoint", "frame": 1,
+                        "threads": [{ "id": 1, "name": "main" }], "frames": [], "scopes": [],
+                    },
+                }],
+                "watches": [], "functions": [], "filters": [], "breakpoints": [],
+            }),
+        );
+        let root = dir.path().join("proj");
+        eitri::fs::create_dir_all(b, &root).unwrap();
+        let root = eitri::fs::canonicalize(b, root).unwrap();
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, &root).unwrap();
+        app.run_id(b, 1, "debug.focus", Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        until_app(b, &rt, &mut app, |app| {
+            app.window_boxes(1).iter().any(|x| x.text == "Step over")
+        });
+        app.run_id(b, 1, "debug.step-over", Value::Null);
+        common::turn(&mut app, b, 1);
+        let sent = rt.drive(until(&mut stub, "debug/control"));
+        stub.push(&json!({"id": sent["id"], "error": {
+            "code": "refused", "message": "the adapter did not take the step"}}));
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("did not take the step")
+        });
+        drop((stub, app, rt));
+    })
+    .unwrap();
 }
 
 // Proves: the six buttons of a stopped program are inside the panel at its default width and at the smallest one.

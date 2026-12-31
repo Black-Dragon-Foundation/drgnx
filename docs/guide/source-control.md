@@ -29,13 +29,21 @@ When git or drgnx refuses an action of the view, the reason shows in the view. W
 
 The section heads have the same actions for all their files. A file that git does not hold has no discard action.
 
-With nothing staged, the commit button commits every change, also new files. When a hook of the repository refuses the
-commit, what was staged before stays staged and the rest stays unstaged.
+With nothing staged, the commit button says **Commit all** and commits every change, also new files. With something
+staged, it says how much and commits only that. If something became staged after the list was read, nothing is
+committed: the reason shows, and the button then says what a new press takes. When a hook of the repository refuses the
+commit of everything, the files stay unstaged.
 
 Other commands are in the command palette: **Git: fetch**, **pull**, **push**, **stash**, **pop the stash**, **undo
 the last commit** and **refresh**.
 
 Remote commands never ask for a password in the editor: they use your credential helper and your ssh agent.
+
+## The commit message
+
+The message that you type is kept for each project: it is there again when the window comes back to the project,
+and after a restart. It goes when the commit is made. "Delete a text" finds it, as it finds a message to an agent
+that is not sent.
 
 ## Settings
 
