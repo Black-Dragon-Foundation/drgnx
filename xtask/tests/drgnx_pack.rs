@@ -1842,7 +1842,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
     let p = pack();
-    assert_eq!(p.stages.len(), 38);
+    assert_eq!(p.stages.len(), 39);
     let without_preset = |c: forseti::Canon| match c {
         forseti::Canon::Plist(mut kv) => {
             kv.retain(|(k, _)| k != "preset");

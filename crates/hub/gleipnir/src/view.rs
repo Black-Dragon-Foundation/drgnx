@@ -102,6 +102,14 @@ pub struct Opened {
     /// The rule's number that the last judgement was made under.
     judged: AtomicU64,
     refused: AtomicBool,
+    seen: Attr,
+}
+
+impl Opened {
+    /// What the file was when it was opened.
+    pub fn attr(&self) -> Attr {
+        self.seen
+    }
 }
 
 /// The view of one folder. Each path of its methods is relative to that folder; the empty path is the folder.
@@ -276,10 +284,11 @@ impl<R: Rule> View<R> {
         let judged = self.rule.number();
         let at = asked.clone();
         // one step of disk work for the file and its path of now: each step is a hop to another thread
-        let (file, now) = disk(move |b| {
+        let (file, now, seen) = disk(move |b| {
             let file = Arc::new(eitri::open_read(b, &at)?);
             let now = named_path(b, &file)?;
-            Ok((file, now))
+            let seen = attr_of(&rustix::fs::fstat(&*file)?);
+            Ok((file, now, seen))
         })
         .await?;
         self.judge(&asked, now).await?;
@@ -288,6 +297,7 @@ impl<R: Rule> View<R> {
             asked,
             judged: AtomicU64::new(judged),
             refused: AtomicBool::new(false),
+            seen,
         })
     }
 

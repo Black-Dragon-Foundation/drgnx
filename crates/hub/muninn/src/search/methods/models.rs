@@ -1,7 +1,7 @@
 //! The hub's embedders and model installs: what `search/embedders` reports, the chain, and the model and engine
 //! downloads and imports (docs/develop/runtime.md, "Hrafn"). A second `impl Hub`: the state is [`Hub`]'s, in `methods`.
 
-use super::super::install::{By, ImportError, Install};
+use super::super::install::{By, Gone, ImportError, Install, InstallFailure};
 use super::*;
 use hrafn_embed::cache::model_dir;
 use hrafn_embed::download_bytes;
@@ -309,9 +309,29 @@ impl Hub {
         Ok(w::Started { started: true })
     }
 
+    /// The pinned model of the AI text.
+    fn text_pin(&self) -> hrafn_embed::Pin {
+        #[cfg(test)]
+        if let Some(pin) = self.stand.get() {
+            return *pin;
+        }
+        hrafn_embed::TEXT_MODEL
+    }
+
     /// What a download of the text model fetches now on this machine: the engine assets that it needs, those of them
     /// that no install holds, and the bytes of the whole, which the user consents to.
     async fn text_plan(&self, host: &dyn Host) -> Result<TextPlan, Error> {
+        // a test's model has its engine here already, whatever the machine is: it downloads the model alone
+        #[cfg(test)]
+        if let Some(pin) = self.stand.get() {
+            let asset = &hrafn_embed::ENGINES[0];
+            return Ok(TextPlan {
+                assets: vec![asset],
+                held: vec![asset.id()],
+                items: vec![(pin.id.to_owned(), pin.bytes)],
+                bytes: pin.bytes,
+            });
+        }
         let dirs = self.dirs()?;
         let settings =
             super::super::engine_setup::EngineSettings::read(&*host.reads()).map_err(internal)?;
@@ -372,7 +392,7 @@ impl Hub {
     }
 
     async fn text_model_now(&self, host: &dyn Host) -> Result<w::TextModelAnswer, Error> {
-        let pin = hrafn_embed::TEXT_MODEL;
+        let pin = self.text_pin();
         let search = self.search.get().ok_or_else(|| internal("search"))?;
         let row = search.installs().row(pin.id).await;
         let progress = saman::lock(&self.download)
@@ -381,10 +401,6 @@ impl Hub {
             .unwrap_or_default();
         let have = matches!(row, Some(Install::Installing { .. }))
             .then(|| progress.have.min(progress.total));
-        let failed = match &row {
-            Some(r @ (Install::Failed { .. } | Install::NotInstalled { .. })) => Some(r.text()),
-            _ => None,
-        };
         let installed = matches!(row, Some(Install::Installed { .. }));
         // while it comes, the whole is what the consent named
         let bytes = match have {
@@ -394,16 +410,70 @@ impl Hub {
         let mirror = reads::MODEL_MIRROR.get(&*host.reads()).map_err(internal)?;
         let base = super::super::model_base(mirror.as_deref())
             .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
+        let source = base.host().unwrap_or_default().to_owned();
+        let failed = match &row {
+            Some(Install::Failed {
+                reason: InstallFailure::Download { detail },
+            }) if detail == "Offline" => Some(format!("{source} did not answer.")),
+            Some(
+                r @ (Install::Failed { .. }
+                | Install::NotInstalled {
+                    reason: Gone::FileGone { .. },
+                }),
+            ) => Some(r.text()),
+            _ => None,
+        };
+        let here = match installed || have.is_some() {
+            true => None,
+            false => self.text_here().await?,
+        };
         Ok(w::TextModelAnswer {
             model: pin.id.to_string(),
             name: "Qwen2.5-Coder 1.5B".to_owned(),
             licence: pin.licence.to_string(),
-            source: base.host().unwrap_or_default().to_owned(),
+            source,
             bytes,
             installed,
             have,
             error: failed,
+            here,
+            runs: self.text_runs(host).await?,
         })
+    }
+
+    /// The bytes of the text model's file that are on this machine, of a download that did not end.
+    async fn text_here(&self) -> Result<Option<u64>, Error> {
+        let dirs = self.dirs()?;
+        let pin = self.text_pin();
+        let dir = super::super::models_root(&dirs.env).join(pin.id);
+        let part = hrafn_embed::cache::part_path(&dir, &pin.model_file());
+        let whole = dir.join(pin.file);
+        clock::blocking(move |b| {
+            let size = |p: &std::path::Path| eitri::fs::metadata(b, p).ok().map(|m| m.len());
+            size(&whole).or_else(|| size(&part)).filter(|n| *n > 0)
+        })
+        .await
+        .map_err(internal)
+    }
+
+    /// What the text model runs on, from what the machine offers (no process is asked).
+    async fn text_runs(&self, host: &dyn Host) -> Result<w::AiRuns, Error> {
+        use super::super::engine_pick::{NoGpu, Visible, planned_gpu};
+        let settings =
+            super::super::engine_setup::EngineSettings::read(&*host.reads()).map_err(internal)?;
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        let machine = search.machine().await;
+        Ok(match planned_gpu(&machine, &Visible::from_env()) {
+            Some(_) => w::AiRuns::Card,
+            None if matches!(settings.cfg.no_gpu, NoGpu::Cpu | NoGpu::CpuIdle) => w::AiRuns::Cpu,
+            None => w::AiRuns::Nothing,
+        })
+    }
+
+    /// `search/model-download-stop`: the running download ends and keeps what came; whether one was running.
+    pub(in crate::search) fn model_download_stop(&self, p: &w::StopDownloadParams) -> bool {
+        let stop = saman::lock(&self.stops).remove(p.model.as_str());
+        stop.is_some_and(|stop| stop.send(()).is_ok())
     }
 
     /// `search/model-download` of the text model: its GGUF and the engine assets this machine lacks, under one consent
@@ -414,7 +484,7 @@ impl Hub {
         p: w::DownloadParams,
     ) -> Result<w::Started, Error> {
         let dirs = self.dirs()?;
-        let pin = hrafn_embed::TEXT_MODEL;
+        let pin = self.text_pin();
         let installs = self
             .search
             .get()
@@ -465,6 +535,8 @@ impl Hub {
         let state = self.download.clone();
         let moved = self.moved.clone();
         moved.send_replace(());
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        saman::lock(&self.stops).insert(pin.id.to_owned(), stop);
         let models = super::super::models_root(&dirs.env);
         let engine_dirs: Vec<PathBuf> = missing
             .iter()
@@ -475,36 +547,40 @@ impl Hub {
                 saman::lock(&state).insert(pin.id.to_owned(), Progress { have, total });
                 moved.send_replace(());
             };
-            let mut result = super::super::download_pin(&pin, &models, &base, &have).await;
-            let mut before = pin.bytes;
-            for (asset, dir) in missing.iter().zip(&engine_dirs) {
-                if result.is_err() {
-                    break;
+            let work = async {
+                let mut result = super::super::download_pin(&pin, &models, &base, &have).await;
+                let mut before = pin.bytes;
+                for (asset, dir) in missing.iter().zip(&engine_dirs) {
+                    if result.is_err() {
+                        break;
+                    }
+                    let asset_consent = super::super::Consent {
+                        model: asset.id(),
+                        bytes: asset.total_bytes(),
+                        at: consent.at,
+                    };
+                    result = super::super::engine_install::install_with(
+                        asset,
+                        &asset_consent,
+                        dir,
+                        &|got| have(before + got),
+                    )
+                    .await
+                    .map(|_| ());
+                    before += asset.total_bytes();
                 }
-                let asset_consent = super::super::Consent {
-                    model: asset.id(),
-                    bytes: asset.total_bytes(),
-                    at: consent.at,
-                };
-                result = super::super::engine_install::install_with(
-                    asset,
-                    &asset_consent,
-                    dir,
-                    &|got| have(before + got),
-                )
-                .await
-                .map(|_| ());
-                before += asset.total_bytes();
-            }
-            let failed = result.as_ref().err().map(|e| format!("{e:?}"));
+                result
+            };
+            let end = tokio::select! {
+                Ok(()) = stopped => Event::Stop,
+                result = work => {
+                    let failed = result.as_ref().err().map(|e| format!("{e:?}"));
+                    let ids = assets.iter().map(|a| a.id()).collect();
+                    install_end(pin.sha256, ids, failed)
+                }
+            };
             saman::lock(&state).remove(pin.id);
-            let ids = assets.iter().map(|a| a.id()).collect();
-            annall::done(
-                installs
-                    .apply(pin.id, install_end(pin.sha256, ids, failed))
-                    .await,
-                "search: install",
-            );
+            annall::done(installs.apply(pin.id, end).await, "search: install");
             moved.send_replace(());
         });
         Ok(w::Started { started: true })

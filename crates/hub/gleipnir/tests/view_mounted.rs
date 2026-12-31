@@ -155,6 +155,58 @@ fn a_normal_file_saved_by_rename_or_in_place_shows_its_new_text() {
     });
 }
 
+/// The kernel keeps a size for a moment and cuts a read at it: an open right after a change must read the file of now.
+#[test]
+#[ignore = "needs /dev/fuse: the stage agent-sandbox"]
+fn a_file_that_grew_or_got_shorter_is_read_whole_at_once() {
+    run(|b| {
+        let fx = Fx::new(b, |root| put(b, &root.join("a.txt"), "one"));
+        let (on_disk, seen) = (fx.root.join("a.txt"), fx.at.join("a.txt"));
+        assert_eq!(text(b, &seen), "one");
+        for turn in 0..20 {
+            let grown = "one and more ".repeat(turn + 2);
+            put(b, &on_disk, &grown);
+            assert_eq!(text(b, &seen), grown, "grown, turn {turn}");
+            // no zero bytes at its end, none of the longer text
+            put(b, &on_disk, "short");
+            assert_eq!(text(b, &seen), "short", "shorter, turn {turn}");
+        }
+    });
+}
+
+/// An open drops kept attributes from the thread that answers it: opens and saves of one file at once all end.
+#[test]
+#[ignore = "needs /dev/fuse: the stage agent-sandbox"]
+fn many_opens_of_a_file_that_changes_all_end() {
+    run(|b| {
+        let fx = Fx::new(b, |root| put(b, &root.join("a.txt"), "one"));
+        let on_disk = fx.root.join("a.txt");
+        let readers: Vec<_> = (0..8)
+            .map(|n| {
+                let seen = fx.at.join("a.txt");
+                saman::spawn_thread(&format!("reader-{n}"), move |b| {
+                    for _ in 0..200 {
+                        // a save can take the file away between its open and its judgement
+                        match eitri::fs::read_to_string(b, &seen) {
+                            Ok(_) => {}
+                            Err(e) => assert_eq!(e.kind(), ErrorKind::NotFound, "{e}"),
+                        }
+                    }
+                })
+                .unwrap()
+            })
+            .collect();
+        let mut turn = 0;
+        while !readers.iter().all(|r| r.is_finished()) {
+            turn += 1;
+            save(b, &on_disk, &"x".repeat(turn % 5000 + 1));
+        }
+        for reader in readers {
+            saman::join(b, reader).unwrap();
+        }
+    });
+}
+
 #[test]
 #[ignore = "needs /dev/fuse: the stage agent-sandbox"]
 fn a_changed_deny_list_holds_at_the_next_open_and_stops_reads_of_an_open_file() {

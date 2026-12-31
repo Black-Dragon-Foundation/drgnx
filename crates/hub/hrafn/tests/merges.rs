@@ -16,8 +16,10 @@ fn files() -> Vec<(&'static str, &'static [u8])> {
     ]
 }
 
-/// Nine more passes, a file each: with the first, ten level-0 segments (a pass no longer merges).
+/// Nine more passes, a file each: with the first, ten level-0 segments (a pass no longer merges). A pass of one file
+/// leaves it fresh, so each is settled into its segment.
 async fn nine_passes(b: &saman::Blocking, r: &Repo) {
+    crate::settle(&r.store).await;
     for i in 0..9 {
         put_async(
             &r.root,
@@ -28,6 +30,7 @@ async fn nine_passes(b: &saman::Blocking, r: &Repo) {
         git(b, &r.root, &["add", "-A", "-f"]);
         git(b, &r.root, &["commit", "-q", "-m", "more"]);
         r.index(b).await;
+        crate::settle(&r.store).await;
     }
 }
 
@@ -197,6 +200,99 @@ async fn rows_of(r: &Repo, state: &'static str) -> i64 {
         .unwrap()
 }
 
+/// A saved file whose text changes and comes back while the fresh rows move into their segment is still found.
+#[test]
+fn a_text_that_comes_back_while_it_moves_is_found() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &files()).await;
+            for i in 0..70u64 {
+                let name = format!("s/s{i}.txt");
+                put_async(
+                    &r.root,
+                    &name,
+                    format!("saved file {i} only{i}x\n").as_bytes(),
+                )
+                .await;
+                git(b, &r.root, &["add", &name]);
+                assert_eq!(save(&r, &[(&name, i + 1)]).await.fast, [name.as_str()]);
+            }
+            begun(&r).await;
+            put_async(&r.root, "s/s0.txt", b"saved file 0 changedzero\n").await;
+            assert_eq!(save(&r, &[("s/s0.txt", 71)]).await.fast, ["s/s0.txt"]);
+            put_async(&r.root, "s/s0.txt", b"saved file 0 only0x\n").await;
+            assert_eq!(save(&r, &[("s/s0.txt", 72)]).await.fast, ["s/s0.txt"]);
+            let steps = to_idle(&r.store).await;
+            assert!(steps.contains(&MergeStep::Swapped), "{steps:?}");
+            let a = both(&r, &q("only0x")).await;
+            assert_eq!(a.hits.len(), 1, "{a:?}");
+            assert!(a.moved.is_empty(), "{a:?}");
+        });
+    })
+    .unwrap();
+}
+
+/// The merger's work for 256 saves is fewer transactions than there were saves.
+#[test]
+fn the_merger_makes_fewer_transactions_than_there_were_saves() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &files()).await;
+            for i in 0..256u64 {
+                let name = format!("s/s{i}.txt");
+                put_async(
+                    &r.root,
+                    &name,
+                    format!("saved file {i} only{i}x\n").as_bytes(),
+                )
+                .await;
+                git(b, &r.root, &["add", &name]);
+                assert_eq!(save(&r, &[(&name, i + 1)]).await.fast, [name.as_str()]);
+            }
+            let steps = to_idle(&r.store).await;
+            assert!(steps.len() < 256, "{} steps: {steps:?}", steps.len());
+            assert!(live(&r).await >= 2, "{steps:?}");
+            assert_eq!(both(&r, &q("only200x")).await.hits.len(), 1);
+        });
+    })
+    .unwrap();
+}
+
+/// 70 saved files are fresh rows; the merger writes them as one segment in steps, and each is found before, between the
+/// steps, after a kill that cut the segment, and after the swap.
+#[test]
+fn fresh_blobs_become_one_segment_in_steps_and_a_kill_loses_none() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let mut r = Repo::new(b, &files()).await;
+            for i in 0..70u64 {
+                let name = format!("s/s{i}.txt");
+                put_async(
+                    &r.root,
+                    &name,
+                    format!("saved file {i} only{i}x\n").as_bytes(),
+                )
+                .await;
+                git(b, &r.root, &["add", &name]);
+                assert_eq!(save(&r, &[(&name, i + 1)]).await.fast, [name.as_str()]);
+            }
+            assert_eq!(live(&r).await, 0, "a save writes no segment");
+            assert_eq!(both(&r, &q("only7x")).await.hits.len(), 1);
+            begun(&r).await;
+            assert_eq!(both(&r, &q("only69x")).await.hits.len(), 1);
+            crate::restart_store(&mut r.store).await;
+            assert_eq!(both(&r, &q("only7x")).await.hits.len(), 1);
+            let steps = to_idle(&r.store).await;
+            assert!(steps.contains(&MergeStep::Swapped), "{steps:?}");
+            assert_eq!(live(&r).await, 1, "{steps:?}");
+            for i in [0, 7, 69] {
+                assert_eq!(both(&r, &q(&format!("only{i}x"))).await.hits.len(), 1);
+            }
+        });
+    })
+    .unwrap();
+}
+
 /// Each step of a merge writes a bounded part, however many different grams its inputs have together: a posting row is a
 /// page of its own in the store's log, and a step that writes tens of thousands of them holds back every other writer.
 #[test]
@@ -207,6 +303,7 @@ fn a_merge_step_writes_a_bounded_part() {
         saman::block_on_current(async {
             let r = Repo::new(b, &files()).await;
             let mut seed = 7u64;
+            crate::settle(&r.store).await;
             for i in 0..9 {
                 let mut text = format!("unique{i}\n");
                 for at in 0..4000 {
@@ -221,6 +318,7 @@ fn a_merge_step_writes_a_bounded_part() {
                 git(b, &r.root, &["add", "-A", "-f"]);
                 git(b, &r.root, &["commit", "-q", "-m", "more"]);
                 r.index(b).await;
+                crate::settle(&r.store).await;
             }
             let (mut written, mut steps) = (0, 0);
             loop {

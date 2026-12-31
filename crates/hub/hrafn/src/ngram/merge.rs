@@ -52,11 +52,16 @@ pub struct SegInfo {
 /// end earlier, at a number of bytes written (`snapshot/ngram.rs`).
 pub const CHUNK: usize = 512;
 
+/// A write with fewer new blobs than this keeps them fresh, and this many fresh ones are written as one segment, unless
+/// [`CodeStore::set_fresh_min`] says another count for the second.
+pub const FRESH: usize = 64;
+
 /// One step of the merge, in its own transaction.
 pub async fn step(store: &CodeStore) -> Result<MergeStep, StoreError> {
     let chunk = store.merge_chunk();
+    let fresh = store.fresh_min();
     let done = store
-        .apply(vec![Change::Merge { chunk }])
+        .apply(vec![Change::Merge { chunk, fresh }])
         .await?
         .outcomes()?;
     Ok(done

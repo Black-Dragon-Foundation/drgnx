@@ -554,7 +554,7 @@ reach = "app"
 words = "ghost text autocomplete model"
 kind = "bool"
 default = false
-doc = "AI text at the cursor from a model on this machine, while you type. Off until you turn it on."
+doc = "AI text at the cursor from a model on this machine, while you type. The text of your files stays on this computer. Off until you turn it on."
 
 [[setting]]
 name = "completion.ai-battery-stop"

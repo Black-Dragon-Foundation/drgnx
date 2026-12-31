@@ -682,7 +682,7 @@ impl App {
             }
             Target::Path(_) => vec![row(COPY, "Copy path")],
             Target::Project(root) => {
-                let open = self.open_projects.shown().is_some_and(|p| p.root() == root);
+                let open = self.project_at(os).is_some_and(|p| p.root() == root);
                 let rows = [
                     row(COPY, "Copy path"),
                     row("file.open-folder", "Open folder\u{2026}"),

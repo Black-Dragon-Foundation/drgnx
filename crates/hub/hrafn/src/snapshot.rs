@@ -136,7 +136,7 @@ pub enum Change {
     },
     /// One step of the index's merge (`ngram/merge.rs`): at most CHUNK grams of each input copied. The index never
     /// changes what a scan answers, so no epoch moves.
-    Merge { chunk: usize },
+    Merge { chunk: usize, fresh: usize },
     /// The base rows the next changes of the batch write are a pass's, which listed the tree when the watcher's
     /// sequence was MARK: a row whose save is newer (`file.seq` above MARK) is left as the save wrote it.
     Guard { mark: u64 },
@@ -461,6 +461,15 @@ impl CodeStore {
         self.shared().merge_chunk()
     }
 
+    /// How many fresh blobs make a segment ([`crate::ngram::merge::FRESH`] unless set).
+    pub fn set_fresh_min(&self, n: usize) {
+        self.shared().set_fresh_min(n);
+    }
+
+    pub(crate) fn fresh_min(&self) -> usize {
+        self.shared().fresh_min()
+    }
+
     /// The paths whose parse is owed (a save wrote their row; the chunks, symbols and references come with the next
     /// pass): the parse modes answer "pending" for them.
     pub async fn owed_paths(&self) -> Result<Vec<String>, StoreError> {
@@ -496,7 +505,8 @@ impl CodeStore {
                 let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
                 let post = n("select coalesce(sum(length(ids) + 8), 0) from ngram_post")?;
                 let blobs = n("select coalesce(sum(length(blob) + 16), 0) from ngram_blob")?;
-                Ok((post + blobs).max(0) as u64)
+                let fresh = n("select coalesce(sum(length(grams) + 8), 0) from ngram_fresh")?;
+                Ok((post + blobs + fresh).max(0) as u64)
             })
             .await?)
     }
@@ -854,7 +864,7 @@ fn change(
             unread::write(c, *view, scope.as_deref(), found, *at, *mark)?;
             Ok(Outcome::Done)
         }
-        Change::Merge { chunk } => Ok(Outcome::Merge(ngram::merge_step(c, *chunk)?)),
+        Change::Merge { chunk, fresh } => Ok(Outcome::Merge(ngram::merge_step(c, *chunk, *fresh)?)),
         Change::TreeOpen {
             key,
             root,

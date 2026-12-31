@@ -820,10 +820,10 @@ impl App {
                 .is_some_and(|(cmd, _)| cmd.0.starts_with("clipboard."))
     }
 
-    /// The project of the window, and the day now.
-    fn clip_here(&self) -> Here {
+    /// The project of window OS, and the day now.
+    fn clip_here(&self, os: u64) -> Here {
         Here {
-            project: self.open_projects.shown().map(|p| p.root().to_path_buf()),
+            project: self.root_at(os).map(Path::to_path_buf),
             day: stund::local(now_ms() / 1000).day,
         }
     }
@@ -848,7 +848,7 @@ impl App {
     pub(super) fn words_for_history(&self, v: &View) -> Option<String> {
         let asked = v.asked.as_ref().filter(|q| q.searches())?;
         let none = v.listed.is_empty() && !v.waits() && v.edit.is_none();
-        let there = self.open_projects.shown().is_some() && self.has_history();
+        let there = self.project_at(v.os).is_some() && self.has_history();
         (none && there).then(|| asked.words.trim().to_owned())
     }
 
@@ -989,7 +989,7 @@ impl App {
                 v.pick(on);
             }
         }
-        let here = self.clip_here();
+        let here = self.clip_here(v.os);
         let seen = (self.pieces.revision(), self.clip.deletions, here.clone());
         let fresh = v.seen.as_ref() != Some(&seen);
         if fresh {

@@ -1,7 +1,7 @@
 //! Pictures of the settings page: the editor's own settings, with some set as a hub would say it.
 
 use mot::Theme;
-use runstav::methods::search::TextModelAnswer;
+use runstav::methods::search::{AiRuns, TextModelAnswer};
 use serde_json::{Value, json};
 
 use super::WINDOW;
@@ -14,10 +14,12 @@ fn model(state: &str) -> TextModelAnswer {
         name: "Qwen2.5-Coder 1.5B".into(),
         licence: "Apache 2.0".into(),
         source: "huggingface.co".into(),
-        bytes: 1_650_000_000,
+        bytes: 1_640_000_000,
         installed: false,
         have: (state == "download").then_some(677_000_000),
         error: (state == "failed").then(|| "huggingface.co did not answer.".into()),
+        here: (state == "failed").then_some(677_000_000),
+        runs: AiRuns::Card,
     }
 }
 

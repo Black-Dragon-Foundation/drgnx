@@ -67,6 +67,8 @@ pub enum InstallFailure {
 pub enum Gone {
     /// FILE (its path) is missing or not its size.
     FileGone { file: String },
+    /// The user stopped its download; what came stays.
+    Stopped,
 }
 
 impl Install {
@@ -83,6 +85,9 @@ impl Install {
             Install::NotInstalled {
                 reason: Gone::FileGone { file },
             } => format!("{file} is gone: download or import it again"),
+            Install::NotInstalled {
+                reason: Gone::Stopped,
+            } => "its download was stopped".into(),
         }
     }
 }
@@ -96,6 +101,8 @@ pub enum Event {
     Done { sha: String, assets: Vec<String> },
     /// It failed, and how.
     Fail { detail: String },
+    /// The user stopped its download.
+    Stop,
     /// The hub started (the restart story).
     HubStart,
     /// A reader found FILE of an installed model gone.
@@ -153,7 +160,12 @@ pub fn step(
                 },
             }))
         }
-        (_, Event::Done { .. } | Event::Fail { .. }) => Err(Refused::NotRunning),
+        (Some(Install::Installing { run: r, .. }), Event::Stop) if ours(r) => {
+            Ok(Some(Install::NotInstalled {
+                reason: Gone::Stopped,
+            }))
+        }
+        (_, Event::Done { .. } | Event::Fail { .. } | Event::Stop) => Err(Refused::NotRunning),
         (Some(Install::Installing { run: r, .. }), Event::HubStart) if !ours(r) => {
             Ok(Some(Install::Failed {
                 reason: InstallFailure::Interrupted,

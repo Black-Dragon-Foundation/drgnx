@@ -1,8 +1,14 @@
-{"scenario": "search/text-model-says-what-a-download-fetches", "requires": ["v1"], "doc": "`search/text-model` says the model of the AI text before it is here: its id, its licence and that it is not installed. It is the user's: an agent is refused (not-allowed). It downloads nothing."}
+{"scenario": "search/text-model-says-what-a-download-fetches", "requires": ["v1"], "doc": "`search/text-model` says the model of the AI text before it is here: its id, its licence and that it is not installed. It is the user's: an agent is refused (not-allowed). It downloads nothing. An agent can neither start nor stop the download, and a stop when nothing runs answers false."}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
 {"do": "send", "conn": "a", "json": {"id": 1, "method": "search/text-model", "params": {}}}
 {"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 2, "method": "search/model-download", "params": {"model": "qwen2.5-coder-1.5b-q8_0", "consent": {"bytes": 1}}}}
+{"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 3, "method": "search/model-download-stop", "params": {"model": "qwen2.5-coder-1.5b-q8_0"}}}
+{"do": "expect", "conn": "a", "json": {"id": 3, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "search/model-download-stop", "params": {"model": "qwen2.5-coder-1.5b-q8_0"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": false}}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "search/text-model", "params": {}}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": {"model": "qwen2.5-coder-1.5b-q8_0", "licence": "Apache-2.0", "installed": false}}}

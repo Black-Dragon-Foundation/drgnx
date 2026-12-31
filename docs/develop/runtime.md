@@ -1826,7 +1826,7 @@ One engine for every mode, over one snapshot:
   Kelvin sign or the long s is `wild` and a candidate of every `Need::Folded` (a case-insensitive reading, or a
   case-insensitive group of a regex). `need_of_text` takes the literal runs a regex's every match holds (alternations
   are `Or`, `x*` and classes are nothing); `need_of_pattern` takes a structural pattern's `Pattern::literals()`. Storage
-  is `ngram_seg`, `ngram_blob`, `ngram_post` (schema 11): a segment per batch of whole files, written by the one
+  is `ngram_seg`, `ngram_blob`, `ngram_post` and `ngram_fresh` (schema 18; `docs/develop/hrafn-index.md`), written by the one
   writer in that batch's transaction (`Content.grams`), merged by level (`Change::MergeNgrams`, fan-out 8, blobs no
   row names dropped). A blob with no grams (`Entry.indexed` false: written by a path that gives none, or not parsed)
   is always read; more than 30 % of the indexed blobs qualifying returns no candidates, and the scan reads every file.

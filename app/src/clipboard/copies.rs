@@ -409,7 +409,7 @@ impl App {
         link.pool()
             .clone()
             .spawn("app:copies", async move {
-                let told = answered(&link, files.into_iter().collect(), None).await;
+                let told = answered(&link, files.into_iter().collect(), Vec::new()).await;
                 link.tell(Msg::Copied(Box::new(told)));
             })
             .detach("a question ends with the hub's answer");

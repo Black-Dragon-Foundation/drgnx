@@ -554,7 +554,11 @@ mod tests {
             want.extend(FRONT_WRITES);
             want.extend(CORE_WRITES);
             // Hrafn's: the index and the consented download change what the hub holds
-            want.extend(["search/index", "search/model-download"]);
+            want.extend([
+                "search/index",
+                "search/model-download",
+                "search/model-download-stop",
+            ]);
             // vector packs: an export writes a file, an import writes the cache
             want.extend(["search/export", "search/import"]);
             // managing indexing (the user's): a state kept in the store, a store deleted, a pin forgotten

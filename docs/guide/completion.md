@@ -13,7 +13,8 @@ in a comment or a string, or while a paste waits to be taken.
 | `escape` | closes the list |
 
 The foot of the list says what `tab` and `enter` do now. A row has no mark when the letters before the cursor are a
-whole word already, unless you asked for the list with its key. A `tab` that you pressed before the list was on the
+whole word already, unless you asked for the list with its key, and when the list itself came after your key (a
+slow language server): `down` chooses its first row. A `tab` that you pressed before the list was on the
 screen indents. The commands `completion.take`, `completion.next`, `completion.previous` and `completion.close` do
 the same from the search field or a key of your own. With several cursors the word goes to each of them, and one undo takes all of it back.
 
@@ -38,8 +39,9 @@ and for a snippet that drgnx cannot read, the row puts in plain text.
 
 The settings page shows the model under **AI text** before it is here: its name, its licence, its size and the
 host that it comes from. **Download ... and turn on** is your yes to that download; nothing is downloaded without
-it. The status bar says `AI on this computer`, how far the download is, or why there is no AI text
-(`AI off: on battery`).
+it. While it comes, **Stop** stands beside the bar; what came stays, and the next download goes on from it. The
+text of your files stays on this computer. The status bar says `AI on this computer`, how far the download is, or
+why there is no AI text (`AI off: on battery`).
 
 With the setting `completion.ai` on, a model on this computer offers the text that follows the cursor while you
 type. It is off until you turn it on. The text shows in the weak colour with a dotted line under it, and it is not

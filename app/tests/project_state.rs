@@ -4,12 +4,14 @@
 
 use drgnx::frame::App;
 use drgnx::index::View;
+use runstav::methods::lsp::{Problem, Span};
 use runstav::methods::search::IndexState;
 use runstav::methods::shelf::{Missing, MissingLanguage};
 use std::path::{Path, PathBuf};
 
 use crate::common;
 use crate::cursor::start_of;
+use crate::moved::keys;
 use crate::pane::{read_done, until_app};
 use crate::start::{app_with, folder};
 use crate::thumb::views;
@@ -165,4 +167,80 @@ fn the_files_that_are_not_saved_come_back_to_the_window_of_their_project() {
         drop((app, rt));
     })
     .unwrap();
+}
+
+#[test]
+fn the_extensions_page_says_what_the_project_of_its_window_turns_off() {
+    two_projects(|b, _, app, alpha, beta| {
+        app.extensions_page_for_test(1).unwrap();
+        app.extensions_page_for_test(2).unwrap();
+        for os in [1, 2] {
+            common::draw(app, b, os);
+        }
+        // no turn from here on: a hub that is not there answers that it has no such setting
+        app.off_came_for_test(alpha, &["rust"]);
+        app.off_came_for_test(beta, &[]);
+        let (on, off) = ("Turn on in this project", "Turn off in this project");
+        let one = text(app, b, 1);
+        assert!(one.contains(on) && !one.contains(off), "{one}");
+        let two = text(app, b, 2);
+        assert!(two.contains(off) && !two.contains(on), "{two}");
+    });
+}
+
+fn problem(file: &Path, severity: &str) -> Problem {
+    Problem {
+        place: Span {
+            path: file.to_string_lossy().into_owned(),
+            line: 0,
+            column: 0,
+            end_line: 0,
+            end_column: 1,
+        },
+        severity: severity.to_owned(),
+        message: "made".to_owned(),
+        source: None,
+    }
+}
+
+#[test]
+fn each_status_line_counts_the_problems_of_its_own_project() {
+    two_projects(|_, _, app, alpha, beta| {
+        let (one, two) = (alpha.join("a.rs"), beta.join("b.rs"));
+        let errors = vec![problem(&one, "error"), problem(&one, "error")];
+        app.problems_came_for_test(one.clone(), errors);
+        app.problems_came_for_test(two.clone(), vec![problem(&two, "warning")]);
+        assert_eq!(app.problem_counts_for_test(1), (2, 0));
+        assert_eq!(app.problem_counts_for_test(2), (0, 1));
+    });
+}
+
+#[test]
+fn the_clipboard_of_a_window_names_the_project_of_a_piece_from_another() {
+    two_projects(|b, rt, app, alpha, beta| {
+        open_file(b, rt, app, 1, alpha, "from-alpha.txt");
+        open_file(b, rt, app, 2, beta, "in-beta.txt");
+        let view = views(app)[0];
+        common::click(app, b, 1, start_of(view, 0));
+        crate::cursor::keys(app, b, &["shift+end", "ctrl+c"]);
+        keys(app, b, 2, "ctrl+alt+v");
+        let other = "alpha \u{b7} from-alpha.txt";
+        until_app(b, rt, app, |app: &mut App| {
+            common::turn(app, b, 2);
+            common::draw(app, b, 2);
+            app.window_text(2).contains(other)
+        });
+        keys(app, b, 2, "escape");
+        keys(app, b, 1, "ctrl+alt+v");
+        until_app(b, rt, app, |app: &mut App| {
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+            app.window_text(1).contains("from-alpha.txt:1")
+        });
+        assert!(
+            !app.window_text(1).contains(other),
+            "{}",
+            app.window_text(1)
+        );
+    });
 }

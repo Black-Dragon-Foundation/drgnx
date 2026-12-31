@@ -212,8 +212,11 @@ session (`einherjar::view_server`). The project's `.git` folder is bound as it i
 - **At each open** the process opens the file with no link followed, takes the path of what it opened and asks the rule:
   the names of secret files (`stig::secret`) and the user's deny list, which the hub gives it (`SharedDeny::of_hub`, one
   look through the hub for each question). No word from the hub, or a list that cannot be read, refuses the open.
-- **The kernel keeps no permission.** A file's name and attributes live for no time; only a folder's name is kept for
-  1 s. On a change of the list the process drops the text of the open files.
+- **The kernel keeps no permission.** Each open and each listing asks. A folder's name is kept for 1 s, and a file's
+  name and attributes for 100 ms: an open drops them when the size or the time on the disk differs from what the kernel
+  was told, so no read is cut short. A `stat` alone can be 100 ms old, and a descriptor that is open while its file
+  grows finds the new end up to 100 ms later. On a change of the list the process drops the text of the open files;
+  names and sizes of private files show in any case.
 - **One owner.** The session owns the view. When the process ends by itself, the hub ends the agent's program. The start
   of the hub removes every view that an earlier hub left below the runtime folder.
 - **No view, no chat.** Without the full sandbox, `/dev/fuse` or `fusermount3`, or with a deny list that cannot be read,

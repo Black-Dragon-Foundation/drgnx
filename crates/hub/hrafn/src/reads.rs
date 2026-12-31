@@ -32,6 +32,7 @@ pub(crate) struct Shared {
     reads: AtomicU64,
     fold_min: AtomicUsize,
     merge_chunk: AtomicUsize,
+    fresh_min: AtomicUsize,
     hook: Mutex<Option<Hook>>,
     trees: Mutex<HashMap<View, Arc<Snapshot>>>,
 }
@@ -56,6 +57,7 @@ impl Shared {
             reads: AtomicU64::new(1),
             fold_min: AtomicUsize::new(FOLD_MIN),
             merge_chunk: AtomicUsize::new(crate::ngram::merge::CHUNK),
+            fresh_min: AtomicUsize::new(crate::ngram::merge::FRESH),
             hook: Mutex::new(None),
             trees: Mutex::new(HashMap::new()),
         })
@@ -84,6 +86,14 @@ impl Shared {
 
     pub(crate) fn merge_chunk(&self) -> usize {
         self.merge_chunk.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_fresh_min(&self, n: usize) {
+        self.fresh_min.store(n.max(1), Ordering::SeqCst);
+    }
+
+    pub(crate) fn fresh_min(&self) -> usize {
+        self.fresh_min.load(Ordering::SeqCst)
     }
 
     /// VIEW's snapshot of the rows C's transaction sees, at EPOCH (built by reading every file row).

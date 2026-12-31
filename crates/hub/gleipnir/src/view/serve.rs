@@ -1,17 +1,20 @@
 //! The private view as a mounted file system (FUSE, read-only): each request goes to [`View`] on the pool of the caller,
 //! and the answer goes back from there. Linux only.
 //!
-//! - **The kernel keeps no permission.** Each open and each listing asks the view. A file's name and attributes live for
-//!   no time and its text is dropped at each open. Only a folder's name is kept, for [`A_FOLDER`]: that saves a lookup for
-//!   each part of a path, and opening or listing anything below it still asks. When the rule changes, [`Mounted::rejudge`]
-//!   drops the text of the open files too.
+//! - **The kernel keeps no permission.** Each open and each listing asks the view, and a file's text is dropped at each
+//!   open. A folder's name is kept for [`A_FOLDER`]: that saves a lookup for each part of a path, and opening or listing
+//!   anything below it still asks. When the rule changes, [`Mounted::rejudge`] drops the text of the open files too.
+//! - **A file's name and attributes are kept for [`FOR_A_MOMENT`]**, so the several questions of one program about one
+//!   file ask once. The view is not told when the disk changes, and the kernel cuts a read at the size that it keeps: so
+//!   an open compares the file's size and time with what the kernel was last told, and drops the kept attributes when
+//!   they differ. That a file became private changes neither answer: its name and size show, only its text is kept back.
 //! - **An inode is a path.** A name that moves outside the view is another inode here; no number is used again.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eitri::FsError;
@@ -23,8 +26,10 @@ use fuser::{
 
 use super::{Attr, Entry, Opened, Refused, Rule, View};
 
-/// How long the kernel may answer a file's name or its attributes by itself: its size must be the one of now.
-const NOT_AT_ALL: Duration = Duration::ZERO;
+/// How long the kernel may answer a file's name or its attributes by itself. An open mends a size that moved; a `stat`
+/// alone can say an old size, or a name that was removed, for this long. A descriptor that is open while its file grows
+/// reads up to the kept size, and finds the new end at its first read after this time.
+const FOR_A_MOMENT: Duration = Duration::from_millis(100);
 
 /// How long the kernel may keep a folder's name and attributes.
 const A_FOLDER: Duration = Duration::from_secs(1);
@@ -48,7 +53,7 @@ fn kept_for(kind: Entry) -> Duration {
     if kind == Entry::Dir {
         A_FOLDER
     } else {
-        NOT_AT_ALL
+        FOR_A_MOMENT
     }
 }
 
@@ -58,6 +63,8 @@ struct Inodes {
     /// Number to the path below the view's folder, and how often the kernel was told of it.
     by_number: BTreeMap<u64, (PathBuf, u64)>,
     by_path: BTreeMap<PathBuf, u64>,
+    /// Number to the size and time that the kernel was last told.
+    said: BTreeMap<u64, (u64, i64)>,
     next: u64,
 }
 
@@ -67,6 +74,7 @@ impl Inodes {
         Inodes {
             by_number: BTreeMap::from([(root, (PathBuf::new(), 1))]),
             by_path: BTreeMap::from([(PathBuf::new(), root)]),
+            said: BTreeMap::new(),
             next: root + 1,
         }
     }
@@ -90,6 +98,16 @@ impl Inodes {
         number
     }
 
+    /// The kernel is told ATTR of NUMBER.
+    fn say(&mut self, number: u64, attr: Attr) {
+        self.said.insert(number, (attr.size, attr.mtime_s));
+    }
+
+    /// The kernel may keep another size or time of NUMBER than those of ATTR.
+    fn outdated(&self, number: u64, attr: Attr) -> bool {
+        self.said.get(&number) != Some(&(attr.size, attr.mtime_s))
+    }
+
     /// The kernel forgets TIMES of what it was told of NUMBER.
     fn forget(&mut self, number: u64, times: u64) {
         let Some(entry) = self.by_number.get_mut(&number) else {
@@ -101,6 +119,7 @@ impl Inodes {
             && let Some((path, _)) = self.by_number.remove(&number)
         {
             self.by_path.remove(&path);
+            self.said.remove(&number);
         }
     }
 }
@@ -131,6 +150,8 @@ struct Served<R> {
     known: Arc<Mutex<Known>>,
     pool: saman::Handle,
     counts: Arc<Counts>,
+    /// Set once the view is mounted.
+    notify: Arc<OnceLock<Notifier>>,
     /// The user that every name is shown as owned by.
     owner: (u32, u32),
 }
@@ -204,7 +225,12 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
         self.run(async move {
             match view.attr(&rel).await {
                 Ok(attr) => {
-                    let number = saman::lock(&known).inodes.told(&rel);
+                    let number = {
+                        let mut known = saman::lock(&known);
+                        let number = known.inodes.told(&rel);
+                        known.inodes.say(number, attr);
+                        number
+                    };
                     reply.entry(
                         &kept_for(attr.kind),
                         &file_attr(number, attr, owner),
@@ -225,10 +251,13 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
         let Some(rel) = self.path(ino) else {
             return reply.error(Errno::ENOENT);
         };
-        let (view, owner) = (self.view.clone(), self.owner);
+        let (view, known, owner) = (self.view.clone(), self.known.clone(), self.owner);
         self.run(async move {
             match view.attr(&rel).await {
-                Ok(attr) => reply.attr(&kept_for(attr.kind), &file_attr(ino.0, attr, owner)),
+                Ok(attr) => {
+                    saman::lock(&known).inodes.say(ino.0, attr);
+                    reply.attr(&kept_for(attr.kind), &file_attr(ino.0, attr, owner));
+                }
                 Err(why) => reply.error(errno(why)),
             }
         });
@@ -260,9 +289,21 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
             return reply.error(Errno::ENOENT);
         };
         let (view, known) = (self.view.clone(), self.known.clone());
+        let notify = self.notify.clone();
         self.run(async move {
             match view.open(&rel).await {
                 Ok(opened) => {
+                    let outdated = saman::lock(&known).inodes.outdated(ino.0, opened.attr());
+                    // Before the answer, so the program's first read asks the size again. It cannot lock against this
+                    // open: with a negative offset the kernel only marks the attributes of the inode as old
+                    // (fs/fuse/inode.c, fuse_reverse_inval_inode: no page lock and no inode lock; the pages and the
+                    // names, inval_entry, are what libfuse warns of). Nothing kept is an error here, and fine.
+                    if outdated
+                        && let Some(notify) = notify.get()
+                        && let Err(e) = notify.inval_inode(ino, -1, 0)
+                    {
+                        tracing::debug!("private view: nothing to drop: {e}");
+                    }
                     let handle = saman::lock(&known).hold(Held::File(ino.0, Arc::new(opened)));
                     // no flag: the text of the last open is dropped, and a program may map the file
                     // a close asks nothing: the view has nothing to write
@@ -414,7 +455,9 @@ pub fn mount<R: Rule + 'static>(
         next_handle: 0,
     }));
     let counts = Arc::new(Counts::default());
+    let notify = Arc::new(OnceLock::new());
     let served = Served {
+        notify: notify.clone(),
         view: Arc::new(view),
         known: known.clone(),
         pool,
@@ -435,6 +478,8 @@ pub fn mount<R: Rule + 'static>(
     config.n_threads = Some(READERS);
     config.clone_fd = true;
     let session = fuser::spawn_mount(served, at, &config)?;
+    // no program can have looked at a file of a folder whose mount has not returned
+    notify.get_or_init(|| session.notifier());
     Ok(Mounted {
         known,
         notify: session.notifier(),
