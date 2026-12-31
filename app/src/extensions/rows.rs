@@ -175,7 +175,8 @@ fn language_row(l: &Language, picked: &str) -> ExtensionRow {
         name: l.name.clone(),
         mark: mark_of(&l.name),
         version,
-        about: l.about.clone(),
+        // a row is narrow: the short word, and the page says it in full
+        about: l.about.replace("the search for definitions", "definitions"),
         signed: l.signed,
         chip: match l.stands {
             Stands::AsksMore => "asks for more".to_owned(),

@@ -108,7 +108,8 @@ impl Texts {
 }
 
 impl Documents {
-    /// A new view of document DOC for [`super::ViewBlock::words`]: its lines go on in the next row.
+    /// A new view of document DOC for [`super::ViewBlock::words`]: its lines go on in the next row. The user's cursor
+    /// is at the end of the text: the text of a field can be here before its view, and the user writes on after it.
     pub fn open_words(
         &mut self,
         e: &mut Engine,
@@ -122,6 +123,9 @@ impl Documents {
                 view.chosen_wrap = Some(skjal::Wrap::Soft);
             }
         });
+        let end = self.text_doc(doc, |d| d.buffer().len_chars())?;
+        let me = self.user_writer();
+        self.set_cursors(e, v, me, &[skjal::Sel::caret(end)])?;
         Ok(v)
     }
 

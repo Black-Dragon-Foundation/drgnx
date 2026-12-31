@@ -385,6 +385,10 @@ fn an_unsent_message_is_there_when_the_window_comes_back_to_its_project(b) {
     t.says("1 running");
     conversation(&mut t);
     t.until("its text", |app| app.agents_draft("a").as_deref() == Some("and test it"));
+    // the text was read before the field was made: what is typed goes after it
+    t.turn();
+    typed(&mut t, 1, " now");
+    assert_eq!(t.app.agents_draft("a").as_deref(), Some("and test it now"));
     t
 }
 
@@ -392,6 +396,8 @@ fn an_unsent_message_is_there_when_the_window_comes_back_to_its_project(b) {
 // is in the file.
 fn keys_before_the_draft_is_read_are_not_lost(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    // as the editor does at its start: the text is read from its journal, and is there before its field is made
+    t.app.keep_unsaved(b).unwrap();
     t.says("1 running");
     t.app.press(1, "agent.focus", None);
     t.app.press(1, "agent.open", None);
