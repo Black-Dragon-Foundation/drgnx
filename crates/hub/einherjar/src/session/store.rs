@@ -419,12 +419,12 @@ pub async fn delete_session(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Er
     .await
 }
 
-/// What SID's end leaves behind in `runtime.db`, gone in one transaction: its delegation and the wakes of its jobs (its
-/// row stays, the tombstone).
+/// What SID's end leaves behind in `runtime.db`, gone in one transaction: the wakes of its jobs.  Its row stays, the
+/// tombstone, and its delegation stays with it: a card, a job or a merge of an ended worker is judged by the same cells
+/// as before its end.
 pub async fn end_rows(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Error> {
     let sid = sid.to_owned();
     db.write(move |c| {
-        c.execute("delete from delegation where sid = ?1", [&sid])?;
         c.execute("delete from wake where session = ?1", [&sid])?;
         Ok(())
     })

@@ -1,4 +1,4 @@
-{"scenario": "manager/a-moved-worker-keeps-its-delegated-grants", "requires": ["v1", "test-hooks"], "doc": "C1-W: a manager starts a worker with code.edit never, then the worker is moved to another profile. The new session's parent is the manager, the delegation row is the new sid's (the old one's is gone) and still says code.edit never: a move only narrows."}
+{"scenario": "manager/a-moved-worker-keeps-its-delegated-grants", "requires": ["v1", "test-hooks"], "doc": "C1-W: a manager starts a worker with code.edit never, then the worker is moved to another profile. The new session's parent is the manager, the new sid has its delegation row (the ended session keeps its own with its record) and it still says code.edit never: a move only narrows."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init"], "expect_code": 0}
@@ -20,5 +20,5 @@
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"id": "$capture:new", "name": "$string"}}, "within_ms": 60000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/list"}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"sessions": {"$contains": [{"id": "$new", "parent": "$sid", "role": "worker"}]}}}, "within_ms": 30000}
-{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*), min(sid = '$new'), min(instr(cells, 'code.edit') > 0) from delegation", "rows": [[1, 1, 1]]}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*), min(instr(cells, 'code.edit') > 0) from delegation where sid = '$new'", "rows": [[1, 1]]}
 {"do": "sql_expect", "sql": "select count(*) from card where title like 'grants of %'", "rows": [[0]]}
