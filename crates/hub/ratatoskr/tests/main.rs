@@ -36,6 +36,7 @@ mod memory_cli;
 mod memory_hook;
 mod no_old_history;
 mod pair_timing;
+mod private_doors;
 mod proc_record;
 mod question_time;
 mod record_folders;
