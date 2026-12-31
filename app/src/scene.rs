@@ -20,6 +20,7 @@ mod menus;
 mod restore;
 mod review;
 mod settings;
+mod views;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -69,7 +70,7 @@ use std::sync::{Arc, mpsc};
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub static SCENES: [(&str, &str); 604] = [
+pub static SCENES: [(&str, &str); 618] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -674,6 +675,20 @@ pub static SCENES: [(&str, &str); 604] = [
     ("settings-none-dark", "dark"),
     ("settings-nohub-dark", "dark"),
     ("settings-nohub-light", "light"),
+    ("work-tree-dark", "dark"),
+    ("work-tree-light", "light"),
+    ("work-tree-narrow-dark", "dark"),
+    ("work-board-dark", "dark"),
+    ("work-task-dark", "dark"),
+    ("work-task-light", "light"),
+    ("work-empty-dark", "dark"),
+    ("markdown-side-dark", "dark"),
+    ("markdown-side-light", "light"),
+    ("markdown-page-dark", "dark"),
+    ("markdown-long-dark", "dark"),
+    ("cards-tab-dark", "dark"),
+    ("cards-tab-light", "light"),
+    ("cards-none-dark", "dark"),
 ];
 
 /// What a `palette` scene has typed in the palette's field.
@@ -921,6 +936,9 @@ pub fn render(
         "review",
         "kit",
         "settings",
+        "work",
+        "markdown",
+        "cards",
     ]
     .iter()
     .any(|p| name.starts_with(p));
@@ -948,11 +966,20 @@ pub fn render(
         "goto-line",
         "title",
         "projects",
+        "work",
+        "markdown",
+        "cards",
     ]
     .iter()
     .any(|p| name.starts_with(p))
     {
         made::state(b, &mut app, name)?;
+    }
+    if ["work", "markdown", "cards"]
+        .iter()
+        .any(|p| name.starts_with(p))
+    {
+        views::draw(b, &mut app, &theme, name)?;
     }
     // the states with no text have nothing to colour, and a file whose pack is asked about has no grammar yet
     let no_text = matches!(

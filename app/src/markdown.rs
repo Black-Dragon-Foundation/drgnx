@@ -428,6 +428,35 @@ mod tests {
         assert_eq!(rows[1].block, picture);
     }
 
+    /// [D] pure: HTML, a link to a file of the machine and a picture of the web are words and addresses of the page:
+    /// no block of it is anything that loads or runs.
+    #[test]
+    fn hostile_text_is_only_words_and_addresses() {
+        let rows = rows(
+            "<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n\
+             [f](file:///etc/passwd)\n\n![p](https://example.org/t.png)\n",
+        );
+        let mut picture = 0;
+        let mut html = 0;
+        for row in &rows {
+            match &row.block {
+                Block::Picture { target, .. } => {
+                    assert_eq!(target, "https://example.org/t.png");
+                    picture += 1;
+                }
+                Block::Html(_) => html += 1,
+                Block::Words { runs, .. } => {
+                    let said: String = runs.iter().map(|(_, t)| t.as_str()).collect();
+                    assert!(!said.contains("<script"), "{said}");
+                }
+                Block::Code { .. } | Block::Table(_) | Block::Rule => {
+                    panic!("no such block is written")
+                }
+            }
+        }
+        assert_eq!((picture, html > 0), (1, true));
+    }
+
     #[test]
     fn tasks_tables_notes_and_html_are_their_own() {
         let text = "- [x] done\n\n|a|b|\n|-|-|\n|1|2|\n\n> [!WARNING]\n> hot\n\n<div>\n</div>\n";

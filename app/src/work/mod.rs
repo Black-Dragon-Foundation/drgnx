@@ -141,6 +141,8 @@ pub(crate) struct Work {
     spare: Vec<Core>,
     spare_lines: Vec<Obj<Line>>,
     slab: Option<tafl::SlabId>,
+    /// A picture put the tasks here: the view says nothing of the hub.
+    pictured: bool,
     /// The task that was read last with its links and notes.
     entity: Option<(String, Value)>,
     /// The ids of the tasks that are being read.
@@ -312,6 +314,41 @@ impl App {
         }
     }
 
+    /// The view shows ROWS as the hub would say them, for a picture: every branch open, PICKED selected, and with READ
+    /// the page of that task; BOARD: the columns.
+    pub(crate) fn scene_work(
+        &mut self,
+        rows: Vec<Value>,
+        picked: &str,
+        read: Option<Value>,
+        board: bool,
+    ) -> villa::Result<()> {
+        self.work.pictured = true;
+        self.work.root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let mut feed = Feed::new("project:made".to_owned(), 0);
+        for row in rows {
+            let row = serde_json::from_value(row).map_err(|e| {
+                villa::Error::internal("The scene's row is not one.").with_source(e)
+            })?;
+            feed.tree.put(row);
+        }
+        feed.read = true;
+        feed.revision = 1;
+        let open: BTreeSet<String> = feed.tree.rows.keys().cloned().collect();
+        self.work.feed = Some(feed);
+        let detail = read.is_some();
+        self.work.entity = read.map(|v| (picked.to_owned(), v));
+        for s in self.work.surfaces.values_mut() {
+            s.open.clone_from(&open);
+            s.board = board;
+            s.detail = detail;
+            s.selected = Some(picked.to_owned());
+            s.version += 1;
+        }
+        self.sync_work();
+        Ok(())
+    }
+
     /// The hub is asked for what the feed wants, when it answers and no question is on its way.
     fn ask_work(&mut self) {
         let Some(link) = self.link.as_ref().filter(|l| l.connection().is_some()) else {
@@ -475,7 +512,7 @@ impl App {
         }
         self.ask_work();
         let asks = self.agents_asking();
-        let away = now.is_none();
+        let away = now.is_none() && !self.work.pictured;
         let mut changed = false;
         let keys: Vec<u64> = self.work.surfaces.keys().copied().collect();
         for key in keys {

@@ -14,9 +14,12 @@ use super::{RunGit, TaskTree};
 
 type Files = BTreeMap<String, FileDiff>;
 
-/// The diffs kept, by task id: the base and the tip that they were read at (none: git could not tell).
+/// The diffs kept, by task id (none for a task: git could not tell).
 #[derive(Default)]
-pub struct Diffs(Mutex<HashMap<String, (String, String, Option<Files>)>>);
+pub struct Diffs(Mutex<HashMap<String, Kept>>);
+
+/// The base, the tip, and what was read at them.
+type Kept = (String, String, Option<Files>);
 
 impl Diffs {
     /// The changed files of TASK's TREE; none when git cannot tell.

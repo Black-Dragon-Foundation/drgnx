@@ -276,6 +276,18 @@ impl App {
         }
     }
 
+    /// The page shows the cards of ANSWER as the hub would say them, for a picture.
+    pub(crate) fn scene_cards(&mut self, answer: &Value) {
+        self.cards.read = cards_of(answer);
+        let none = self.cards.read.is_empty();
+        self.say_cards(if none {
+            "Nothing waits.".to_owned()
+        } else {
+            String::new()
+        });
+        self.show_cards();
+    }
+
     fn read_cards(&mut self) {
         let Some(link) = self.link.as_ref().filter(|l| l.connection().is_some()) else {
             self.cards.said = "The hub is away.".to_owned();
