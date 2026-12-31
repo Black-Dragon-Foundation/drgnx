@@ -671,6 +671,29 @@ pub(crate) fn ask_lines(ask: &RowRequest) -> Vec<(String, bool)> {
     lines
 }
 
+/// The line of the card of ASK about the values that it does not show; empty when it shows all.
+pub(crate) fn more_values(ask: &RowRequest) -> String {
+    match ask.unshown.len() {
+        0 => String::new(),
+        1 => "1 more value".to_owned(),
+        n => format!("{n} more values"),
+    }
+}
+
+/// The lines of VALUES, each `name: value`: its name, on its first line alone, and the text of the line.
+pub(crate) fn value_lines(values: &[String]) -> Vec<(String, String)> {
+    let shown = super::words::shown;
+    let mut out = Vec::new();
+    for value in values {
+        let (name, text) = value.split_once(": ").unwrap_or(("", value));
+        let mut name = shown(name);
+        for line in text.split('\n') {
+            out.push((std::mem::take(&mut name), shown(line)));
+        }
+    }
+    out
+}
+
 /// An answer that the user can give: the option's id, the words of its button, and its command.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Answer {
