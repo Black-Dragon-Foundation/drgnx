@@ -1334,7 +1334,14 @@ mod tests {
             )
             .unwrap();
             assert_eq!(run(b, cmd(&d)), 0);
-            // a folder that is named from the current one, with a query file to read
+            // a folder that is named from the current one, with a query file to read: a query needs a grammar
+            let grammar = format!(
+                "[[grammars]]\nname = \"scala\"\nrepo = \"https://example.org/tree-sitter-scala\"\ncommit = \"{}\"\ntree_sha256 = \"{}\"\nsrc = \"src\"\nrequired = true\n",
+                "a".repeat(40),
+                "b".repeat(64),
+            );
+            let manifest = eitri::fs::read_to_string(b, d.join("pack.toml")).unwrap();
+            eitri::fs::write(b, d.join("pack.toml"), format!("{manifest}{grammar}")).unwrap();
             eitri::fs::create_dir_all(b, d.join("queries")).unwrap();
             eitri::fs::write(b, d.join("queries/highlights.scm"), "; none\n").unwrap();
             let here = std::env::current_dir().unwrap();
