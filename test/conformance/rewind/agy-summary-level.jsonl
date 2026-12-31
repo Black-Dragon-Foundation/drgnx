@@ -1,4 +1,4 @@
-{"scenario": "rewind/agy-summary-level", "requires": ["v1", "test-hooks"], "doc": "Antigravity cannot cut its conversation: a revert is a summary. The card says so and asks for the user's message; applying with one restores the conversation by a summary and the files go back to the first turn."}
+{"scenario": "rewind/agy-summary-level", "requires": ["v1", "test-hooks"], "doc": "Antigravity cannot cut its conversation: a revert is a summary. The card says so and asks for the user's message; applying with one restores the conversation by a summary. drgnx holds no lock for this agent, so it is a chat that changed no file, and the card names none."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
@@ -8,16 +8,15 @@
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
-{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agy", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agy", "cwd": "$ROOT/work"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "say first\nfs:write b.txt one\\n"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "say first"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"seq": "$capture:s1", "class": "think", "turn_id": "t1"}}}, "within_ms": 15000}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "say second\nfs:write b.txt one\\ntwo\\n"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "say second"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"seq": "$capture:s2", "class": "think", "turn_id": "t2"}}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "history/revert/preview", "params": {"session": "$sid", "seq": "$s1"}}}
-{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"preview_id": "$capture:pid", "session": "$sid", "seq": "$s1", "files": ["b.txt"], "level": "summary", "needs_message": true, "blocked": []}}, "within_ms": 15000}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"preview_id": "$capture:pid", "session": "$sid", "seq": "$s1", "files": [], "level": "summary", "needs_message": true, "blocked": []}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "history/revert/apply", "params": {"preview_id": "$pid", "mode": "keep-mine", "choices": [], "message": "carry on from the first turn"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"session": "$sid", "level": "summary", "conversation": {"state": "restored"}, "op": "$number"}}, "within_ms": 30000}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(cat $ROOT/work/b.txt)\" = one"], "expect_code": 0}

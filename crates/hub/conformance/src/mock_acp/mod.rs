@@ -16,7 +16,7 @@
 //! | `provider:edit-stream PATH OLD NEW` (Claude) | an `Edit`: the path first, then `rawInput` field by field, then completed with a `Diff` (quote an argument to keep its spaces) |
 //! | `provider:pending-edit PATH OLD NEW` | `session/request_permission` for an edit whose content is the `Diff`; when allowed the edit is reported and completed; says `permission: OPTION` |
 //! | `provider:diff-hunks PATH OLD NEW [OLD NEW ...]` (Codex) | one edit call whose content has one `Diff` per hunk |
-//! | `provider:whole-diff PATH` (Antigravity CLI) | `fs/read_text_file`, an edit call with the whole file as old and new text, `fs/write_text_file`, completed |
+//! | `provider:whole-diff PATH` (Antigravity CLI, Claude) | `fs/read_text_file`, an edit call with the whole file as old and new text, `fs/write_text_file`, completed |
 //! | `provider:native-edit PATH` | the personality's own edit tool is tried: pending, then failed (nothing is written) |
 //! | `moves N [SECONDS]` | one read call whose `locations` line advances N times per second for SECONDS (default 1) |
 //! | `fs:read PATH` | the client reads PATH in the cwd (`fs/read_text_file`), a completed tool call whose output is `read: TEXT` or `refused: …`; the output is also added to `fs-read.log` in the cwd |
@@ -42,7 +42,7 @@
 //! | `say TEXT` | says TEXT and a line break (a reviewer's `VERDICT: pass` is its last line) |
 //! | `mode MODE` (Kimi Code) | a `current_mode_update` to MODE, as Kimi Code sends for a switch |
 //! | `--gate-new FILE`, `--gate-close FILE` | `session/new`, `session/close` answered only once FILE exists (the scenario's handshake; `gated` in the log says it waits) |
-//! | `--no-close` (Antigravity CLI) | the session capabilities lack `close`, and `session/close` is not found |
+//! | `--no-close` (Antigravity CLI, Kimi Code) | the session capabilities lack `close`, and `session/close` is not found |
 //! | `agy:WORD ARGS` (Antigravity CLI) | one update kind each, with every field ACP v1 has: thinking, plan, a tool call with raw input and output, usage with cost, title, commands, mode, options, an update kind of the future, an own extension, an elicitation request; the list is in `agy.rs`. `--no-resume`: loads a session (replaying its history) and does not resume it |
 //! | `error CODE TEXT` | the turn ends with the JSON-RPC error CODE, TEXT (a provider at its limit: `error 429 rate limit`) |
 //! | anything else | "You said: ..." in two chunks |
@@ -444,7 +444,17 @@ impl Agent {
         match self.kind {
             Kind::Claude => claude::session_caps(),
             Kind::Codex => codex::session_caps(),
-            Kind::Kimi => kimi::session_caps(),
+            Kind::Kimi => {
+                let mut caps = kimi::session_caps();
+                if let Some(caps) = caps.as_object_mut() {
+                    for (flag, cap) in [("--no-resume", "resume"), ("--no-close", "close")] {
+                        if self.argv.iter().any(|a| a == flag) {
+                            caps.remove(cap);
+                        }
+                    }
+                }
+                caps
+            }
             Kind::Dsh => dsh::session_caps(),
             Kind::Agy => agy::session_caps(&self.argv),
         }
@@ -809,7 +819,8 @@ impl Agent {
                 reply(json!({"sessions": list}));
             }
             "session/resume"
-                if !(self.kind == Kind::Agy && self.argv.iter().any(|a| a == "--no-resume")) =>
+                if !(matches!(self.kind, Kind::Agy | Kind::Kimi)
+                    && self.argv.iter().any(|a| a == "--no-resume")) =>
             {
                 let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
                 self.log(
@@ -845,7 +856,8 @@ impl Agent {
             "tool_call/cancel" if self.v2 => self.cancel_item(&id, &params, "tool_call"),
             "terminal/cancel" if self.v2 => self.cancel_item(&id, &params, "terminal"),
             "session/close"
-                if !(self.kind == Kind::Agy && self.argv.iter().any(|a| a == "--no-close")) =>
+                if !(matches!(self.kind, Kind::Agy | Kind::Kimi)
+                    && self.argv.iter().any(|a| a == "--no-close")) =>
             {
                 self.log("session/close", json!({"sessionId": params["sessionId"]}));
                 let gone = params["sessionId"]
@@ -1311,7 +1323,7 @@ impl Agent {
                 self.update(sid, completed_diffs(&tid, &path, &hunks));
             }
             // Antigravity CLI: the whole file as old and new text, no rawInput; the editor reads it, then writes it
-            "provider:whole-diff" if self.kind == Kind::Agy => {
+            "provider:whole-diff" if matches!(self.kind, Kind::Agy | Kind::Claude) => {
                 let path = words(rest).into_iter().next().unwrap_or_default();
                 let abs = cwd.join(&path).to_string_lossy().into_owned();
                 let rid = self.request("fs/read_text_file", json!({"sessionId": sid, "path": abs}));
