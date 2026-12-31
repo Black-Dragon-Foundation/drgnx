@@ -1,0 +1,21 @@
+# The language part.
+schema = 1
+summary = "Colours for .properties files"
+
+[files]
+extensions = ["properties"]
+
+[[grammars]]
+name = "properties"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-properties"
+commit = "55f3787e8fe70348dad2b3a87a1ca0156fa74153"
+tree_sha256 = "56576323fe2b59f11e1b1d5a21be8015fd48b5b31d931eb03d1e7606d23e0a35"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the sign of a comment (for the command that comments lines)
+[comments]
+line = "#"

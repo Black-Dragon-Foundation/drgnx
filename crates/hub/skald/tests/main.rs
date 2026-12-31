@@ -4,6 +4,7 @@
 
 mod builtin;
 mod format;
+mod guide;
 mod job;
 mod shelf;
 mod sources;

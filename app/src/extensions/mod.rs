@@ -30,6 +30,8 @@ pub(crate) struct Extensions {
     all: Vec<Language>,
     /// Which list this is, in words.
     source: String,
+    /// The hub said that the newer list is gone from this computer.
+    gone: bool,
     tab: Tab,
     picked: String,
     folded: BTreeSet<String>,
@@ -148,6 +150,13 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
         _ => String::new(),
     };
     head.trust = trust_words(l.signed);
+    if l.announced {
+        head.meta.clone_from(&l.gives);
+        "Not checked by drgnx. The list only names it. Nothing is fetched before you press Add."
+            .clone_into(&mut head.trust);
+        "announced".clone_into(&mut head.stands);
+        return head;
+    }
     head.stands = match l.stands {
         // no state that has a button
         Stands::Available | Stands::Failed if l.not_here => "",
@@ -304,6 +313,7 @@ impl App {
         match told {
             ExtMsg::Shelf(Ok((shelf, said))) => {
                 x.all = shelf.rows.iter().map(live::language).collect();
+                x.all.extend(shelf.other.iter().map(live::announced));
                 for l in &mut x.all {
                     let Some((asks, got)) = said.get(&l.id) else {
                         continue;
@@ -316,7 +326,9 @@ impl App {
                 // by name, as the user reads them; the hub's order is by id
                 x.all
                     .sort_by_cached_key(|l| (l.name.to_lowercase(), l.id.clone()));
+                x.gone = shelf.gone;
                 x.source = match &shelf.list {
+                    None if shelf.gone => "The list is gone from here: get it again.".to_owned(),
                     Some(l) if l.from_release => {
                         let day = live::list_day(&l.date, crate::edit::now_ms());
                         format!("List of {day}, came with drgnx")
@@ -518,7 +530,13 @@ impl App {
             }
             // with no project there is nothing to turn off
             let off = root.as_ref().and_then(|_| x.off.get(&key));
-            let rows = rows::list(&all, x.tab, &x.asked, &x.picked, &x.folded);
+            let mut rows = rows::list(&all, x.tab, &x.asked, &x.picked, &x.folded);
+            // with the list gone, "all are installed" would be false
+            if x.gone && x.asked.is_empty() {
+                for row in rows.iter_mut().filter(|r| r.kind == "none") {
+                    "The list is gone: get it again.".clone_into(&mut row.name);
+                }
+            }
             x.keys.extend(rows.iter().map(|r| (r.id, r.key.clone())));
             let rows: Vec<(u64, ExtensionRow)> = rows.into_iter().map(|r| (r.id, r)).collect();
             let lines = match &x.card {
@@ -722,6 +740,17 @@ impl App {
             "extensions.install" | "extensions.update" | "extensions.remove" => {
                 if id_of.is_empty() {
                     return Err(villa::Error::invalid("Pick an extension first."));
+                }
+                // an announced one is added as Add by address does it: the press fetches its card, then the yes
+                if let Some(l) = x.all.iter().find(|l| l.id == id_of && l.announced) {
+                    let address = l.address.clone();
+                    if id == "extensions.install" {
+                        x.picked = id_of;
+                        x.card = None;
+                        self.inspect(json!({ "address": address }))?;
+                        self.draw_extensions();
+                    }
+                    return Ok(self.all_dirty());
                 }
                 match id {
                     "extensions.install" => {

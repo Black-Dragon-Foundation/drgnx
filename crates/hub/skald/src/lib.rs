@@ -27,6 +27,7 @@ pub mod list;
 pub mod lock;
 pub mod manifest;
 pub mod operate;
+pub mod others;
 #[cfg(test)]
 mod read_tests;
 pub mod registry;

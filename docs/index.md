@@ -3,11 +3,13 @@
 drgnx is a native code editor written in Rust, with agents at the centre of the work, by the Black Dragon
 Foundation.
 
-**Status: early, foundations stage.** There is no editor to use yet. The first stage lays down the standards every
-crate is built on: for each cross-cutting concern (errors, processes, logging and tracing, paths, files, settings,
-commands, keys, prompts, concurrency, lists and views, the UI kit, notices, resource budgets, data hygiene, scale and
-zoom, accessibility, extension API versioning, the test harness) one owning crate with one API, a lint that rejects
-any other way, a documentation page and a conformance test. Feature code starts once they are in.
+**Status: early, and you can use it on Linux on x64.** The editor, its agents, languages, debugger, Source Control and
+terminal work there. The editor for macOS comes before version 1. The [README](../README.md#what-does-not-work-yet) says
+what does not work yet, and [how to build and install drgnx](../README.md#getting-started).
+
+Each cross-cutting concern (errors, processes, logging, paths, files, settings, commands, keys, prompts, concurrency, the
+UI kit, notices, resource budgets, scale and zoom, accessibility, the test harness and others) has one owning crate with one
+API, and a lint that rejects any other way: [the standards](develop/standards/README.md).
 
 ## Goals
 
@@ -34,7 +36,7 @@ One Cargo workspace:
 | `crates/core` | text and models: the row and patch format (`rodd`), the line model (`hlidskjalf`), the editor's text (`vefr`, [develop/text.md](develop/text.md)), the event record and the editor's journal (`skra`, [develop/streams.md](develop/streams.md)), and the log of what was copied and cut (`skra::pieces`, [develop/clipboard.md](develop/clipboard.md)) |
 | `crates/ui` | drawing and the native shell: the compositor library (`glitnir`; its per-frame choice of compositor, CPU or GPU: [develop/render-plan.md](develop/render-plan.md)), the transient GPU path (`logi`), the Wayland and macOS shell (`skel`), the view model (`sja`), the reactive engine (`tafl`, [develop/engine.md](develop/engine.md)), the workbench model (`smidja`), documents and views (`skjal`, [develop/documents.md](develop/documents.md)), the UI's documents over models (`mynd`, [develop/ui.md](develop/ui.md)), the accessibility tree (`greidi`), a recording test compositor (`recorder`) |
 | `crates/hub` | the hub (`ratatoskr`) and its services: the sandbox (`gleipnir`), code search (`hrafn`), the model gateway (`bifrost`), the MCP server (`mimir`), the ACP client (`hermod`), the runners (`sleipnir`), storage (`urdr`), and the rest |
-| `crates/ext` | the extension API (WIT) and its hosts (to come) |
+| `crates/ext` | the extension API (WIT) and its hosts, in development |
 | `crates/std` | the standards: errors (`villa`), logging (`annall`), paths (`stig`), the test sandbox (`raun`), concurrency (`saman`), secrets (`hulda`), resource budgets (`vag`); the table and the rules are in [`develop/standards/`](develop/standards/README.md) |
 | `app/` | the editor binary |
 | `xtask/` | repository tasks |
@@ -48,7 +50,7 @@ some of them still describe that version's Emacs side, and they are revised as t
 The Agents panel, the hub's part and the editor's: [develop/agents-panel.md](develop/agents-panel.md). The review of an
 agent's changes and undo, the hub's part and the editor's: [develop/review.md](develop/review.md).
 
-User guides: [debug on a runner](guide/debug-on-a-runner.md), [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
+User guides: [extensions](guide/extensions.md) (languages and debuggers: install, update, add by address); [Source Control](guide/source-control.md); [the terminal](guide/terminal.md); [debugging](guide/debugging.md); [questions about the code](guide/code.md); [completion](guide/completion.md); [language servers](guide/servers.md); [settings](guide/settings.md); [review an agent's work](guide/review.md); [debug on a runner](guide/debug-on-a-runner.md), [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
 to a role); [Codex](guide/codex.md) (a gateway profile or your own sign-in, and which one a job may use; the pinned
 codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [the agent workbench](guide/workbench.md) (one session for each outside agent process, joined to its hooks); [your agent's tools](guide/agents.md) (`drgnx agents setup`, and the hook that points an agent from
 grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (start an agent, what each one does and waits for, its questions, stop, take over and end, earlier conversations); [Claude Code](guide/claude-code.md) (its sign-in and its program); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);

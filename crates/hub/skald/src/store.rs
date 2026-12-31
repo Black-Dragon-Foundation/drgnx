@@ -681,6 +681,9 @@ fn libraries(
     Ok((parsers, unbuilt))
 }
 
+/// The folder of `<data>/extensions` with the newest signed list that was taken: the hub writes it.
+pub const TAKEN: &str = ".list";
+
 /// Removes each folder of `<data>/extensions` that STORE does not name. An open library stays in memory.
 pub fn clear(b: &saman::Blocking, data: &Path, store: &Store) {
     let under = |dir: &Path| {
@@ -692,7 +695,8 @@ pub fn clear(b: &saman::Blocking, data: &Path, store: &Store) {
     };
     for id in under(&data.join("extensions")) {
         let name = id.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        if name == crate::operate::STAGING {
+        // the hub's own folders have names that no id can have
+        if [crate::operate::STAGING, TAKEN].contains(&name) {
             continue;
         }
         match store.get(name) {

@@ -12,6 +12,9 @@
 # --key       signs the list (ssh-keygen); a test gives a key that no release takes. Without it, not signed.
 # --number    the number of the new list, larger than the last one (else: the last one plus 1).
 # --withdrawn an extension of the last list that is not in packs/ any more.
+# The rows [[other]] of the last list (extensions of other people that it only announces) stay as they are, after ours;
+# a row that reads like one of ours stops the run. A change of them makes a new list too. README.md, AUTHORS.md and
+# LICENSE of etc/extensions-list/ go into the list repository, each when it is there.
 # A commit has the time of its run. Its author is user.name and user.email of the git settings of this tree.
 set -euo pipefail
 
@@ -79,10 +82,32 @@ array() { awk 'BEGIN { s = "" } { s = s (s == "" ? "" : ", ") "\"" $0 "\"" } END
 block() { # LIST ID
   awk -v id="$2" '
     function done_() { if (hit) printf "%s", text; text = ""; hit = 0 }
-    $0 == "[[extension]]" { done_(); on = 1 }
+    /^\[/ && !/^\[\[extension\./ { done_(); on = ($0 == "[[extension]]") }
     on { text = text $0 "\n"; if ($0 == "id = \"" id "\"") hit = 1 }
     END { done_() }
   ' "$1"
+}
+
+# The ids of the [[extension]] rows of a list.
+ids_of() { # LIST
+  awk -F'"' '/^\[/ && !/^\[\[extension\./ { on = ($0 == "[[extension]]") } on && /^id = "/ { print $2 }' "$1"
+}
+
+# The [[other]] rows of a list.
+others() { # LIST
+  awk '/^\[/ { on = ($0 == "[[other]]") } on && NF' "$1"
+}
+
+# A name as a person reads it, one on each line: a copy of a name with other case, spaces or letters that look alike
+# folds to the same. drgnx folds the same way when it reads the list (skald/src/others.rs).
+folded() { tr 'A-Z' 'a-z' | sed 's/[ ._-]//g; s/0/o/g; s/[1i]/l/g; s/5/s/g; s/rn/m/g; s/vv/w/g'; }
+
+# The README, the guide for authors and the licence go into the list repository.
+words() { # REPO
+  local file
+  for file in README.md AUTHORS.md LICENSE; do
+    [ ! -f "$root/etc/extensions-list/$file" ] || cp "$root/etc/extensions-list/$file" "$1/"
+  done
 }
 
 # Commits all files of the repository DIR on top of what it has.
@@ -219,7 +244,7 @@ if [ -n "$old_list" ]; then
     old=$(block "$old_list" "$id")
     ours "$id" "$old" || continue
     [ -n "${withdrawn[$id]:-}" ] || grep -q '^withdrawn = ' <<<"$old" || fail "$id is in the last list and not in packs/: name it with --withdrawn $id=REASON"
-  done < <(awk -F'"' '/^id = "/ { print $2 }' "$old_list")
+  done < <(ids_of "$old_list")
 fi
 for id in "${!withdrawn[@]}"; do
   [ -n "$old_list" ] && [ -n "$(block "$old_list" "$id")" ] || fail "$id is not in the last list"
@@ -230,7 +255,7 @@ changes=0
 count=0
 ids=$({
   for folder in "$root"/packs/*/; do basename "$folder"; done
-  [ -z "$old_list" ] || awk -F'"' '/^id = "/ { print $2 }' "$old_list"
+  [ -z "$old_list" ] || ids_of "$old_list"
 } | LC_ALL=C sort -u)
 for id in $ids; do
   folder=$root/packs/$id
@@ -300,10 +325,31 @@ for id in $ids; do
   printf '\n%s\n' "$row" >>"$rows"
 done
 
+# a row of another person never takes a name of ours
+announced=''
+[ -z "$old_list" ] || announced=$(others "$old_list")
+if [ -n "$announced" ]; then
+  mine=$(awk -F'"' '/^(id|name) = "/ { print $2 }' "$rows" | folded)
+  while IFS= read -r word; do
+    [ -n "$word" ] || continue
+    ! grep -qxF -- "$word" <<<"$mine" && [[ $word != *drgnx* ]] ||
+      fail "an [[other]] row of the last list reads like one of ours: $word"
+  done < <(awk -F'"' '/^(id|name) = "/ { print $2 }' <<<"$announced" | folded)
+  awk '$0 == "[[other]]" { print "" } { print }' <<<"$announced" >>"$rows"
+fi
+
 repo=$out/drgnx-extensions
 if [ -n "$old_list" ]; then
   cp -R "$previous/drgnx-extensions" "$repo"
+  # rows of other people that came into the list after it was signed last
+  signed=$(git -C "$repo" log -1 --diff-filter=AM --format=%H -- list.toml.sig)
+  if [ -n "$signed" ] && [ "$(git -C "$repo" show "$signed:list.toml" | others /dev/stdin)" != "$announced" ]; then
+    changes=$((changes + 1))
+  fi
   if [ "$changes" = 0 ]; then
+    words "$repo"
+    git -C "$repo" add -A -f
+    git -C "$repo" diff --cached --quiet || commit "$repo" "words"
     echo "extensions-repos: no change: the list stays $last"
     exit 0
   fi
@@ -317,6 +363,7 @@ rm -f "$repo/list.toml.sig"
   cat "$rows"
 } >"$repo/list.toml"
 [ -z "$key" ] || ssh-keygen -q -Y sign -n drgnx-extensions -f "$key" "$repo/list.toml"
+words "$repo"
 git -C "$repo" add -A -f
 commit "$repo" "list $number"
 echo "extensions-repos: $count extensions, $changes changed, the list $number in $out$([ -n "$key" ] || echo ' (not signed)')"
