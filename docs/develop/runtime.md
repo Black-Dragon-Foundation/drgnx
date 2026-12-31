@@ -1249,7 +1249,8 @@ mock's answers are `fixtures/llm-*.json` or a `write_file` in the row. All rows 
 - **The gate rows** (phase 3, design §12): `fallback-on-429-before-the-head`, `budget-pauses-a-lisp-job`
   (a git repo made with `run`, `fixtures/plan-budget.md`, `job/propose` and `job/approve`, a job
   registration with a budget that one priced request passes; a `card` event of kind `budget`, `job/status` `paused`,
-  then 429 `budget_exceeded`), `streaming-first-chunk-first`, `a-bad-token-is-refused-before-the-body` (a 20 MiB
+  then 429 `budget_exceeded`; the job's own worker is held in its first turn, so the cost it reports cannot pass the
+  budget before the request), `streaming-first-chunk-first`, `a-bad-token-is-refused-before-the-body` (a 20 MiB
   `Content-Length`, no body sent, 401 within 1 s), `proxy-from-the-environment` (`linux`: `HTTPS_PROXY` and
   `SSL_CERT_FILE` in the hub's environment, an https provider from `ratatoskr-mock llm --tls`, the proxy's `CONNECT`).
 - **TLS:** `tls-with-the-system-store` (`linux`: the platform verifier reads `SSL_CERT_FILE`; a hub without the
