@@ -976,6 +976,10 @@ pub struct StageHunkParams {
     /// Which of the hunks: the line the hunk starts at in the buffer (`new_start`; for a pure deletion, the line it
     /// sits before).
     pub new_start: i64,
+    /// The hunk as the user saw it: its lines in the index and its lines in the buffer. When one differs now, nothing
+    /// is staged.
+    pub old_text: String,
+    pub new_text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

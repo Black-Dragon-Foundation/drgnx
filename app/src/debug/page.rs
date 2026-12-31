@@ -1,0 +1,222 @@
+//! How Run and Debug is drawn: the toolbar of a session over one list of rows, and the two fields.
+
+use kvardi::Lp;
+use mot::Token as T;
+use mynd::Pad;
+use mynd::kit::{Tone, size};
+use tafl::{List, Obj, State};
+
+use super::{DOC, Head, rows::Row};
+
+/// The side of an action of a row (the look's `.fr .hb .ib`).
+const ACTION: f32 = 22.0;
+/// How far a level of a variable stands in.
+const LEVEL: f32 = 12.0;
+
+fn action(ui: &mut mynd::Ui, icon: &'static str, label: &'static str, cmd: &str, row: Obj<Row>) {
+    ui.row(move |ui| {
+        ui.icon(move |_| mynd::Icon(icon))
+            .width(Lp(size::CHEVRON))
+            .colour(T::Muted);
+    })
+    .width(Lp(ACTION))
+    .height(Lp(ACTION))
+    .centre()
+    .round(T::RBtn)
+    .label(label)
+    .press(cmd, Some(row.erase()));
+}
+
+/// The chevron of a row that opens (MORE), or its place.
+fn chevron(ui: &mut mynd::Ui, row: Obj<Row>, more: bool) {
+    if !more {
+        ui.row(|_| {}).width(Lp(size::CHEVRON));
+        return;
+    }
+    ui.icon(move |r| {
+        mynd::Icon(if row.get(r).open {
+            "chevron-down"
+        } else {
+            "chevron-right"
+        })
+    })
+    .width(Lp(size::CHEVRON))
+    .colour(T::Muted);
+}
+
+impl mynd::Present for Row {
+    fn present(ui: &mut mynd::Ui, row: Obj<Self>) {
+        ui.switch(
+            move |r| {
+                let row = row.get(r);
+                (row.kind.clone(), row.depth, row.current, row.more)
+            },
+            move |ui, (kind, depth, current, more)| {
+                let (depth, current, more) = (*depth, *current, *more);
+                let kind = kind.clone();
+                ui.tree_row(move |ui| match kind.as_str() {
+                    "section" => {
+                        chevron(ui, row, true);
+                        ui.text(move |r| row.get(r).name)
+                            .style(mynd::Style::Section)
+                            .cut();
+                    }
+                    "scope" | "var" => {
+                        if depth > 0 {
+                            ui.row(|_| {}).width(Lp(f32::from(depth as u16) * LEVEL));
+                        }
+                        chevron(ui, row, more);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Muted)
+                            .cut();
+                    }
+                    "config" => {
+                        ui.icon(|_| mynd::Icon("play")).colour(T::Ok);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.spacer();
+                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                    }
+                    "frame" => {
+                        ui.tree_lead(|_| 1, |_| 0);
+                        let mut name = ui.text(move |r| row.get(r).name);
+                        name.cut();
+                        if current {
+                            name.colour(T::Warn);
+                        }
+                        ui.spacer();
+                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                    }
+                    "watch" => {
+                        ui.tree_lead(|_| 1, |_| 0);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Muted)
+                            .cut();
+                        ui.spacer();
+                        action(ui, "x", "Remove the watch", "debug.remove-row", row);
+                    }
+                    "bp" => {
+                        ui.icon(move |_| mynd::Icon(if current { "circle-dot" } else { "circle" }))
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Error);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.spacer();
+                        action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
+                    }
+                    "line" => {
+                        ui.text(move |r| row.get(r).name).cut();
+                    }
+                    _ => {
+                        ui.tree_lead(|_| 1, |_| 0);
+                        ui.text(move |r| row.get(r).name)
+                            .style(mynd::Style::Muted)
+                            .cut();
+                    }
+                })
+                .press("debug.open-row", Some(row.erase()));
+            },
+        );
+    }
+
+    fn commands(c: &mut mynd::Commands<Self>) {
+        c.default("debug.open-row").add("debug.remove-row");
+    }
+}
+
+/// The title and, with a session, its toolbar.
+fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
+    ui.pane_head(move |ui| {
+        ui.text(|_| "Run and Debug".to_owned())
+            .style(mynd::Style::Section);
+        ui.spacer();
+        ui.switch(
+            move |r| h.get(r).state,
+            |ui, state| {
+                let stopped = state == "stopped";
+                if state.is_empty() {
+                    ui.icon_button(mynd::Icon("play"), "Start debugging", "debug.start");
+                    return;
+                }
+                if stopped {
+                    ui.icon_button(mynd::Icon("play"), "Continue", "debug.continue");
+                    ui.icon_button(mynd::Icon("redo-dot"), "Step over", "debug.step-over");
+                    ui.icon_button(
+                        mynd::Icon("arrow-down-to-dot"),
+                        "Step into",
+                        "debug.step-in",
+                    );
+                    ui.icon_button(
+                        mynd::Icon("arrow-up-from-dot"),
+                        "Step out",
+                        "debug.step-out",
+                    );
+                } else {
+                    ui.icon_button(mynd::Icon("pause"), "Pause", "debug.pause");
+                }
+                ui.icon_button(mynd::Icon("rotate-ccw"), "Restart", "debug.restart");
+                ui.icon_button(mynd::Icon("square"), "Stop", "debug.stop");
+            },
+        );
+    });
+    ui.when(
+        move |r| !h.get(r).error.is_empty(),
+        move |ui| {
+            ui.column(move |ui| {
+                ui.notice("circle-alert", Tone::Error, move |r| h.get(r).error);
+            })
+            .pad(Pad::xy(size::TREE_PAD, size::S1));
+        },
+    );
+}
+
+fn field(ui: &mut mynd::Ui, text: State<String>, label: &'static str, tag: &'static str) {
+    ui.column(move |ui| {
+        ui.field_box(move |ui| {
+            ui.input(text)
+                .label(label)
+                .tag(tag)
+                .plain()
+                .width(mynd::Size::Fill(1.0));
+        });
+    })
+    .pad(Pad::xy(size::S2, size::S1));
+}
+
+pub(super) fn install(
+    docs: &mut mynd::Documents,
+    h: Obj<Head>,
+    list: List<Row>,
+    watch: State<String>,
+    eval: State<String>,
+) {
+    docs.present::<Row>();
+    docs.register(DOC, move |ui, _| {
+        ui.column(move |ui| {
+            head(ui, h);
+            ui.column(move |ui| {
+                ui.list(list, |ui, row| {
+                    ui.show(row);
+                })
+                .group(DOC)
+                .height(mynd::Size::Fill(1.0));
+            })
+            .height(mynd::Size::Fill(1.0))
+            .pad(Pad {
+                left: size::TREE_PAD,
+                top: 2.0,
+                right: size::TREE_PAD,
+                bottom: size::S1,
+            });
+            field(ui, watch, "Add a watch expression", "debug-watch");
+            ui.when(
+                move |r| h.get(r).state == "stopped",
+                move |ui| field(ui, eval, "Evaluate", "debug-eval"),
+            );
+        })
+        .tag(DOC)
+        .height(mynd::Size::Fill(1.0));
+        Ok(())
+    });
+}

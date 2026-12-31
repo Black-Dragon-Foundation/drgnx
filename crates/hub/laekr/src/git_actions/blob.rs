@@ -133,8 +133,12 @@ pub fn blame_porcelain(
         c.args(["--contents", "-"]);
     }
     c.args(["--", rel]);
-    run(b, c, contents)
+    let deadline = Some(BLAME_DEADLINE);
+    stofn::git::run(b, c, work_tree, contents, deadline, None)
 }
+
+/// How long one blame may take.
+const BLAME_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The commits of HEAD that changed REL, the newest first: name, time in seconds and subject.
 pub fn log_of(
@@ -146,7 +150,8 @@ pub fn log_of(
 ) -> villa::Result<Vec<(String, u64, String)>> {
     let mut c = base(git_dir, work_tree);
     let max = format!("--max-count={limit}");
-    c.args(["log", "--format=%H%x09%ct%x09%s", &max, "--", rel]);
+    let rel = stofn::git::literal(rel);
+    c.args(["log", "--format=%H%x09%ct%x09%s", &max, "--", &rel]);
     let out = run(b, c, None)?;
     Ok(String::from_utf8_lossy(&out)
         .lines()
@@ -159,21 +164,41 @@ pub fn log_of(
         .collect())
 }
 
-/// REL's content in the index (stage 0), or none when the index does not hold it, with the file's mode.
+/// REL's content in the index with the file's mode, or none when the index does not hold it. An error when REL is in
+/// conflict: it has no one content then.
 pub fn index_entry(
     b: &saman::Blocking,
     git_dir: &Path,
     work_tree: &Path,
     rel: &str,
-) -> Option<(String, Vec<u8>)> {
+) -> villa::Result<Option<(String, Vec<u8>)>> {
     let mut c = base(git_dir, work_tree);
-    c.args(["ls-files", "-s", "--", rel]);
-    let line = String::from_utf8_lossy(&run(b, c, None).ok()?).into_owned();
-    let (mode, rest) = line.split_once(' ')?;
-    let sha = rest.split(' ').next()?;
+    let name = stofn::git::literal(rel);
+    c.args(["ls-files", "-s", "-z", "--", &name]);
+    let rows = String::from_utf8_lossy(&run(b, c, None)?).into_owned();
+    let mut entry = None;
+    for row in rows.split_terminator('\0') {
+        // `mode sha stage<TAB>path`
+        let mut fields = row.split([' ', '\t']);
+        let (Some(mode), Some(sha), Some(stage)) = (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(villa::Error::io(
+                "git ls-files gave a row it could not read",
+            ));
+        };
+        if stage != "0" {
+            return Err(villa::Error::invalid(
+                "the file is in conflict: settle it first",
+            ));
+        }
+        entry = Some((mode.to_owned(), sha.to_owned()));
+    }
+    let Some((mode, sha)) = entry else {
+        return Ok(None);
+    };
     let mut c = base(git_dir, work_tree);
-    c.args(["cat-file", "blob", sha]);
-    Some((mode.to_owned(), run(b, c, None).ok()?))
+    c.args(["cat-file", "blob", &sha]);
+    Ok(Some((mode, run(b, c, None)?)))
 }
 
 /// Put BYTES in the index as REL with MODE (the blob is written to the object store first).

@@ -745,3 +745,30 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
         }
     })
 }
+
+/// Catches: a run of a hub that stopped stays "recording" for ever, and the disk engine never removes it.
+#[test]
+fn a_run_that_a_stopped_hub_left_gets_an_end() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().to_path_buf();
+        let left = r#"{"id":"r1-1","n":1,"session":"s","root":"/p","name":"a","adapter":"python","started":1.0,"start":"sealed"}"#;
+        eitri::fs::write_async(runs.join("r1-1.json"), left)
+            .await
+            .unwrap();
+        eitri::fs::write_async(runs.join("r1-1.drun"), "frames")
+            .await
+            .unwrap();
+        let opts = record::Opts::new(runs.clone(), None);
+        let rec = record::Records::new(opts, Arc::new(Events::default()));
+        rec.written().await;
+        let text = eitri::fs::read_to_string_async(runs.join("r1-1.json"))
+            .await
+            .unwrap();
+        let after: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(after["outcome"], "the hub stopped");
+        assert_eq!(after["size"], 6);
+        assert!(after["ended"].is_number());
+        assert_eq!(after["start"], "sealed", "the sealed start is kept");
+    })
+}

@@ -230,6 +230,11 @@ pub struct App {
     /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
     pub(crate) explorer: Option<crate::explorer::Explorer>,
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
+    /// The open project's Source Control ([`crate::scm`]).
+    pub(crate) scm: Option<Box<crate::scm::Scm>>,
+    /// The open project's Run and Debug ([`crate::debug`]).
+    pub(crate) debugger: Option<Box<crate::debug::Debugger>>,
+    pub(crate) extensions: crate::extensions::Extensions,
     /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
     /// The open request of the desktop's file chooser ([`crate::chooser`]).
@@ -573,6 +578,9 @@ impl App {
             _talk_watch,
             _packs_watch,
             explorer: None,
+            scm: None,
+            debugger: None,
+            extensions: Default::default(),
             _explorer_watch: None,
             file_intents: Vec::new(),
             chooser: crate::chooser::Chooser::default(),
@@ -1078,6 +1086,8 @@ impl App {
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Rules(told) => shown |= self.rules_told(told),
                 Msg::Term(told) => shown |= self.term_told(told),
+                Msg::Scm(told) => shown |= self.scm_told(told),
+                Msg::Debug(told) => shown |= self.debug_told(told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                     // the files that quick open shows from the Explorer are these

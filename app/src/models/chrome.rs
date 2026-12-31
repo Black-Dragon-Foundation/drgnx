@@ -39,6 +39,8 @@ tafl::model! {
         pub commit: String,
         pub ahead: u64,
         pub behind: u64,
+        /// How many files of the repository have a change (Source Control's count).
+        pub changes: u64,
         pub errors: u64,
         pub warnings: u64,
         pub tests: String,

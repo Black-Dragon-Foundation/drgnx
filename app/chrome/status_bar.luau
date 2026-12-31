@@ -35,8 +35,9 @@ ui.present("StatusBar", function(ui, s)
   ui.row({ height = 24, center = true, gap = 0, pad = { x = 7 }, role = "status", label = "Status bar" }, function(ui)
     -- the branch, or the commit that is checked out with none: only a long name is cut, and it goes after the file's words
     ui.when(function() return s.branch ~= "" or s.commit ~= "" end, function(ui)
-      ui.switch(function() return s.branch .. "\n" .. s.commit .. "\n" .. s.ahead .. "\n" .. s.behind end, function(ui)
+      ui.switch(function() return s.branch .. "\n" .. s.commit .. "\n" .. s.ahead .. "\n" .. s.behind .. "\n" .. s.changes end, function(ui)
         local ahead, behind = ui.field(s, "ahead"), ui.field(s, "behind")
+        local changes = ui.field(s, "changes")
         local name, commit = ui.field(s, "branch"), ui.field(s, "commit")
         local label, moved = "Branch " .. name, {}
         if commit ~= "" then name, label = commit, "No branch, commit " .. commit end
@@ -45,6 +46,13 @@ ui.present("StatusBar", function(ui, s)
             moved[#moved + 1] = way[2] .. way[1]
             label = label .. ", " .. way[1] .. (way[1] == 1 and " commit" or " commits") .. way[3]
           end
+        end
+        if changes > 0 then
+          -- never "99+": the number is whole, with a comma at each thousand
+          local n, hit = tostring(changes), 0
+          repeat n, hit = n:gsub("^(%d+)(%d%d%d)", "%1,%2") until hit == 0
+          moved[#moved + 1] = "· " .. n
+          label = label .. ", " .. n .. (changes == 1 and " changed file" or " changed files")
         end
         seg(ui, { drop = 13, role = "group", label = label, tag = "branch" }, function(ui)
           ui.icon("git-branch", { width = 14, height = 14, colour = "muted" })

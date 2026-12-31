@@ -126,6 +126,7 @@ impl App {
         if self.sync_clipboard(b)
             | self.sync_forgets()
             | self.sync_rules()
+            | self.sync_extensions()
             | self.sync_terms(b)
             | self.sync_pasts(b)
             | self.sync_reviews()

@@ -11,6 +11,7 @@ mod agents_new;
 mod agents_talk;
 mod clipboard;
 mod disk;
+mod extensions;
 mod forget;
 mod history;
 mod kit;
@@ -69,7 +70,8 @@ use std::sync::{Arc, mpsc};
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub static SCENES: [(&str, &str); 597] = [
+/// An `extensions` scene is the Extensions view with a made list, or one of its questions.
+pub static SCENES: [(&str, &str); 608] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -313,6 +315,17 @@ pub static SCENES: [(&str, &str); 597] = [
     ("file-pack-narrow-light", "light"),
     ("file-pack-narrow-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
+    ("extensions-list-dark", "dark"),
+    ("extensions-available-dark", "dark"),
+    ("extensions-updates-dark", "dark"),
+    ("extensions-page-dark", "dark"),
+    ("extensions-more-dark", "dark"),
+    ("extensions-unchecked-dark", "dark"),
+    ("extensions-add-dark", "dark"),
+    ("extensions-first-dark", "dark"),
+    ("extensions-progress-dark", "dark"),
+    ("extensions-offline-dark", "dark"),
+    ("extensions-narrow-dark", "dark"),
     ("clipboard-dark", "dark"),
     ("clipboard-light", "light"),
     ("clipboard-hc", "high-contrast"),
@@ -913,6 +926,7 @@ pub fn render(
         "restore",
         "review",
         "kit",
+        "extensions",
     ]
     .iter()
     .any(|p| name.starts_with(p));
@@ -962,6 +976,9 @@ pub fn render(
     }
     if name.starts_with("forget") {
         forget::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("extensions") {
+        extensions::draw(b, &mut app, &theme, name)?;
     }
     if name.starts_with("agents") {
         agents::draw(b, &mut app, &theme, name)?;

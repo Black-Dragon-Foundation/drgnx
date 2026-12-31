@@ -38,6 +38,8 @@ pub const PATH_RULE_NAMES: [&str; 14] = [
 #[derive(Clone, Default)]
 pub struct ShellEnv {
     overlay: Arc<RwLock<BTreeMap<String, String>>>,
+    /// What a user of this environment keeps with it ([`ShellEnv::kept`]).
+    kept: Arc<std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>>,
 }
 
 /// The variables can hold secrets: only their count is shown.
@@ -73,7 +75,17 @@ impl ShellEnv {
         .collect();
         ShellEnv {
             overlay: Arc::new(RwLock::new(overlay)),
+            ..ShellEnv::default()
         }
+    }
+
+    /// A value that one user of this environment keeps with it (git's last read of the login shell), so that it lives
+    /// as long as the environment and a clone shares it. The first type that asks owns the place; another type gets
+    /// none.
+    pub fn kept<T: Default + Send + Sync + 'static>(&self) -> Option<&T> {
+        self.kept
+            .get_or_init(|| Box::new(T::default()))
+            .downcast_ref()
     }
 
     /// Apply VARS and answer the names applied.  A name that looks like a secret, that one of the hub's path rules

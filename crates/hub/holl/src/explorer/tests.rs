@@ -6,6 +6,28 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+/// Proves (large case): a status of 100,000 changed files holds the first 10,000 for Source Control and counts them
+/// all; a rename has its old name and the two sides stay apart.
+#[test]
+fn a_very_large_status_holds_its_first_changes_and_counts_all() {
+    let mut out = b"# branch.head main\0# branch.upstream origin/main\0".to_vec();
+    out.extend(b"2 RM N... 100644 100644 100644 aaaaaaa bbbbbbb R100 new\0old\0");
+    for i in 0..100_000 {
+        out.extend(format!("? f{i}\0").into_bytes());
+    }
+    let st = marks::parse(&out);
+    assert_eq!((st.total, st.changes.len()), (100_001, 10_000));
+    assert!(st.upstream);
+    let first = &st.changes[0];
+    let sides = (first.staged.as_deref(), first.unstaged.as_deref());
+    assert_eq!(
+        (first.path.as_str(), sides),
+        ("new", (Some("R"), Some("M")))
+    );
+    assert_eq!(first.from.as_deref(), Some("old"));
+    assert_eq!(st.changes[1].unstaged.as_deref(), Some("?"));
+}
+
 fn made(files: &[&str], folders: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for f in folders {

@@ -185,6 +185,36 @@ fn polite_end() -> Vec<Value> {
     ]
 }
 
+/// Catches: an expression that does not end holds the session's loop, so Stop waits behind it for ever.
+#[test]
+fn stop_ends_a_session_whose_evaluate_never_answers() {
+    saman::block_on_paused(async move {
+        let mut steps = launch_steps(json!({"supportsTerminateRequest": true}));
+        steps.push(json!({"expect": "evaluate", "defer": true}));
+        steps.extend(polite_end());
+        let start = start_of(Request::Launch, json!({"program": "/p/a.py"}));
+        let mut r = run(start, steps, Exit::Itself);
+        r.running().await;
+        let t0 = crate::clock::now();
+        let asking = r.h.clone();
+        let evaluate = crate::clock::spawn("test:evaluate", async move {
+            let expression = json!({"expression": "while True: pass"});
+            asking.request("evaluate", expression).await
+        });
+        tokio::task::yield_now().await;
+        r.h.op(Op::Stop {
+            kill_debuggee: None,
+        })
+        .await
+        .unwrap();
+        let (_, log, _) = r.finish().await;
+        assert!(log.commands().contains(&"evaluate"));
+        assert!(evaluate.await.unwrap().is_err(), "the question is told");
+        let took = crate::clock::now().duration_since(t0);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    })
+}
+
 #[test]
 fn the_launch_sequence_sends_breakpoints_and_configuration_done_before_the_launch_answer() {
     saman::block_on_paused(async move {

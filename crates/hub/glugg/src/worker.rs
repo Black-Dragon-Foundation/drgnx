@@ -234,14 +234,21 @@ impl Worker {
         for e in effects {
             match e {
                 Effect::Hold(h) => self.clock.hold(h, now),
-                Effect::Bell => self.out.push(Out::Bell),
+                // a program can ring and rename without end: the hub gets one bell and the last name of each turn
+                Effect::Bell => {
+                    if !self.out.iter().any(|o| matches!(o, Out::Bell)) {
+                        self.out.push(Out::Bell);
+                    }
+                }
                 Effect::Title => {
                     let title = self.engine.title();
                     self.clock.touch();
+                    self.out.retain(|o| !matches!(o, Out::Title { .. }));
                     self.out.push(Out::Title { title });
                 }
                 Effect::Pwd => {
                     let cwd = self.engine.pwd();
+                    self.out.retain(|o| !matches!(o, Out::Cwd { .. }));
                     self.out.push(Out::Cwd { cwd });
                 }
                 Effect::Clipboard {

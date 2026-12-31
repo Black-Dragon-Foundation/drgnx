@@ -124,6 +124,7 @@ mod tests_registry;
 mod tests_runkey;
 #[cfg(test)]
 mod tests_tasks;
+pub mod view_wire;
 pub mod wire;
 
 use breakpoints::Store;
@@ -319,6 +320,8 @@ struct Inner {
     listeners: Mutex<Vec<Listener>>,
     /// Each session's console output waiting to be sent (`debug-output`), and the sessions whose batch is due.
     consoles: Mutex<HashMap<String, console::Console>>,
+    /// What the consoles have sent, for a view that opens later (`debug/console`).
+    kept: Mutex<console::Kept>,
     armed: Mutex<HashSet<String>>,
 }
 
@@ -488,6 +491,7 @@ impl Debug {
                 heaps: heap_wire::Heaps::default(),
                 listeners: Mutex::new(Vec::new()),
                 consoles: Mutex::new(HashMap::new()),
+                kept: Mutex::default(),
                 armed: Mutex::new(HashSet::new()),
             }),
         }
@@ -655,6 +659,10 @@ impl Debug {
                 .map(|d| d.join(format!("{:016x}.json", root_key(root))));
             Store::empty(file)
         });
+        let sink = self.inner.sink.clone();
+        s.on_failed(move |message| {
+            sink.broadcast("debug-notice", json!({"message": message}), None);
+        });
         Ok(f(s))
     }
 
@@ -747,9 +755,21 @@ impl Debug {
             b
         };
         if let Some(mut b) = batch {
+            self.keep_output(id, &b);
             b["session"] = json!(id);
             self.inner.sink.broadcast("debug-output", b, None);
         }
+    }
+
+    fn keep_output(&self, id: &str, batch: &Value) {
+        if let Some(lines) = batch["lines"].as_array() {
+            saman::lock(&self.inner.kept).add(id, lines);
+        }
+    }
+
+    /// At most MAX lines of ID's console from number SINCE, and the number after the last one.
+    pub fn console_since(&self, id: &str, since: u64, max: usize) -> (Vec<(u64, Value)>, u64) {
+        saman::lock(&self.inner.kept).since(id, since, max)
     }
 
     /// TEXT in ID's console in CATEGORY, sent at once (a task's failure after the session ended).
@@ -761,6 +781,7 @@ impl Debug {
             con.take(true)
         };
         if let Some(mut b) = batch {
+            self.keep_output(id, &b);
             b["session"] = json!(id);
             self.inner.sink.broadcast("debug-output", b, None);
         }

@@ -558,13 +558,157 @@ pub struct DebugWatch {
 /// The operations `debug/watch` knows.
 pub const WATCH_OPS: &[&str] = &["add", "edit", "remove", "move"];
 
-/// `debug/set-value`: the variable or watch NODE of VIEW is now VALUE (`setExpression` when the adapter has it and
-/// the node an `evaluateName`, else `setVariable`).
+/// `debug/set-value`: the variable NAME among the children of REFERENCE in SESSION's stop EPOCH is now VALUE.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct DebugSetValue {
-    pub view: String,
-    pub node: String,
+    pub session: String,
+    pub epoch: u64,
+    pub reference: i64,
+    pub name: String,
     pub value: String,
+}
+
+/// `debug/state`: the sessions of the project at ROOT, each with its stop.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DebugStateOf {
+    pub root: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DebugStateList {
+    #[schemars(length(max = 64))]
+    pub sessions: Vec<DebugSession>,
+    /// The watch expressions of the project.
+    #[schemars(length(max = 256))]
+    pub watches: Vec<String>,
+    /// The breakpoints of each file of the project.
+    #[schemars(length(max = 256))]
+    pub breakpoints: Vec<DebugFilePoints>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DebugFilePoints {
+    pub path: String,
+    #[schemars(length(max = 256))]
+    pub points: Vec<DebugPoint>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DebugPoint {
+    pub id: u64,
+    pub line: u32,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DebugSession {
+    pub id: String,
+    pub name: String,
+    /// `starting`, `running`, `stopped`, `ending`.
+    pub state: String,
+    pub adapter: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<DebugStop>,
+}
+
+/// A stop: where the program stands. THREADS, the first page of FRAMES of the stopped one, and the scopes of the
+/// selected FRAME with the first page of their variables.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DebugStop {
+    pub epoch: u64,
+    pub thread: i64,
+    pub reason: String,
+    #[schemars(length(max = 256))]
+    pub threads: Vec<DebugThread>,
+    #[schemars(length(max = 256))]
+    pub frames: Vec<DebugStackFrame>,
+    /// How many frames the stack has, when the adapter says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_frames: Option<i64>,
+    pub frame: i64,
+    #[schemars(length(max = 32))]
+    pub scopes: Vec<DebugScope>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DebugThread {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DebugStackFrame {
+    pub id: i64,
+    pub name: String,
+    /// The file, when the frame has one on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub line: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DebugScope {
+    pub name: String,
+    pub reference: i64,
+    /// Its variables are read only when asked for.
+    pub expensive: bool,
+    #[schemars(length(max = 100))]
+    pub variables: Vec<DebugChild>,
+}
+
+/// `debug/stack`: the next page of the stopped thread's frames of SESSION's stop EPOCH.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DebugStack {
+    pub session: String,
+    pub epoch: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DebugStackPage {
+    #[schemars(length(max = 256))]
+    pub frames: Vec<DebugStackFrame>,
+}
+
+/// `debug/console`: the lines of SESSION's console from number `since` (0 when not given), at most 256.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DebugConsole {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DebugConsoleLines {
+    #[schemars(length(max = 256))]
+    pub lines: Vec<DebugLine>,
+    /// Ask from here for what comes after.
+    pub next: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DebugLine {
+    pub n: u64,
+    pub text: String,
+    pub category: String,
+    /// How many equal lines in a row it stands for.
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DebugWatchList {
+    #[schemars(length(max = 256))]
+    pub expressions: Vec<String>,
 }
 
 /// `debug/set-value`'s answer: the value as the adapter now shows it.
@@ -607,6 +751,9 @@ pub struct DebugChildren {
     pub reference: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u64>,
+    /// The first child of the page; 0 when not given. A page has at most 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<u32>,
 }
 
 /// `debug/children`' answer: the VARIABLES.
@@ -924,6 +1071,48 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: false,
             doc: "Run to Cursor: a session stops once at a line (a breakpoint for it alone, gone at its next stop), continuing if it is stopped",
             check: check_run_to,
+        ),
+        method!(
+            "debug/state", DebugState(DebugStateOf) -> DebugStateList,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the debug sessions of a project with their stops, and its watch expressions: what a view that opens during a session shows",
+        ),
+        method!(
+            "debug/stack", DebugStack(DebugStack) -> DebugStackPage,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the next page of the stopped thread's frames",
+        ),
+        method!(
+            "debug/children", DebugChildren(DebugChildren) -> DebugChildList,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the children of a variable or a scope in a stop, at most 100 from `start`",
+        ),
+        method!(
+            "debug/console", DebugConsole(DebugConsole) -> DebugConsoleLines,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the lines a session's console has, from a number on, at most 256",
+        ),
+        method!(
+            "debug/evaluate", DebugEvaluate(DebugEvaluate) -> DebugEvaluated,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "evaluate an expression in a session's frame",
+        ),
+        method!(
+            "debug/set-value", DebugSetValue(DebugSetValue) -> DebugValue,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "give a variable another value in a stopped program",
+        ),
+        method!(
+            "debug/watch", DebugWatch(DebugWatch) -> DebugWatchList,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "change the watch expressions of a project (add, edit, remove, move); answers the list",
         ),
         method!(
             "debug/select", DebugSelect(DebugSelect) -> bool,

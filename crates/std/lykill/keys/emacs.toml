@@ -548,6 +548,11 @@ command = "clipboard.indent"
 keys = "C-c i"
 when = "clipboard"
 
+# Source Control (docs/guide/source-control.md).
+[[bind]]
+command = "scm.focus"
+keys = "C-x g"
+
 [[bind]]
 command = "clipboard.copy"
 keys = "M-w"

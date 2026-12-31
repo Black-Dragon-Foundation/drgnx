@@ -706,7 +706,41 @@ keys = "ctrl+k shift+down"
 command = "tile.stack-down"
 keys = "ctrl+k alt+down"
 
+# Run and Debug (docs/guide/debugging.md).
+[[bind]]
+command = "debug.focus"
+keys = "ctrl+shift+d"
+
+[[bind]]
+command = "debug.continue"
+keys = "f5"
+
+[[bind]]
+command = "debug.stop"
+keys = "shift+f5"
+
+[[bind]]
+command = "debug.toggle-breakpoint"
+keys = "f9"
+
+[[bind]]
+command = "debug.step-over"
+keys = "f10"
+
+[[bind]]
+command = "debug.step-in"
+keys = "f11"
+
+[[bind]]
+command = "debug.step-out"
+keys = "shift+f11"
+
 # The terminal (docs/guide/terminal.md): every other key goes to its program.
+# Source Control (docs/guide/source-control.md).
+[[bind]]
+command = "scm.focus"
+keys = "ctrl+shift+g"
+
 [[bind]]
 command = "term.focus"
 keys = "ctrl+`"

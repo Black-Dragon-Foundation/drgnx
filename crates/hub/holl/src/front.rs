@@ -1360,6 +1360,12 @@ impl Front {
             }
             Params::GitRemoteStop(p) => laekr::git_actions::remote_stop(self, p).map(|b| json!(b)),
             Params::GitBranches(p) => arm!(laekr::git_actions::branches(p).await.map(|r| json!(r))),
+            // what Source Control shows (crate::explorer::scm)
+            p @ (Params::GitChanges(_) | Params::GitLog(_) | Params::GitBlob(_)) => arm!(
+                crate::explorer::scm::serve(self.explorer.clone(), p)
+                    .await
+                    .unwrap_or_else(|_| unserved(method))
+            ),
             // git does not say which files these wrote: each change in the repository is unsure
             Params::GitCheckout(p) => {
                 let _writing = self.writing(p.root.as_str());
@@ -1720,6 +1726,18 @@ impl Front {
             | Params::DebugBreakpoints(_)
             | Params::DebugRunToCursor(_)) => arm!(
                 crate::debug::wire::serve(self, &caller, p)
+                    .await
+                    .unwrap_or_else(|_| unserved(method))
+            ),
+            // what the debugger's view asks (crate::debug::view_wire)
+            p @ (Params::DebugState(_)
+            | Params::DebugStack(_)
+            | Params::DebugChildren(_)
+            | Params::DebugEvaluate(_)
+            | Params::DebugConsole(_)
+            | Params::DebugSetValue(_)
+            | Params::DebugWatch(_)) => arm!(
+                crate::debug::view_wire::serve(self, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),

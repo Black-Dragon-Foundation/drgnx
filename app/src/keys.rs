@@ -514,6 +514,12 @@ impl App {
             }
         }
         // a terminal that has the keys takes them, but those of the editor's own commands
+        if let Some(did) = self.scm_key(os, ev) {
+            return did;
+        }
+        if let Some(did) = self.debug_key(os, ev) {
+            return did;
+        }
         if let Some(did) = self.term_key(os, ev) {
             return did;
         }
@@ -817,6 +823,9 @@ impl App {
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
+            i if i.starts_with("scm.") => self.scm_command(os, i),
+            i if i.starts_with("debug.") => self.debug_command(os, i),
+            i if i.starts_with("extensions.") => Ok(self.extensions_press(os, i, None)),
             "explorer.focus" => self.explorer_focus(os),
             "explorer.filter" | "explorer.toggle-changed" | "explorer.collapse-all" => {
                 if self.explorer.is_none() {

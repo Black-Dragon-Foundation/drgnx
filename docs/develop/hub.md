@@ -4241,6 +4241,24 @@ the native Open list is a lane V row, `docs/specs/drgnx/2026-12-21-classic-views
   instead) and `drgnx-buffers-modified` while it has unsaved changes. A status read draws the connection's panels
   again. The editor draws the right edge (the letter, ● or ×, the hover) for the rows drawn near what a window shows.
 
+### What Source Control shows (`git/changes`, `git/log`, `git/blob`)
+
+The editor's view (`app/src/scm`) asks for data, not rows.
+
+- `git/changes {root, limit?, cursor?}`: the changed files, staged and not staged apart, with the branch, the upstream
+  and how far it is from it. A page has 1,000 rows (at most 5,000); the status holds the first 10,000 and `total`
+  counts them all. It is the one status of the repository that the Explorer's marks come from, so a watched folder
+  keeps it fresh, and the Explorer's event of the project's folder says when to ask again. No poll.
+- `git/log {root, limit?, cursor?}`: the commits of HEAD, 100 a page (at most 500). The cursor holds the HEAD of the
+  first page, so a new commit moves no row.
+- `git/blob {root, path, side, from_byte?, max_bytes?}`: a file's text at HEAD, in the index, or at a side of its
+  conflict (`base`, `ours`, `theirs`: the classic design's `git/conflict`), at most 256 KiB a
+  read. A file over 16 MiB or one that is not text has its size and no text.
+
+The writes (`git/stage`, `git/unstage`, `git/discard`) take names with their letters as they are (`:(literal)`), on
+git's input. A write has no deadline: to stop it half way leaves a half-changed tree. A commit runs the user's hooks
+and ends after 10 minutes; git is asked to stop (SIGTERM, so that it removes its locks) and is killed 5 s later.
+
 ### The Source Control view (`scm/*`, `git/*`)
 
 > Switched off in the ratatoskr split (Wave 0b): the `scm/*` rows are reference code (`crates/hub/holl/src/view/REPLACED.md`); the `git/*` actions stay, in `git_actions.rs`.

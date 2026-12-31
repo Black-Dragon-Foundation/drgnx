@@ -1543,6 +1543,13 @@ default = ["palette.", "menu.", "tile.", "window.", "tab.", "focus.", "zoom.", "
 doc = "The commands whose keys stay the editor's while a terminal has the keys, each by the start of its name. Every other key goes to the terminal's program."
 
 [[setting]]
+name = "scm.graph-commits"
+kind = "int"
+default = 30
+min = 1
+doc = "How many commits Source Control lists at first; each Show more adds as many."
+
+[[setting]]
 name = "tiles.resize-step"
 kind = "int"
 default = 8
