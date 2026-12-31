@@ -471,18 +471,32 @@ doc = "The languages that wrap long lines when `editor.wrap` is off, by their pa
 [[setting]]
 name = "ui.scroll.wheel-lines"
 kind = "int"
-default = 5
-min = 1
+default = 0
+min = 0
 max = 30
-doc = "How many lines one notch of the mouse wheel moves a file, a list or another view. A change works at once."
+doc = "How many lines one notch of the mouse wheel moves a file, a list or another view; 0 moves as far as other programs of the desktop do (by the height of the view). A change works at once."
+
+[[setting]]
+name = "ui.scroll.glide"
+kind = "bool"
+default = true
+doc = "Scrolling glides: a notch of the wheel goes its way in a short time, and a touchpad runs on after the fingers lift. Off: a notch jumps and the text stops with the fingers. A change works at once."
+
+[[setting]]
+name = "ui.scroll.glide-time"
+kind = "int"
+default = 150
+min = 0
+max = 1000
+doc = "How long a notch of the wheel glides, in milliseconds; 0 jumps. A change works at once."
 
 [[setting]]
 name = "ui.scroll.touchpad-speed"
 kind = "float"
-default = 1.5
+default = 1.0
 min = 0.1
 max = 10.0
-doc = "How far a file, a list or another view moves for the movement of your fingers on a touchpad: 1.0 is as far as the fingers go. A change works at once."
+doc = "How far a file, a list or another view moves for the movement of your fingers on a touchpad: 1.0 is as far as in other programs of the desktop, 2.0 twice as far. A change works at once."
 
 [[setting]]
 name = "ui.theme"

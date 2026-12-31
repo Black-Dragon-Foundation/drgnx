@@ -33,6 +33,7 @@ pub mod markup;
 pub(crate) mod matches;
 pub(crate) mod menus;
 pub mod models;
+mod motion;
 pub mod nav;
 pub(crate) mod open;
 #[cfg(test)]

@@ -87,8 +87,8 @@ pub(crate) struct Pane {
     pub rows: columns::Rows,
     /// The cursor is to show at the next frame: the column that was at the left edge when it moved.
     pub reveal: Option<usize>,
-    /// The part of a line that a touchpad's scroll has not moved yet.
-    pub wheel_rest: f32,
+    /// How far above the view's top the row at its top starts: a scroll by pixels stands between two rows.
+    pub under: Under,
     /// What the last good draw stood on: what a text that is read again is found by.
     pub kept: Option<nav::Kept>,
     /// Where the view is to be, for what cannot be done yet. A scroll, a click or a jump of the user ends it.
@@ -116,6 +116,18 @@ pub(crate) struct Pane {
     pub found: Option<found::Found>,
 }
 
+/// The part of the row at a view's top that a scroll by pixels has put above the view. It holds only while the view is
+/// as that scroll left it: any other scroll, or a move of the main cursor onto that row, shows the row whole again (the
+/// keys go by whole lines).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(crate) struct Under {
+    /// Logical px, less than a row.
+    pub px: f32,
+    /// The row at the top when the scroll ended, and the char of the main cursor then.
+    pub top: u64,
+    pub head: Option<usize>,
+}
+
 /// Where a view goes when it can.
 #[derive(Clone, Debug)]
 pub(crate) enum Start {
@@ -139,6 +151,8 @@ pub(crate) struct Seen {
     pub rows: u64,
     pub total: u64,
     pub line_h: f32,
+    /// How far above the view's top the first row was drawn, at a whole device px.
+    pub up: f32,
     /// How wide the room at the left of the text is.
     pub left: f32,
     /// The left edge of the text's first column, and the view's top.
@@ -631,7 +645,7 @@ impl Documents {
                 seen: None,
                 rows: columns::Rows::default(),
                 reveal: None,
-                wheel_rest: 0.0,
+                under: Under::default(),
                 wheel_side: 0.0,
                 found: None,
                 kept: None,

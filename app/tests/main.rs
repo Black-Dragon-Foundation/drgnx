@@ -61,6 +61,7 @@ mod restore;
 mod review;
 mod rules;
 mod scene;
+mod scrolling;
 mod settings;
 mod single;
 mod small;

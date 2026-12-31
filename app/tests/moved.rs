@@ -233,6 +233,7 @@ pub(crate) fn pointer_at(at: (f32, f32), scale: f64, state: u32) -> PointerEv {
 
 /// The wheel turns by NOTCHES over the point AT of window ID, whose scale is SCALE; no frame is drawn.
 fn wheel(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), scale: f64, notches: i32) {
+    common::jumping_wheel(app, b);
     let scroll = ScrollEv {
         v120y: 120 * notches,
         ..ScrollEv::default()

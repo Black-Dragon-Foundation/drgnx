@@ -23,7 +23,7 @@ use glitnir::layer::{Frame, LayerCommit, LayerKind};
 use kvardi::{Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
-    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_MOD_SHIFT, NHSHELL_STATE_FULLSCREEN,
+    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_FULLSCREEN,
     NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
 };
 
@@ -43,11 +43,9 @@ use tafl::Engine;
 use tidindi::Notices;
 /// The title of a window with no project open.
 pub const UNTITLED: &str = "drgnx";
-/// The settings of the lines of a wheel's notch and of a touchpad's speed (defined by the shipped settings file).
-const WHEEL_LINES: &str = "ui.scroll.wheel-lines";
+/// The settings of wrapped lines (defined by the shipped settings file).
 const WRAP_ALL: &str = "editor.wrap";
 const WRAP_LANGUAGES: &str = "editor.wrap-languages";
-const TOUCHPAD_SPEED: &str = "ui.scroll.touchpad-speed";
 
 /// What an event did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,6 +283,8 @@ pub struct App {
     pub(crate) zap: Option<mynd::Obj<mynd::view::ViewModel>>,
     /// The same wait in a one-line field.
     pub(crate) zap_field: Option<mynd::BlockId>,
+    /// What still moves after a scroll's input, by window.
+    pub(crate) motion: crate::motion::Motion,
     /// The history of files (`app::history`); none in a test with no state folder.
     pub(crate) history: Option<skra::history::History>,
     /// The texts that the open list of kept texts shows (`app::kept`).
@@ -617,6 +617,7 @@ impl App {
             said: Default::default(),
             zap: None,
             zap_field: None,
+            motion: crate::motion::Motion::default(),
             history: None,
             changed: Default::default(),
             kept: Default::default(),
@@ -1306,6 +1307,7 @@ impl App {
         self.close_pasts(id);
         self.unbind_agents(id);
         self.end_view_drag(id);
+        self.motion.end(id);
         self.presses.remove(&id);
         self.pointer = self.pointer.filter(|(os, _)| *os != id);
         self.palette.window_gone(id);
@@ -1407,6 +1409,8 @@ impl App {
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::Button(p) => {
+                // a click or a key stops what still moves
+                self.motion.end(ev.window);
                 let at = self.window_pos(ev.window, p.at());
                 self.pointer = Some((ev.window, at));
                 // a menu lies over all of the window
@@ -1480,6 +1484,7 @@ impl App {
             // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]. It can move what is under the
             // pointer (a list scrolls), so the hover surface goes until the pointer moves again
             ShellEvent::Key(k) => {
+                self.motion.end(ev.window);
                 w.dirty |= self.docs.documents().hover(ev.window, None);
                 // a key that is held writes where it began and where it ended
                 if k.repeat == 0 {
@@ -1548,6 +1553,7 @@ impl App {
             // the run loop passes on only one that lets the window draw: its frame callback came, so its frame is on the
             // screen (presentation feedback is no such event: a compositor may discard it or send none)
             ShellEvent::FrameReady => {
+                w.dirty |= self.motion.active(ev.window);
                 let dirty = w.dirty;
                 if w.flight == Flight::Shown {
                     w.flight = Flight::Free;
@@ -1617,62 +1623,6 @@ impl App {
     /// The block that a click at AT in window OS acts on.
     fn block_at(&self, os: u64, at: kvardi::WindowPos) -> Option<mynd::BlockId> {
         self.docs.docs().acts_at(os, self.lp_at(os, at))
-    }
-
-    /// The wheel turned over window OS: the view or list under the pointer moves. How far a notch and a touchpad move
-    /// it are settings, read at each record, so a change holds at once in all windows.
-    fn scroll(&mut self, os: u64, s: &skel::event::ScrollEv) -> Changed {
-        let Some((_, at)) = self.pointer.filter(|(over, _)| *over == os) else {
-            return Changed::Nothing;
-        };
-        let at = self.lp_at(os, at);
-        let notches = s.v120y != 0 || s.v120x != 0;
-        let key = if notches { WHEEL_LINES } else { TOUCHPAD_SPEED };
-        let factor = match self.settings.skipan().get::<f64>(key) {
-            Ok(f) => f as f32,
-            Err(e) => {
-                tracing::warn!("{key}: {e}");
-                return Changed::Nothing;
-            }
-        };
-        // a step of the wheel to the side moves twice as many columns as it moves lines
-        let (down, side) = if notches {
-            let steps = |v: i32| v as f32 / 120.0 * factor;
-            (
-                (s.v120y != 0).then(|| mynd::Wheel::Rows(steps(s.v120y))),
-                (s.v120x != 0).then(|| mynd::Wheel::SideCols(2.0 * steps(s.v120x))),
-            )
-        } else {
-            let scale = self.scale_of(os);
-            let px = |v: f64| scale.lp_len(v).0 * factor;
-            (
-                (s.dy != 0.0).then(|| mynd::Wheel::Px(px(s.dy))),
-                (s.dx != 0.0).then(|| mynd::Wheel::SidePx(px(s.dx))),
-            )
-        };
-        // with shift a step down is a step to the side, where the text under the pointer has lines to show there
-        let turned = match down {
-            Some(mynd::Wheel::Rows(n)) if self.mods & NHSHELL_MOD_SHIFT != 0 => {
-                Some(mynd::Wheel::SideCols(2.0 * n))
-            }
-            Some(mynd::Wheel::Px(px)) if self.mods & NHSHELL_MOD_SHIFT != 0 => {
-                Some(mynd::Wheel::SidePx(px))
-            }
-            _ => None,
-        };
-        let docs = self.docs.documents();
-        let mut moved = turned.is_some_and(|by| docs.wheel(&mut self.engine, os, at, by));
-        if !moved {
-            for by in [down, side].into_iter().flatten() {
-                moved |= docs.wheel(&mut self.engine, os, at, by);
-            }
-        }
-        if !moved {
-            return Changed::Nothing;
-        }
-        // what is under the pointer moved
-        self.docs.documents().hover(os, None);
-        self.dirty(os)
     }
 
     /// The windows with a frame to draw: each one that changed, is configured and shown, and is not waiting for its last
@@ -1747,6 +1697,11 @@ impl App {
             return Ok(None);
         };
         w.dirty = false;
+        // what still moves is where the time of this frame says
+        self.step_motion(id);
+        let Some(w) = self.windows.get_mut(&id) else {
+            return Ok(None);
+        };
         let size = w.size_px(scale.output);
         let acked = w.ack.is_some();
         let mut commits = match self.frame_layers(b, id, size, scale, None) {
@@ -1760,7 +1715,8 @@ impl App {
         self.count_again(id);
         // the frame callback comes only for a frame with damage, and Enter waits for the frame that shows a given focus on
         // its new block
-        if (waited || self.docs.docs().focus_unseen(id))
+        // a motion goes on by the frame callbacks: each frame of it asks for one, also a frame that moved under a device px
+        if (waited || self.motion.active(id) || self.docs.docs().focus_unseen(id))
             && commits.iter().all(|c| c.damage.is_empty())
             && let Some(content) = commits.iter_mut().find(|c| c.kind == LayerKind::Content)
         {
