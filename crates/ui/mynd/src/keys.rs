@@ -56,10 +56,6 @@ impl Documents {
             return Handled::Yes;
         }
         if let (Some(b), true, KeyCode::Named(k)) = (focus, plain, ev.key) {
-            // the cursor of a field is at its end: a key that moves it ends the selection
-            if matches!(k, Named::Left | Named::Right | Named::Home | Named::End) {
-                self.field_unselect(b);
-            }
             if self.list_key(e, b, k) || self.field_key(b2, e, b, k) {
                 return Handled::Yes;
             }

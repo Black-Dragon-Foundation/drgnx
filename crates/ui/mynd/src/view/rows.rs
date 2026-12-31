@@ -94,6 +94,8 @@ pub(super) const PREVIEW_CHIP: u64 = 0xf7;
 /// The hairline round what a search found, and the corner of its tint, logical px.
 const MATCH: u64 = 0xf6;
 const MATCH_RADIUS: f32 = 2.0;
+/// The most places of the find card that one frame marks.
+const MARKS_MOST: usize = 2_000;
 /// The edges of the row of a preview that is in the round corner of its card.
 pub(super) const PREVIEW_CORNER: u64 = 0xf5;
 /// The surface of the lines that came in from the disk (its sides in high contrast), and the bar where lines went away.
@@ -908,6 +910,25 @@ impl Emit<'_> {
                     to: from.max(to),
                     colour: colour_of(*deco),
                     obj: Some(x.obj),
+                });
+            }
+        }
+        // the places that the find card looks for, those that show: a long text has no list of them here
+        if let Some(found) = &p.found {
+            let n = found.needle.chars().count();
+            let around = in_view.start.saturating_sub(n)..(in_view.end + n).min(buf.len_chars());
+            for place in buf.find(&found.needle, around).take(MARKS_MOST) {
+                let current = found.current == Some(place.start);
+                backs.push(Back {
+                    deco: Deco::Match,
+                    from: place.start,
+                    to: place.end,
+                    colour: if current {
+                        Token::Sel
+                    } else {
+                        colour_of(Deco::Match)
+                    },
+                    obj: None,
                 });
             }
         }

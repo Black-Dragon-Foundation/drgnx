@@ -3,7 +3,7 @@
 //! reads the clipboard as a paste into a file does ([`crate::paste`]).
 
 use lykill::{KeyContext, KeyEvent, Resolution, Session};
-use mynd::BlockId;
+use mynd::{BlockId, Case, Move, Tweak};
 use serde_json::Value;
 use skra::pieces::How;
 
@@ -20,25 +20,53 @@ enum Does {
     Copy,
     Cut,
     Paste,
-    /// The selection, or with none the word before the cursor.
-    DeleteWord,
-    /// The selection: nothing lies after the cursor.
-    Delete,
+    /// The cursor goes there; `true` keeps the other end of the selection.
+    Move(Move, bool),
+    /// The selection, or with none what lies between the cursor and where the move would take it.
+    Delete(Move),
+    Tweak(Tweak),
     Undo,
+    Redo,
+}
+
+/// Where a move command takes the cursor of a field: the name after `cursor.` or `select.`.
+fn target(name: &str) -> Option<Move> {
+    Some(match name {
+        "left" => Move::Left,
+        "right" => Move::Right,
+        "word-left" => Move::WordLeft,
+        "word-right" => Move::WordRight,
+        "line-start" | "line-text" | "line-home" | "doc-start" => Move::Start,
+        "line-end" | "doc-end" => Move::End,
+        _ => return None,
+    })
 }
 
 fn does(id: &str) -> Option<Does> {
+    if let Some(to) = id.strip_prefix("cursor.").and_then(target) {
+        return Some(Does::Move(to, false));
+    }
+    if let Some(to) = id.strip_prefix("select.").and_then(target) {
+        return Some(Does::Move(to, true));
+    }
     Some(match id {
         "select.all" => Does::SelectAll,
         "edit.copy" => Does::Copy,
         "edit.cut" => Does::Cut,
         "edit.paste" | "edit.paste-indented" => Does::Paste,
-        "edit.delete-word-backward" | "edit.kill-word-backward" => Does::DeleteWord,
-        "edit.delete-forward"
-        | "edit.delete-word-forward"
-        | "edit.kill-word-forward"
-        | "edit.kill-to-line-end" => Does::Delete,
+        "edit.delete-word-backward" | "edit.kill-word-backward" => Does::Delete(Move::WordLeft),
+        "edit.delete-backward" => Does::Delete(Move::Left),
+        "edit.delete-forward" => Does::Delete(Move::Right),
+        "edit.delete-word-forward" | "edit.kill-word-forward" => Does::Delete(Move::WordRight),
+        "edit.kill-to-line-end" => Does::Delete(Move::End),
+        "edit.swap-letters" => Does::Tweak(Tweak::SwapLetters),
+        "edit.swap-words" => Does::Tweak(Tweak::SwapWords),
+        "cursor.swap-mark" => Does::Tweak(Tweak::SwapEnds),
+        "edit.upper" => Does::Tweak(Tweak::Case(Case::Upper)),
+        "edit.lower" => Does::Tweak(Tweak::Case(Case::Lower)),
+        "edit.capital" => Does::Tweak(Tweak::Case(Case::Capital)),
         "edit.undo" => Does::Undo,
+        "edit.redo" => Does::Redo,
         _ => return None,
     })
 }
@@ -94,9 +122,12 @@ impl App {
             return None;
         }
         let takes = match does {
-            Does::SelectAll | Does::DeleteWord | Does::Paste => true,
-            Does::Copy | Does::Cut | Does::Delete => docs.field_selected(&self.engine, field),
+            Does::SelectAll | Does::Move(..) | Does::Delete(_) | Does::Tweak(_) | Does::Paste => {
+                true
+            }
+            Does::Copy | Does::Cut => docs.field_selected(&self.engine, field),
             Does::Undo => docs.field_can_undo(&self.engine, field),
+            Does::Redo => docs.field_can_redo(&self.engine, field),
         };
         takes.then_some(field)
     }
@@ -142,19 +173,26 @@ impl App {
                 });
                 out
             }
-            Does::DeleteWord => self.change_field(os, |docs, e| docs.field_remove_word(e, field)),
-            Does::Delete => self.change_field(os, |docs, e| {
-                docs.field_remove_selection(e, field);
-            }),
+            Does::Move(to, extend) => {
+                self.docs
+                    .documents()
+                    .field_move(&self.engine, field, to, extend);
+                self.all_dirty()
+            }
+            Does::Delete(to) => self.change_field(os, |docs, e| docs.field_erase(e, field, to)),
+            Does::Tweak(how) => self.change_field(os, |docs, e| docs.field_tweak(e, field, how)),
             Does::Undo => self.change_field(os, |docs, e| {
                 docs.field_undo(e, field);
+            }),
+            Does::Redo => self.change_field(os, |docs, e| {
+                docs.field_redo(e, field);
             }),
         }
     }
 
-    /// The value of FIELD goes to the clipboard of window OS, and to the pieces unless the field is private.
+    /// What is selected in FIELD goes to the clipboard of window OS, and to the pieces unless the field is private.
     fn copy_field(&mut self, os: u64, field: BlockId, how: How) -> Changed {
-        match self.docs.docs().field_value(&self.engine, field) {
+        match self.docs.docs().field_selection(&self.engine, field) {
             Some(text) => {
                 let private = self.private_field(os);
                 self.copied_field(os, how, text, private)

@@ -12,11 +12,13 @@
 //! IME's preedit.
 
 mod a11y;
+mod by_text;
 mod columns;
 mod deco;
 mod edit;
 mod excerpts;
 mod fit;
+mod found;
 mod ime;
 mod lines;
 mod many;
@@ -44,8 +46,10 @@ use vefr::Edit;
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
 pub use edit::Erase;
+pub use found::{FindAt, FindScan, Found, PLACES_MOST};
 pub use lines::{Indent, LineOp, indent_of};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
+pub(crate) use motion::class;
 pub use motion::{Grip, Motion, Pointed, Press, Taken};
 pub use nav::{BarGrab, ScrollBy};
 pub use paste::{PASTE_MAX, PastePlace};
@@ -108,6 +112,8 @@ pub(crate) struct Pane {
     pub down: u64,
     /// The part of a column that a sideways scroll has not moved yet.
     pub wheel_side: f32,
+    /// What the find card marks in this view.
+    pub found: Option<found::Found>,
 }
 
 /// Where a view goes when it can.
@@ -627,6 +633,7 @@ impl Documents {
                 reveal: None,
                 wheel_rest: 0.0,
                 wheel_side: 0.0,
+                found: None,
                 kept: None,
                 start: None,
                 goal: Vec::new(),

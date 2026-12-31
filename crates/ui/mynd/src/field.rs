@@ -1,73 +1,87 @@
 //! Fields: a field writes its state cell directly on a commit; the IME's preedit is display-only (underlined) until it
-//! is committed. Positions are chars, as `skel::ime::Surrounding` counts them; the cursor is at the field's end. A
-//! focused view takes the same events through the one writer (`crate::view`'s IME).
+//! is committed. A focused view takes the same events through the one writer (`crate::view`'s IME).
 //!
-//! A field has one selection, the whole value (`field_select_all`), and its own undo steps. [`FieldEdits`] is both. They
-//! are keyed by the value: a value that the program wrote since is another one, so the selection and the steps are
-//! gone with it and can never be stale.
+//! A field has a cursor and a selection ([`Cut`], moved by [`crate::line`]) and its own steps back and forward.
+//! [`FieldEdits`] is both. They are keyed by the value: a value that the program wrote since is another one, so the
+//! cursor is at its end again and the steps are gone with it; neither can be stale.
 
 use glitnir::geom::Rect;
+use kvardi::Lp;
 use lykill::Named;
 use tafl::{Engine, Origin, State};
 
 use crate::block::{BlockId, Kind};
 use crate::host::Documents;
 use crate::input::{Handled, TextEv};
+use crate::line::{self, Cut, Move, Tweak};
 
 /// The most undo steps a field keeps.
 const STEPS: usize = 100;
 
 /// How a field's value changed: a run of one kind is one step.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Step {
+enum Change {
     Typed,
     Erased,
     Other,
 }
 
+/// One step back: the value and its selection before, and after.
+#[derive(Debug)]
+struct Step {
+    before: (String, Cut),
+    after: (String, Cut),
+    kind: Change,
+}
+
 /// A field's selection and its undo steps.
 #[derive(Debug, Default)]
 pub(crate) struct FieldEdits {
-    /// The value that was selected as a whole.
-    selected: Option<String>,
-    /// Each step: the value before, the value after, its kind.
-    steps: Vec<(String, String, Step)>,
+    /// The selection, and the value it is of.
+    at: Option<(String, Cut)>,
+    steps: Vec<Step>,
+    /// The steps that were taken back, the latest last.
+    undone: Vec<Step>,
 }
 
 impl FieldEdits {
-    /// Whether the whole of VALUE is selected.
-    pub(crate) fn selects(&self, value: &str) -> bool {
-        !value.is_empty() && self.selected.as_deref() == Some(value)
+    /// The cursor and selection in VALUE.
+    pub(crate) fn cut(&self, value: &str) -> Cut {
+        match &self.at {
+            Some((of, cut)) if of == value => *cut,
+            _ => Cut::at(value.len()),
+        }
+    }
+
+    fn put_cut(&mut self, value: &str, cut: Cut) {
+        self.at = Some((value.to_owned(), cut));
     }
 
     /// The value went from BEFORE to AFTER.
-    fn note(&mut self, before: String, after: &str, kind: Step) {
-        self.selected = None;
+    fn note(&mut self, before: (String, Cut), after: (String, Cut), kind: Change) {
+        self.undone.clear();
         match self.steps.last_mut() {
-            Some((_, last, was)) if *last == before && *was == kind && kind != Step::Other => {
-                after.clone_into(last);
+            Some(s) if s.after.0 == before.0 && s.kind == kind && kind != Change::Other => {
+                s.after = after;
             }
-            Some((_, last, _)) if *last != before => {
+            Some(s) if s.after.0 != before.0 => {
                 // the program wrote the value since: the older steps are of another text
-                self.steps = vec![(before, after.to_owned(), kind)];
+                self.steps = vec![Step {
+                    before,
+                    after,
+                    kind,
+                }];
             }
-            _ => self.steps.push((before, after.to_owned(), kind)),
+            _ => self.steps.push(Step {
+                before,
+                after,
+                kind,
+            }),
         }
         if self.steps.len() > STEPS {
             self.steps.remove(0);
         }
     }
-}
-
-/// VALUE with its last word, and the blanks after it, taken off: a word is a run of letters and digits, or a run of other
-/// signs.
-fn without_word(value: &str) -> &str {
-    let t = value.trim_end();
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    let Some(last) = t.chars().next_back().map(word) else {
-        return t;
-    };
-    t.trim_end_matches(|c: char| !c.is_whitespace() && word(c) == last)
 }
 
 impl Documents {
@@ -82,31 +96,84 @@ impl Documents {
         Some(e.peek(self.field_state(b)?))
     }
 
-    /// Whether the whole value of field B is selected.
+    /// The cursor and selection of field B.
+    pub fn field_cut(&self, e: &Engine, b: BlockId) -> Option<Cut> {
+        let value = self.field_value(e, b)?;
+        Some(
+            self.inp
+                .edits
+                .get(&b)
+                .map_or_else(|| Cut::at(value.len()), |x| x.cut(&value)),
+        )
+    }
+
+    /// Whether field B has something selected.
     pub fn field_selected(&self, e: &Engine, b: BlockId) -> bool {
-        let value = self.field_value(e, b);
-        value.is_some_and(|v| self.inp.edits.get(&b).is_some_and(|x| x.selects(&v)))
+        self.field_cut(e, b).is_some_and(|c| !c.is_empty())
+    }
+
+    /// The selected text of field B; none with nothing selected.
+    pub fn field_selection(&self, e: &Engine, b: BlockId) -> Option<String> {
+        let cut = self.field_cut(e, b).filter(|c| !c.is_empty())?;
+        Some(self.field_value(e, b)?[cut.range()].to_owned())
+    }
+
+    /// Field B's selection is CUT from now.
+    fn field_at(&mut self, e: &Engine, b: BlockId, cut: Cut) {
+        if let Some(value) = self.field_value(e, b) {
+            self.inp.edits.entry(b).or_default().put_cut(&value, cut);
+        }
     }
 
     /// Select the whole value of field B; false when it has none.
     pub fn field_select_all(&mut self, e: &Engine, b: BlockId) -> bool {
-        let Some(value) = self.field_value(e, b).filter(|v| !v.is_empty()) else {
+        let Some(end) = self.field_value(e, b).map(|v| v.len()).filter(|n| *n > 0) else {
             return false;
         };
-        self.inp.edits.entry(b).or_default().selected = Some(value);
+        self.field_at(
+            e,
+            b,
+            Cut {
+                anchor: 0,
+                head: end,
+            },
+        );
         true
     }
 
-    /// End the selection of field B.
-    pub fn field_unselect(&mut self, b: BlockId) {
-        if let Some(x) = self.inp.edits.get_mut(&b) {
-            x.selected = None;
-        }
+    /// Move the cursor of field B; EXTEND keeps the other end of the selection. False when it is no field.
+    pub fn field_move(&mut self, e: &Engine, b: BlockId, what: Move, extend: bool) -> bool {
+        let Some((value, cut)) = self.field_value(e, b).zip(self.field_cut(e, b)) else {
+            return false;
+        };
+        self.field_at(e, b, line::moved(&value, cut, what, extend));
+        true
     }
 
     /// TEXT goes into field B at the cursor, or in place of the selection, as one step.
     pub fn field_insert(&mut self, e: &mut Engine, b: BlockId, text: &str) {
-        self.field_put(e, b, text, Step::Other);
+        self.field_put(e, b, text, Change::Other);
+    }
+
+    /// Exchange or recase the text of field B, as one step.
+    pub fn field_tweak(&mut self, e: &mut Engine, b: BlockId, tweak: Tweak) {
+        let Some((value, cut)) = self.field_value(e, b).zip(self.field_cut(e, b)) else {
+            return;
+        };
+        let Some((now, after)) = line::tweaked(&value, cut, tweak) else {
+            return;
+        };
+        if now == value {
+            self.field_at(e, b, after);
+            return;
+        }
+        let Some(state) = self.field_state(b) else {
+            return;
+        };
+        let x = self.inp.edits.entry(b).or_default();
+        x.note((value, cut), (now.clone(), after), Change::Other);
+        x.put_cut(&now, after);
+        e.write(Origin::User, |w| state.set(w, now));
     }
 
     /// Delete the selection of field B; false when it has none.
@@ -114,17 +181,21 @@ impl Documents {
         if !self.field_selected(e, b) {
             return false;
         }
-        self.field_write(e, b, String::new(), Step::Other);
+        self.field_put(e, b, "", Change::Other);
         true
     }
 
-    /// Delete the selection of field B, or with none the word before the cursor.
-    pub fn field_remove_word(&mut self, e: &mut Engine, b: BlockId) {
+    /// Delete the selection of field B, or with none what lies between the cursor and where WHAT would take it.
+    pub fn field_erase(&mut self, e: &mut Engine, b: BlockId, what: Move) {
         if self.field_remove_selection(e, b) {
             return;
         }
-        if let Some(value) = self.field_value(e, b) {
-            self.field_write(e, b, without_word(&value).to_owned(), Step::Other);
+        let kind = match what {
+            Move::Left | Move::Right => Change::Erased,
+            _ => Change::Other,
+        };
+        if self.field_move(e, b, what, true) {
+            self.field_put(e, b, "", kind);
         }
     }
 
@@ -132,59 +203,137 @@ impl Documents {
     pub fn field_can_undo(&self, e: &Engine, b: BlockId) -> bool {
         let value = self.field_value(e, b);
         let last = self.inp.edits.get(&b).and_then(|x| x.steps.last());
-        value
-            .zip(last)
-            .is_some_and(|(v, (_, after, _))| v == *after)
+        value.zip(last).is_some_and(|(v, s)| v == s.after.0)
+    }
+
+    /// Whether field B has a step that was taken back to do again.
+    pub fn field_can_redo(&self, e: &Engine, b: BlockId) -> bool {
+        let value = self.field_value(e, b);
+        let last = self.inp.edits.get(&b).and_then(|x| x.undone.last());
+        value.zip(last).is_some_and(|(v, s)| v == s.before.0)
     }
 
     /// Take the last step of field B back; false when it has none.
     pub fn field_undo(&mut self, e: &mut Engine, b: BlockId) -> bool {
-        if !self.field_can_undo(e, b) {
-            return false;
-        }
+        self.field_can_undo(e, b) && self.field_replay(e, b, true)
+    }
+
+    /// Do again what was taken back last in field B; false when there is nothing.
+    pub fn field_redo(&mut self, e: &mut Engine, b: BlockId) -> bool {
+        self.field_can_redo(e, b) && self.field_replay(e, b, false)
+    }
+
+    fn field_replay(&mut self, e: &mut Engine, b: BlockId, back: bool) -> bool {
         let Some(state) = self.field_state(b) else {
             return false;
         };
         let Some(x) = self.inp.edits.get_mut(&b) else {
             return false;
         };
-        let Some((before, _, _)) = x.steps.pop() else {
+        let step = if back { x.steps.pop() } else { x.undone.pop() };
+        let Some(step) = step else {
             return false;
         };
-        x.selected = None;
-        e.write(Origin::User, |w| state.set(w, before));
+        let (value, cut) = if back {
+            step.before.clone()
+        } else {
+            step.after.clone()
+        };
+        x.put_cut(&value, cut);
+        if back {
+            x.undone.push(step);
+        } else {
+            x.steps.push(step);
+        }
+        e.write(Origin::User, |w| state.set(w, value));
         true
     }
 
-    fn field_put(&mut self, e: &mut Engine, b: BlockId, text: &str, kind: Step) {
-        let Some(mut value) = self.field_value(e, b) else {
+    /// The one writer of a field's value for what the user does: TEXT in place of the selection.
+    fn field_put(&mut self, e: &mut Engine, b: BlockId, text: &str, kind: Change) {
+        let Some((state, before)) = self.field_state(b).zip(self.field_value(e, b)) else {
             return;
         };
-        let kind = if self.field_selected(e, b) {
-            value.clear();
-            Step::Other
-        } else {
-            kind
-        };
-        value.push_str(text);
-        self.field_write(e, b, value, kind);
-    }
-
-    /// The one writer of a field's value for what the user does.
-    fn field_write(&mut self, e: &mut Engine, b: BlockId, value: String, kind: Step) {
-        let Some(state) = self.field_state(b) else {
-            return;
-        };
-        let before = e.peek(state);
-        if before == value {
+        let cut = self.field_cut(e, b).unwrap_or_default();
+        let mut value = before.clone();
+        value.replace_range(cut.range(), text);
+        if value == before {
             return;
         }
-        self.inp
-            .edits
-            .entry(b)
-            .or_default()
-            .note(before, &value, kind);
+        let kind = if cut.is_empty() { kind } else { Change::Other };
+        let after = Cut::at(cut.range().start + text.len());
+        let x = self.inp.edits.entry(b).or_default();
+        x.note((before, cut), (value.clone(), after), kind);
+        x.put_cut(&value, after);
         e.write(Origin::User, |w| state.set(w, value));
+    }
+
+    /// The field under AT in window WINDOW, and the place in its text that AT is nearest to.
+    fn field_under(&self, window: u64, at: (Lp, Lp)) -> Option<(BlockId, usize)> {
+        let b = self.hit(window, at)?.blocks[0];
+        self.field_state(b)?;
+        Some((b, self.field_offset(b, at.0)?))
+    }
+
+    /// The place in field B's text that the X of the window is nearest to, as the last frame drew it.
+    fn field_offset(&self, b: BlockId, x: Lp) -> Option<usize> {
+        let stops = self.lay.stops.get(&b)?;
+        let near = stops
+            .iter()
+            .min_by(|a, c| (a.1.0 - x.0).abs().total_cmp(&(c.1.0 - x.0).abs()));
+        near.map(|(at, _)| *at)
+    }
+
+    /// Whether a field lies at AT of window WINDOW.
+    pub fn field_lies_at(&self, window: u64, at: (Lp, Lp)) -> bool {
+        self.field_under(window, at).is_some()
+    }
+
+    /// The primary button went down on a field at AT of window WINDOW: the COUNT-th press in a row (2 takes the word, 3
+    /// the whole value); EXTEND (Shift) keeps the other end. The field has the keys from now; a drag goes to
+    /// [`Documents::drag_field`].
+    pub fn press_field(
+        &mut self,
+        e: &Engine,
+        window: u64,
+        at: (Lp, Lp),
+        count: u32,
+        extend: bool,
+    ) -> Option<BlockId> {
+        let (b, off) = self.field_under(window, at)?;
+        let value = self.field_value(e, b)?;
+        let off = boundary(&value, off);
+        let cut = match count {
+            _ if extend => Cut {
+                anchor: self.field_cut(e, b)?.anchor,
+                head: off,
+            },
+            2 => line::word_at(&value, off),
+            3 => Cut {
+                anchor: 0,
+                head: value.len(),
+            },
+            _ => Cut::at(off),
+        };
+        self.choose_block(window, b);
+        self.field_at(e, b, cut);
+        Some(b)
+    }
+
+    /// The held pointer moved to AT: the cursor of field B goes there, the other end stays.
+    pub fn drag_field(&mut self, e: &Engine, b: BlockId, at: (Lp, Lp)) {
+        let Some((off, cut)) = self.field_offset(b, at.0).zip(self.field_cut(e, b)) else {
+            return;
+        };
+        let off = self.field_value(e, b).map_or(off, |v| boundary(&v, off));
+        self.field_at(
+            e,
+            b,
+            Cut {
+                anchor: cut.anchor,
+                head: off,
+            },
+        );
     }
 
     /// Field B's composition in progress (shown underlined, not in its state).
@@ -267,22 +416,39 @@ impl Documents {
             }
             TextEv::Commit(t) => {
                 self.inp.preedit.remove(&b);
-                self.field_put(e, b, &t, Step::Typed);
+                self.field_put(e, b, &t, Change::Typed);
             }
-            TextEv::DeleteSurrounding { before, .. } => {
-                // the cursor is at the field's end: nothing lies after it, so there is nothing to delete for AFTER
-                let Some(s) = self.field_value(e, b) else {
+            TextEv::DeleteSurrounding { before, after } => {
+                let Some((s, cut)) = self.field_value(e, b).zip(self.field_cut(e, b)) else {
                     return Handled::Yes;
                 };
-                let keep = s.chars().count().saturating_sub(before);
-                let s: String = s.chars().take(keep).collect();
-                self.field_write(e, b, s, Step::Erased);
+                let head = cut.head;
+                let start = s[..head]
+                    .char_indices()
+                    .rev()
+                    .take(before)
+                    .last()
+                    .map_or(head, |(i, _)| i);
+                let end = s[head..]
+                    .char_indices()
+                    .nth(after)
+                    .map_or(s.len(), |(i, _)| head + i);
+                self.field_at(
+                    e,
+                    b,
+                    Cut {
+                        anchor: start,
+                        head: end,
+                    },
+                );
+                self.field_put(e, b, "", Change::Erased);
             }
         }
         Handled::Yes
     }
 
-    /// A field key on field B: Backspace deletes the selection, or the char before the cursor; Delete the selection.
+    /// A field key on field B: Backspace deletes the selection, or the letter before the cursor; Delete the selection,
+    /// or the letter after it; Left, Right, Home and End move the cursor.
     pub(crate) fn field_key(
         &mut self,
         b2: &saman::Blocking,
@@ -290,24 +456,41 @@ impl Documents {
         b: BlockId,
         k: Named,
     ) -> bool {
-        if k == Named::Delete && self.field_state(b).is_some() {
-            return self.field_remove_selection(e, b);
-        }
-        if k != Named::Backspace {
-            return false;
-        }
         if self.field_state(b).is_none() {
-            return self.view_backspace(b2, e, b);
+            return k == Named::Backspace && self.view_backspace(b2, e, b);
         }
-        if self.field_remove_selection(e, b) {
-            return true;
+        match k {
+            Named::Left => self.field_move(e, b, Move::Left, false),
+            Named::Right => self.field_move(e, b, Move::Right, false),
+            Named::Home => self.field_move(e, b, Move::Start, false),
+            Named::End => self.field_move(e, b, Move::End, false),
+            Named::Backspace => {
+                self.field_erase(e, b, Move::Left);
+                true
+            }
+            // at the end, with nothing selected, the key is another's
+            Named::Delete => {
+                let at_end = self
+                    .field_value(e, b)
+                    .zip(self.field_cut(e, b))
+                    .is_some_and(|(v, c)| c.is_empty() && c.head == v.len());
+                if !at_end {
+                    self.field_erase(e, b, Move::Right);
+                }
+                !at_end
+            }
+            _ => false,
         }
-        if let Some(mut s) = self.field_value(e, b) {
-            s.pop();
-            self.field_write(e, b, s, Step::Erased);
-        }
-        true
     }
+}
+
+/// AT, or the boundary of characters before it: a place that the last frame drew in a text that was written since.
+fn boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
 }
 
 /// Where the caret stands in the composed text TEXT for the input method's CURSOR (byte offsets): none when it hides it,

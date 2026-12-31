@@ -403,6 +403,8 @@ impl App {
                 free && !docs.text_focused(os) && (text || !page) && (!agents || writes),
             )
             .with_flag("fileText", free && text)
+            // the keys of a find card: its field has them, or the text under it
+            .with_flag("find", free && self.find_field_has_keys(os))
             .with_flag("selection", free && selection)
             .with_flag("clipboard", free && clipboard)
             .with_flag("clipboardEdit", free && edit)
@@ -731,6 +733,7 @@ impl App {
         id: &str,
         args: Value,
     ) -> villa::Result<Changed> {
+        self.zap = None;
         match id {
             "palette.open" => Ok(self.palette_open(os, Mode::Commands)),
             "palette.quick-open" => Ok(self.palette_open(os, Mode::Files)),
@@ -754,6 +757,7 @@ impl App {
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
             i if i.starts_with("view.") => self.view_command(os, i, &args),
+            i if i.starts_with("find.") => self.find_command(os, i),
             i if i.starts_with("fold.") => {
                 let shown = self.shown_view(os);
                 let (_, view) = shown.ok_or_else(|| villa::Error::invalid("No file is open."))?;

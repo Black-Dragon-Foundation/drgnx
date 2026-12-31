@@ -10,17 +10,19 @@ use tafl::{Engine, Obj};
 use vefr::{Buffer, Edit};
 
 use super::ViewModel;
+use super::by_text;
 use super::edit::line_ending;
 use super::motion::Body;
 use super::rows::TAB;
 use crate::host::Documents;
+use crate::line::Case;
 use crate::store::Typed;
 
 /// How many lines from the top are looked at to tell the indent.
 pub(super) const LOOK: usize = 200;
 
 /// How many chars of a line are read at once.
-const PIECE: usize = 64;
+pub(super) const PIECE: usize = 64;
 
 /// How the lines of a text are indented.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,11 +111,18 @@ pub enum LineOp {
     /// A new line below, or above, and the cursor there.
     OpenBelow,
     OpenAbove,
+    /// Exchanges of the letters, the words or the lines at the cursors.
+    SwapLetters,
+    SwapWords,
+    SwapLines,
+    Upper,
+    Lower,
+    Capital,
 }
 
 impl LineOp {
     /// Each one with the command that does it.
-    const COMMANDS: [(&'static str, LineOp); 12] = [
+    const COMMANDS: [(&'static str, LineOp); 18] = [
         ("edit.tab", LineOp::Tab),
         ("edit.indent", LineOp::Indent),
         ("edit.outdent", LineOp::Outdent),
@@ -126,6 +135,12 @@ impl LineOp {
         ("edit.join-line-above", LineOp::JoinAbove),
         ("edit.insert-line-below", LineOp::OpenBelow),
         ("edit.insert-line-above", LineOp::OpenAbove),
+        ("edit.swap-letters", LineOp::SwapLetters),
+        ("edit.swap-words", LineOp::SwapWords),
+        ("edit.swap-lines", LineOp::SwapLines),
+        ("edit.upper", LineOp::Upper),
+        ("edit.lower", LineOp::Lower),
+        ("edit.capital", LineOp::Capital),
     ];
 
     /// What the command `id` does.
@@ -261,7 +276,7 @@ impl<'a> Moved<'a> {
 }
 
 /// A selection from START to END with its cursor at the side that S has it.
-fn turned(s: &Sel, start: usize, end: usize) -> Sel {
+pub(super) fn turned(s: &Sel, start: usize, end: usize) -> Sel {
     let (anchor, head) = if s.head < s.anchor {
         (end, start)
     } else {
@@ -270,7 +285,7 @@ fn turned(s: &Sel, start: usize, end: usize) -> Sel {
     Sel { anchor, head }
 }
 
-fn step(edits: Vec<Edit>, after: Vec<Sel>) -> Option<Typed> {
+pub(super) fn step(edits: Vec<Edit>, after: Vec<Sel>) -> Option<Typed> {
     (!edits.is_empty()).then_some(Typed {
         edits,
         after,
@@ -681,6 +696,12 @@ fn edit(d: &Document, sels: &[Sel], op: LineOp) -> Option<Typed> {
         LineOp::CopyUp | LineOp::CopyDown => copy(d, &body, sels, op == LineOp::CopyUp),
         LineOp::Join | LineOp::JoinAbove => join(&body, sels, op == LineOp::JoinAbove),
         LineOp::OpenBelow | LineOp::OpenAbove => open(d, &body, sels, op == LineOp::OpenAbove),
+        LineOp::SwapLetters => by_text::swap_letters(&body, sels),
+        LineOp::SwapWords => by_text::swap_words(&body, sels),
+        LineOp::SwapLines => shift(&body, sels, true),
+        LineOp::Upper => by_text::case(&body, sels, Case::Upper),
+        LineOp::Lower => by_text::case(&body, sels, Case::Lower),
+        LineOp::Capital => by_text::case(&body, sels, Case::Capital),
     }
 }
 

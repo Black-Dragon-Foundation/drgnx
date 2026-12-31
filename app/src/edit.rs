@@ -127,6 +127,13 @@ impl App {
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         match id {
             "edit.undo-in-selection" => return self.undo_in_selection(os, view),
+            "edit.kill-to-letter" => {
+                self.zap = Some(view);
+                let words = "Type the letter to delete up to";
+                self.said.insert(os, words.to_owned());
+                self.sync_chrome();
+                return Ok(self.dirty(os));
+            }
             "edit.paste-deleted" => return self.paste_deleted(b, os, view),
             "edit.delete-backward" => docs.erase(b, e, view, Erase::Back)?,
             "edit.delete-forward" => docs.erase(b, e, view, Erase::Forward)?,
@@ -265,6 +272,16 @@ impl App {
         text: TextEv,
         composed: bool,
     ) -> Changed {
+        if let TextEv::Commit(t) = &text
+            && self.zap.take() == Some(view)
+            && let Some(to) = t.chars().next()
+        {
+            if let Err(e) = self.kill_in(b, os, view, Erase::Through(to)) {
+                let path = self.file_of_view(view).unwrap_or_default();
+                self.say_not_typed(&path, &e);
+            }
+            return self.edited(os, view);
+        }
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         let done = match &text {
             TextEv::Commit(t) => docs.type_text(b, e, view, t, composed),
@@ -445,6 +462,41 @@ edit_command!(
     "edit.insert-line-above",
     "Insert a line above",
     "Start a new line above the line of the cursor, with its indent."
+);
+edit_command!(
+    "edit.swap-letters",
+    "Exchange the letters",
+    "Exchange the letter before the cursor with the one after it."
+);
+edit_command!(
+    "edit.swap-words",
+    "Exchange the words",
+    "Exchange the word before the cursor with the word after it."
+);
+edit_command!(
+    "edit.swap-lines",
+    "Exchange the lines",
+    "Exchange the line of the cursor with the line above it."
+);
+edit_command!(
+    "edit.upper",
+    "Upper case",
+    "Turn the selection, or the rest of the word, into capital letters."
+);
+edit_command!(
+    "edit.lower",
+    "Lower case",
+    "Turn the selection, or the rest of the word, into small letters."
+);
+edit_command!(
+    "edit.capital",
+    "Capital case",
+    "Give each word of the selection, or the rest of the word, a capital first letter."
+);
+edit_command!(
+    "edit.kill-to-letter",
+    "Delete up to a letter",
+    "Delete from the cursor up to and with the next letter that you type. The text goes to the older pieces."
 );
 edit_command!(
     "edit.undo",

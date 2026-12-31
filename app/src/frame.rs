@@ -281,6 +281,8 @@ pub struct App {
     pub(crate) changed: crate::strip::Told,
     /// Per window what its last key or command could not do; the next one takes it away ([`App::hush`]).
     pub(crate) said: BTreeMap<u64, String>,
+    /// The view whose next typed letter says how far a cut goes (`edit.kill-to-letter`); any command ends the wait.
+    pub(crate) zap: Option<mynd::Obj<mynd::view::ViewModel>>,
     /// The history of files (`app::history`); none in a test with no state folder.
     pub(crate) history: Option<skra::history::History>,
     /// The texts that the open list of kept texts shows (`app::kept`).
@@ -297,6 +299,8 @@ pub struct App {
     pub(crate) later: crate::held::Held,
     /// The look through a large file that runs (`app::matches`).
     pub(crate) matches: crate::matches::Matches,
+    /// The cards of Find in file (`app::find`).
+    pub(crate) finds: crate::find::Finds,
     /// The clipboard's pieces (`app::clipboard`).
     pub(crate) pieces: Pieces,
     /// The Clipboard views, and the text that each window works in (`app::clipboard::view`).
@@ -609,6 +613,7 @@ impl App {
             panes: crate::pane::Panes::new(),
             unsaved: Default::default(),
             said: Default::default(),
+            zap: None,
             history: None,
             changed: Default::default(),
             kept: Default::default(),
@@ -618,6 +623,7 @@ impl App {
             field_paste: None,
             later: Default::default(),
             matches: Default::default(),
+            finds: Default::default(),
             pieces,
             clip: Default::default(),
             copies: Default::default(),
@@ -975,6 +981,9 @@ impl App {
                 Msg::Matched(number) => {
                     shown |= self.matches_came(*number) != Changed::Nothing;
                     self.mark_places(false);
+                }
+                Msg::Found(number) => {
+                    shown |= self.find_came(*number) != Changed::Nothing;
                 }
                 Msg::Proved(of) => self.proved(*of),
                 Msg::Folder(os, root) => self.root_moved(*os, root),

@@ -327,10 +327,9 @@ impl App {
             return Changed::Nothing;
         }
         let docs = self.docs.docs();
-        let has = match docs.field_value(&self.engine, ask.field) {
-            Some(v) if !docs.field_selected(&self.engine, ask.field) => v.chars().count(),
-            _ => 0,
-        };
+        let chars = |v: Option<String>| v.map_or(0, |v| v.chars().count());
+        let has = chars(docs.field_value(&self.engine, ask.field))
+            .saturating_sub(chars(docs.field_selection(&self.engine, ask.field)));
         let (line, cut) = one_line(text, FIELD_MAX.saturating_sub(has));
         if cut {
             self.notices.post(Notice {
