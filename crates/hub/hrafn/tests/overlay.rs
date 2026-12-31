@@ -1497,6 +1497,7 @@ fn a_blob_the_base_removes_and_writes_again_during_a_merge_is_found_after_it() {
                 )
                 .await;
                 f.refresh_base(b).await;
+                crate::settle(&f.store).await;
             }
             let original = eitri::fs::read_async(f.main.join("g0.txt")).await.unwrap();
             begun(&f).await;

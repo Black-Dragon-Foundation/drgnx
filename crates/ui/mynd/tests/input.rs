@@ -834,6 +834,50 @@ fn an_item_with_a_heading_has_its_selection_on_its_row_and_a_click_on_the_headin
 }
 
 #[test]
+fn a_click_on_a_field_in_a_row_gives_it_the_keys_and_a_click_beside_it_gives_them_to_the_list() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 3);
+        let mut docs = Documents::new();
+        let blocks = Rc::new(RefCell::new(Vec::<BlockId>::new()));
+        let out = blocks.clone();
+        docs.register("form", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            let parts = out.clone();
+            let rows = ui.list(l, move |ui, _| {
+                ui.row(|ui| {
+                    parts.borrow_mut().push(ui.label("Name").id());
+                    let value = ui.state("value", "one".to_string());
+                    parts
+                        .borrow_mut()
+                        .push(ui.input(value).width(Lp(120.0)).id());
+                })
+                .width(mynd::Size::Fill(1.0));
+            });
+            out.borrow_mut().push(rows.id());
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "form", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        // the list, then the name and the field of each item
+        let ids = blocks.borrow().clone();
+        let (list, name, field) = (ids[0], ids[3], ids[4]);
+        let on_field = centre(&docs, field);
+        assert_eq!(docs.press_field(&e, 1, on_field, 1, false), Some(field));
+        docs.click_focus(&mut e, 1, on_field);
+        assert_eq!(docs.focused(1), Some(field), "the release took the keys");
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+        let beside = centre(&docs, name);
+        docs.click_focus(&mut e, 1, beside);
+        assert_eq!(docs.focused(1), Some(list), "the field kept the keys");
+    })
+    .unwrap();
+}
+
+#[test]
 fn an_input_in_a_group_drives_the_groups_list_and_enter_runs_the_selected_rows_default() {
     saman::entry(|b2| {
         let (_sb, mut e) = engine();

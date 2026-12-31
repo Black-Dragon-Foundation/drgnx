@@ -1062,13 +1062,22 @@ impl Ui<'_> {
 
     /// How far something is: DONE of OF, as a line.
     pub fn progress(&mut self, done: u32, of: u32) -> BlockRef<'_> {
+        self.progress_in(done, of, Token::Accent)
+    }
+
+    /// [`Ui::progress`] of something that does not move now (a download that failed): the line is grey.
+    pub fn progress_still(&mut self, done: u32, of: u32) -> BlockRef<'_> {
+        self.progress_in(done, of, Token::Muted)
+    }
+
+    fn progress_in(&mut self, done: u32, of: u32, ink: Token) -> BlockRef<'_> {
         let done = done.min(of);
         let mut b = self.row(move |ui| {
             if done > 0 {
                 ui.row(|_| {})
                     .width(Size::Fill(done as f32))
                     .height(Lp(size::PROGRESS))
-                    .fill(Token::Accent)
+                    .fill(ink)
                     .round(Token::RChip);
             }
             if of > done {

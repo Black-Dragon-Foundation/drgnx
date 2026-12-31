@@ -1145,7 +1145,7 @@ impl App {
                     self.quick_hub();
                     self.terms_hub();
                     self.ask_private();
-                    self.pictures_hub();
+                    shown |= self.pictures_hub();
                     self.ask_copies();
                     self.forget_typing();
                     self.past.hub_changed();

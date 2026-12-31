@@ -7,8 +7,9 @@ in the same tab, and again shows its text. The page follows the text as it is in
 The book button at the end of the tab row does the same as `Ctrl+K Shift+V`. Both ways keep the place, and the text
 beside a page moves with it. The tab of a page has the book and "(page)" in its name.
 
-The editor gets nothing from the network for a page: a picture of the web shows its name and address, and HTML shows
-as its own text. The page is for reading.
+The editor gets nothing from the network for a page: a picture of the web shows its name, its address and why there is
+no picture, and HTML shows as its own text. The address is a link: only a click opens it, in your browser. The page is
+for reading.
 
 ## Pictures
 

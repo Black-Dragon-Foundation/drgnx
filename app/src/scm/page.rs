@@ -37,6 +37,17 @@ fn asking(ui: &mut mynd::Ui, row: Obj<Row>, words: &'static str) {
     });
 }
 
+/// The question of a stage of text that still has git's conflict marks.
+fn marked(ui: &mut mynd::Ui, row: Obj<Row>, words: &'static str) {
+    ui.tree_row(move |ui| {
+        ui.tree_lead(|_| 0, |_| 0);
+        ui.text(move |_| words.to_owned()).colour(T::Warn).cut();
+        ui.spacer();
+        ui.button("scm.stage-yes", row).small();
+        ui.button("scm.stage-no", row).small().quiet();
+    });
+}
+
 fn letter_colour(letter: &str) -> T {
     match letter {
         "A" | "U" => T::Ok,
@@ -50,9 +61,12 @@ fn section(ui: &mut mynd::Ui, row: Obj<Row>) {
     ui.switch(
         move |r| {
             let row = row.get(r);
-            (row.side.clone(), row.open, row.asking)
+            (row.side.clone(), row.open, row.asking, row.marks)
         },
-        move |ui, (side, open, ask)| {
+        move |ui, (side, open, ask, marks)| {
+            if *marks {
+                return marked(ui, row, "Conflict marks may be left. Stage all?");
+            }
             if *ask {
                 return asking(ui, row, "Discard all changes?");
             }
@@ -90,9 +104,12 @@ fn file(ui: &mut mynd::Ui, row: Obj<Row>) {
     ui.switch(
         move |r| {
             let row = row.get(r);
-            (row.side.clone(), row.letter.clone(), row.asking)
+            (row.side.clone(), row.letter.clone(), row.asking, row.marks)
         },
-        move |ui, (side, letter, ask)| {
+        move |ui, (side, letter, ask, marks)| {
+            if *marks {
+                return marked(ui, row, "Conflict marks are left. Stage it?");
+            }
             if *ask {
                 return asking(ui, row, "Discard the changes?");
             }
