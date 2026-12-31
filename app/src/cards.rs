@@ -10,7 +10,7 @@ use mot::Token as T;
 use mynd::kit::size;
 use mynd::{Obj, Pad, Role, Size, Style, Ui};
 use serde_json::{Value, json};
-use smidja::{How, OpenOpts, Ref, TabId};
+use smidja::{How, OpenOpts, Ref};
 use straumr::Delivery;
 use tafl::{AnyObj, List};
 
