@@ -248,10 +248,15 @@ fn one_without_its_parser_is_asked_for_and_one_install_clears_both_projects() {
         open_two(b, &mut app, &alpha, &beta);
         app.run_id(b, 1, "extensions.open", serde_json::Value::Null);
         says_in(b, &rt, &mut app, 1, QUESTION, true);
-        stub.answer("extensions/missing", made_lacks(&[]));
-        app.run_id(b, 1, "extensions.sheet-go", serde_json::Value::Null);
+        // the shelf is here: it says `installed`, and that there is no parser
+        says_in(b, &rt, &mut app, 1, "No parser yet", true);
         for (os, root) in [(1, &alpha), (2, &beta)] {
             open_file(b, &rt, &mut app, os, root, "a.txt");
+            says_in(b, &rt, &mut app, os, NO_COLOURS, true);
+        }
+        stub.answer("extensions/missing", made_lacks(&[]));
+        app.run_id(b, 1, "extensions.sheet-go", serde_json::Value::Null);
+        for os in [1, 2] {
             says_in(b, &rt, &mut app, os, NO_COLOURS, false);
         }
         app.run_id(b, 1, "extensions.choose", serde_json::Value::Null);
