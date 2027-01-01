@@ -46,11 +46,12 @@ enum To {
         reference: i64,
         name: String,
     },
-    Watch {
-        index: i64,
-    },
+    /// The watch by its expression: its place in the list can change while the field is open.
+    Watch { expr: String },
+    /// The address is of one stop.
     Memory {
         session: String,
+        epoch: u64,
         reference: String,
     },
 }
@@ -316,16 +317,23 @@ impl App {
             }
             ("debug.write-row", Some(row)) if !row.memory.is_empty() => {
                 let session = self.debug_session(os)?;
+                let stop = self.debugger.get(&root).and_then(|d| d.at.as_ref());
+                let Some(epoch) = stop.map(|a| a.1) else {
+                    return Err(villa::Error::invalid("The program runs: stop it first."));
+                };
                 let words = format!("Bytes to write where {} is, in hex", row.name);
                 let to = To::Memory {
                     session,
+                    epoch,
                     reference: row.memory,
                 };
                 Ok(self.value_opens(os, &root, to, words, String::new()))
             }
             ("debug.edit-watch-row", Some(row)) if row.kind == "watch" => {
                 let words = format!("Change the watch {}", row.name);
-                let to = To::Watch { index: row.num };
+                let to = To::Watch {
+                    expr: row.name.clone(),
+                };
                 Ok(self.value_opens(os, &root, to, words, row.name))
             }
             ("debug.watch-up-row" | "debug.watch-down-row", Some(row)) if row.kind == "watch" => {
@@ -385,6 +393,7 @@ impl App {
             return Ok(Changed::Nothing);
         };
         let text = self.engine.peek(d.values.text);
+        let at = d.at.clone();
         match d.values.to.take() {
             Some(To::Variable {
                 session,
@@ -409,15 +418,31 @@ impl App {
                     })
                 );
             }
-            Some(To::Watch { index }) if !text.trim().is_empty() => {
+            Some(To::Watch { expr }) if !text.trim().is_empty() => {
+                let Some(index) = d.data.watches.iter().position(|e| *e == expr) else {
+                    let words = format!("The watch {expr} is gone.");
+                    return Ok(self.value_field(root, None, words, text));
+                };
                 self.watch_change(root, json!({ "op": "edit", "index": index, "expr": text }));
             }
             Some(To::Watch { .. }) | None => {}
-            Some(To::Memory { session, reference }) => {
+            Some(To::Memory {
+                session,
+                epoch,
+                reference,
+            }) => {
+                if at != Some((session.clone(), epoch)) {
+                    let words = "This value is old: the program went on.".to_owned();
+                    return Ok(self.value_field(root, None, words, text));
+                }
                 let Some(bytes) = hex(&text) else {
                     // the field stays for a second try
                     if let Some(d) = self.debugger.get_mut(root) {
-                        d.values.to = Some(To::Memory { session, reference });
+                        d.values.to = Some(To::Memory {
+                            session,
+                            epoch,
+                            reference,
+                        });
                     }
                     return Err(villa::Error::invalid(
                         "Type the bytes as pairs of hex digits, as 0a ff.",

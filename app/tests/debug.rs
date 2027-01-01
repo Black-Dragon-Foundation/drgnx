@@ -342,6 +342,15 @@ fn a_typed_password_leaves_the_field_and_is_written_nowhere() {
         stub.push(&json!({ "event": "debug-ended", "data": { "session": "s1" } }));
         until_app(b, &rt, &mut app, |app| app.debug_typed(1).as_deref() == Some(""));
         app.run_id(b, 1, "debug.ask-cancel", Value::Null);
+        // another start, of a configuration that asks nothing
+        type_it(&mut app);
+        stub.answer("debug/start", json!({}));
+        app.run_id(b, 1, "debug.start", Value::Null);
+        assert_eq!(app.debug_typed(1).as_deref(), Some(""), "another start");
+        stub.answer(
+            "debug/start",
+            json!({ "needs": [{ "input": { "id": "key", "description": "The key of the server", "password": true } }] }),
+        );
         // the project closes
         type_it(&mut app);
         let other = dir.path().join("other");
@@ -359,6 +368,93 @@ fn a_typed_password_leaves_the_field_and_is_written_nowhere() {
     })
     .unwrap();
     assert!(!saman::lock(&log).contains(TYPED));
+}
+
+// Proves: a change of a watch reaches the watch that was picked although the list's order changed since, and a write to
+// memory that was typed at a stop is not sent once the program went on: the field says that the value is old.
+#[test]
+fn a_typed_change_goes_to_what_was_picked_or_nowhere() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
+        stub.answer("debug/configs", json!({ "configs": [] }));
+        stub.answer("debug/runs/list", json!({ "runs": [] }));
+        let stopped = |name: &str, watches: Value| {
+            json!({
+                "sessions": [{
+                    "id": "s1", "name": name, "state": "stopped", "adapter": "lldb",
+                    "stop": {
+                        "epoch": 1, "thread": 1, "reason": "breakpoint", "frame": 1,
+                        "threads": [{ "id": 1, "name": "main" }], "frames": [],
+                        "scopes": [{
+                            "name": "Locals", "reference": 5, "expensive": false,
+                            "variables": [{ "name": "mass", "value": "12", "memory": "0x10" }],
+                        }],
+                    },
+                }],
+                "watches": watches, "functions": [], "filters": [], "breakpoints": [],
+            })
+        };
+        stub.answer("debug/state", stopped("Solve", json!(["first", "second"])));
+        app.run_id(b, 1, "debug.focus", Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        until_app(b, &rt, &mut app, |app| app.window_text(1).contains("mass"));
+        // down the rows until COMMAND opens its field with WORDS
+        let open = |app: &mut App, command: &str, words: &str| {
+            let press = |app: &mut App, chord: &str| {
+                let ev = lykill::parse_chord(chord).expect("a chord")[0];
+                common::key(app, b, 1, ev);
+                common::turn(app, b, 1);
+                common::draw(app, b, 1);
+            };
+            app.run_id(b, 1, "debug.focus", Value::Null);
+            press(app, "home");
+            for _ in 0..12 {
+                app.run_id(b, 1, command, Value::Null);
+                common::turn(app, b, 1);
+                common::draw(app, b, 1);
+                if app.window_text(1).contains(words) {
+                    return;
+                }
+                press(app, "down");
+            }
+            panic!("no row takes {command}: {}", app.window_text(1));
+        };
+        open(&mut app, "debug.edit-watch-row", "Change the watch second");
+        stub.answer("debug/state", stopped("Solve again", json!(["second", "first"])));
+        stub.push(&json!({ "event": "debug-ended", "data": { "session": "s2" } }));
+        until_app(b, &rt, &mut app, |app| app.window_text(1).contains("Solve again"));
+        common::type_keys(&mut app, b, 1, "x");
+        app.run_id(b, 1, "debug.set-ok", Value::Null);
+        let sent = loop {
+            let sent = rt.drive(until(&mut stub, "debug/watch"));
+            if sent["params"]["op"] == "edit" {
+                break sent;
+            }
+        };
+        assert_eq!(sent["params"]["index"], 0, "{sent}");
+
+        open(&mut app, "debug.write-row", "Bytes to write where mass is");
+        common::type_keys(&mut app, b, 1, "0a");
+        let running = json!({ "sessions": [{ "id": "s1", "name": "Gone on", "state": "running", "adapter": "lldb" }],
+            "watches": [], "functions": [], "filters": [], "breakpoints": [] });
+        stub.answer("debug/state", running);
+        stub.push(&json!({ "event": "debug-ended", "data": { "session": "s2" } }));
+        until_app(b, &rt, &mut app, |app| app.window_text(1).contains("Gone on"));
+        app.run_id(b, 1, "debug.set-ok", Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        assert!(
+            app.window_text(1).contains("This value is old"),
+            "{}",
+            app.window_text(1)
+        );
+        assert_eq!(stub.waiting("debug/write-memory"), 0);
+        drop((stub, app, rt));
+    })
+    .unwrap();
 }
 
 // Proves: the six buttons of a stopped program are inside the panel at its default width and at the smallest one.

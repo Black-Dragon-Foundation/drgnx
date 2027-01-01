@@ -35,7 +35,8 @@ A start can ask first. The view shows the question:
 - A process to attach to: press it in the list.
 
 A password shows a dot for each character. It is not copied, not undone, not kept and not shown to an agent, a screen
-reader or the input method, and "Start" is off while the field is empty.
+reader or the input method, and "Start" is off while the field is empty. A password that you typed and did not send
+is gone when a configuration starts again.
 
 ## In a stop
 
@@ -153,7 +154,8 @@ caret. Another file has the column only where a program stands in it.
 | red arrow and band | the program stopped on an exception; the line says its type and message at its end, and Run and Debug says them over the variables |
 
 **Values.** The menu of a variable's row changes its value, copies it or its expression, watches it, and writes bytes
-where it is in memory. The menu of a watch changes it and moves it up or down; a watched value with fields opens. A
+where it is in memory (a write that you typed before the program went on is not sent). The menu of a watch changes it
+and moves it up or down; a watched value with fields opens. A
 value that the stop before had differently is in the warn colour. A long list says **Show more**, a deep stack **Show
 more frames**, and two or more library frames in a row are one row that opens them. **Debug: show the value at the
 cursor** puts the value of the selection or the name there in a card; **Debug: evaluate the selection** and **Debug:

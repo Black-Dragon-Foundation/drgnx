@@ -303,6 +303,47 @@ pub(crate) struct Debugger {
     configs: Configs,
 }
 
+/// TEXT with SECRET taken out, in each spelling a message can hold it: as it is, escaped as in JSON (once and twice,
+/// also what Rust's debug form writes) and quoted as a shell writes it.
+fn hidden(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return text.to_owned();
+    }
+    let json = |s: &str| {
+        let quoted = Value::String(s.to_owned()).to_string();
+        quoted[1..quoted.len() - 1].to_owned()
+    };
+    let mut double = String::new();
+    let mut each = String::new();
+    for c in secret.chars() {
+        if matches!(c, '\\' | '"' | '$' | '`') {
+            double.push('\\');
+        }
+        double.push(c);
+        if !c.is_alphanumeric() && !"_-./:@%+=,".contains(c) {
+            each.push('\\');
+        }
+        each.push(c);
+    }
+    let once = json(secret);
+    let mut spellings = vec![
+        json(&once),
+        once,
+        secret.replace('\'', r"'\''"),
+        secret.replace('\'', r#"'"'"'"#),
+        double,
+        each,
+        secret.to_owned(),
+    ];
+    // the longest first: a shorter spelling can be a part of it
+    spellings.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut out = text.to_owned();
+    for spelling in spellings {
+        out = out.replace(&spelling, "\u{2022}\u{2022}\u{2022}");
+    }
+    out
+}
+
 /// Where the read of the project's configurations is. It is read when Run and Debug shows or a start needs it, not at
 /// each change of the root.
 enum Configs {
@@ -872,7 +913,7 @@ impl App {
             && let Some(d) = self.debugger.get_mut(root)
         {
             for secret in d.secrets.drain(..) {
-                d.error = d.error.replace(&secret, "\u{2022}\u{2022}\u{2022}");
+                d.error = hidden(&d.error, &secret);
             }
             d.pending = None;
         }
@@ -1361,6 +1402,10 @@ impl App {
             params["no_debug"] = json!(true);
         }
         d.pending = Some(params);
+        // what was typed for a start before and not sent goes with it
+        let typed = d.answer;
+        self.engine
+            .write(Origin::Model, |w| typed.set(w, String::new()));
         self.debug_send_start(&root);
         Ok(())
     }
@@ -2137,6 +2182,35 @@ debug_command!(key "debug.copy-expression-row", "Debug: copy as expression", "Co
 debug_command!(key "debug.watch-row", "Debug: watch this value", "Add the variable of the row to Watch.");
 debug_command!(key "debug.write-row", "Debug: write memory", "Type bytes to write where the variable is.");
 debug_command!(key "debug.edit-watch-row", "Debug: change the watch", "Type another expression for the watch of the row.");
+
+#[cfg(test)]
+mod tests {
+    use super::hidden;
+
+    // Catches: a password that a refused start writes back escaped or quoted, and that shows in the view
+    #[test]
+    fn a_password_is_hidden_in_every_spelling() {
+        let secret = r#"pa"ss\w'o$d"#;
+        for said in [
+            secret.to_owned(),
+            serde_json::json!({ "password": secret }).to_string(),
+            format!("{secret:?}"),
+            serde_json::json!({ "body": serde_json::json!(secret).to_string() }).to_string(),
+            format!("login '{}'", secret.replace('\'', r"'\''")),
+            format!("login '{}'", secret.replace('\'', r#"'"'"'"#)),
+            r#"login "pa\"ss\\w'o\$d" failed"#.to_owned(),
+            r#"login pa\"ss\\w\'o\$d failed"#.to_owned(),
+        ] {
+            let shown = hidden(&said, secret);
+            assert!(
+                shown.contains('\u{2022}') && !shown.contains("ss"),
+                "{said} -> {shown}"
+            );
+        }
+        assert_eq!(hidden("no such host", secret), "no such host");
+        assert_eq!(hidden("no such host", ""), "no such host");
+    }
+}
 debug_command!(key "debug.watch-up-row", "Debug: move the watch up", "Show the watch of the row earlier.");
 debug_command!(key "debug.watch-down-row", "Debug: move the watch down", "Show the watch of the row later.");
 debug_command!(
