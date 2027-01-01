@@ -1,6 +1,7 @@
 //! What the operating system decides for a sandbox's launch (`docs/develop/standards/platform.md`).
 
 use gleipnir::Sandbox;
+#[cfg(any(target_os = "macos", feature = "test-hooks"))]
 use gleipnir::sbpl::MacContext;
 use std::fs::File;
 
@@ -33,7 +34,9 @@ pub fn mac_context(b: &saman::Blocking) -> MacContext {
     }
 }
 
-/// The facts that the Seatbelt profile needs, read on the FS class (they come from files); none on another system.
+/// The facts that the Seatbelt profile needs, read on the FS class (they come from files); none on another system, where
+/// only `sandbox run` (test-hooks) asks.
+#[cfg(any(target_os = "macos", feature = "test-hooks"))]
 pub(crate) async fn mac_facts() -> MacContext {
     #[cfg(target_os = "macos")]
     {
