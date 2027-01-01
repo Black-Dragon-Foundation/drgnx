@@ -243,7 +243,7 @@ fn a_programs_connection_gets_no_text_of_a_saved_conversation() {
             ("agents/explain", json!({"id": sid, "item": "context"})),
             ("agents/compact-preview", json!({"id": sid})),
             ("agents/grants", json!({"id": sid})),
-            ("agents/follow", json!({"session": sid, "view": 1})),
+            ("agents/follow", json!({"session": sid, "view": "v1"})),
         ];
         let on = |origin: Origin| {
             let mut s = Session::new(fx.front.next_conn(), Socket::Main);

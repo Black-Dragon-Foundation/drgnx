@@ -360,6 +360,19 @@ impl App {
         Ok(())
     }
 
+    /// The command ID on the row NAME of a variable or a watch of window OS, as its menu runs it (a test has no click).
+    #[doc(hidden)]
+    pub fn debug_row_named(&mut self, os: u64, id: &str, name: &str) -> villa::Result<()> {
+        let d = self.debug_root(os).and_then(|r| self.debugger.get_mut(&r));
+        let row = d.and_then(|d| {
+            let mut rows = d.rows().into_iter();
+            rows.find(|r| matches!(r.kind.as_str(), "var" | "watch") && r.name == name)
+        });
+        let row = row.ok_or_else(|| villa::Error::invalid("No such row shows."))?;
+        self.value_command(os, id, Some(row))?;
+        Ok(())
+    }
+
     /// The field of a change shows with WORDS over it and TEXT in it; none of TO: it goes.
     fn value_field(&mut self, root: &Path, to: Option<To>, words: String, text: String) -> Changed {
         let Some(d) = self.debugger.get_mut(root) else {

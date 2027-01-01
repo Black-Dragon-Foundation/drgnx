@@ -417,37 +417,23 @@ fn a_typed_change_goes_to_what_was_picked_or_nowhere() {
         common::turn(&mut app, b, 1);
         common::draw(&mut app, b, 1);
         until_app(b, &rt, &mut app, |app| app.window_text(1).contains("mass"));
-        // down the rows until the menu's ITEM opens its field with WORDS
-        let open = |app: &mut App, item: &str, words: &str| {
-            let press = |app: &mut App, chord: &str| {
-                let ev = lykill::parse_chord(chord).expect("a chord")[0];
-                common::key(app, b, 1, ev);
-                common::turn(app, b, 1);
-                common::draw(app, b, 1);
-            };
-            app.run_id(b, 1, "debug.focus", Value::Null);
-            press(app, "home");
-            for _ in 0..12 {
-                press(app, "shift+f10");
-                let found = app.menu_boxes(1).into_iter().find(|x| x.text == item);
-                if let Some(found) = found {
-                    let r = found.rect;
-                    common::click(app, b, 1, (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0));
-                    common::turn(app, b, 1);
-                    common::draw(app, b, 1);
-                    if app.window_text(1).contains(words) {
-                        return;
-                    }
-                    app.run_id(b, 1, "debug.set-cancel", Value::Null);
-                    app.run_id(b, 1, "debug.focus", Value::Null);
-                } else {
-                    press(app, "escape");
-                }
-                press(app, "down");
-            }
-            panic!("no row has {item}: {}", app.window_text(1));
+        // what a row's menu runs, on the row NAME: the field opens with WORDS over it
+        let open = |app: &mut App, id: &str, name: &str, words: &str| {
+            app.debug_row_named(1, id, name).unwrap();
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+            assert!(
+                app.window_text(1).contains(words),
+                "{}",
+                app.window_text(1)
+            );
         };
-        open(&mut app, "Change the watch\u{2026}", "Change the watch second");
+        open(
+            &mut app,
+            "debug.edit-watch-row",
+            "second",
+            "Change the watch second",
+        );
         stub.answer("debug/state", stopped("Solve again", json!(["second", "first"])));
         stub.push(&json!({ "event": "debug-ended", "data": { "session": "s2" } }));
         until_app(b, &rt, &mut app, |app| app.window_text(1).contains("Solve again"));
@@ -463,7 +449,8 @@ fn a_typed_change_goes_to_what_was_picked_or_nowhere() {
 
         open(
             &mut app,
-            "Write to its memory\u{2026}",
+            "debug.write-row",
+            "mass",
             "Bytes to write where mass is",
         );
         common::type_keys(&mut app, b, 1, "0a");
