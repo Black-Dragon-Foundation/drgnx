@@ -13,6 +13,7 @@ mod find;
 mod mapped;
 mod original;
 mod pattern;
+mod platform;
 mod rope;
 mod stamp;
 mod summary;

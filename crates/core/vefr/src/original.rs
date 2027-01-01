@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use memmap2::Mmap;
 
+use crate::platform::{self, Watch, errno_ptr, fault_addr};
+
 const TRUNCATED: &str = "the file changed under the editor (truncated)";
 const STALE: &str = "the file was modified on disk; the text is stale";
 
@@ -51,28 +53,6 @@ static INSTALL: OnceLock<bool> = OnceLock::new();
 /// The system's page size; 0 until the guard is installed (no file is mapped before that).
 static PAGE: AtomicUsize = AtomicUsize::new(0);
 static mut PREVIOUS: std::mem::MaybeUninit<libc::sigaction> = std::mem::MaybeUninit::uninit();
-
-#[cfg(target_os = "linux")]
-unsafe fn fault_addr(info: *mut libc::siginfo_t) -> usize {
-    unsafe { (*info).si_addr() as usize }
-}
-
-#[cfg(not(target_os = "linux"))]
-unsafe fn fault_addr(info: *mut libc::siginfo_t) -> usize {
-    unsafe { (*info).si_addr as usize }
-}
-
-/// Where this thread's `errno` is.
-#[cfg(target_os = "linux")]
-unsafe fn errno_ptr() -> *mut libc::c_int {
-    unsafe { libc::__errno_location() }
-}
-
-/// Where this thread's `errno` is.
-#[cfg(not(target_os = "linux"))]
-unsafe fn errno_ptr() -> *mut libc::c_int {
-    unsafe { libc::__error() }
-}
 
 extern "C" fn on_sigbus(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     // async-signal-safe: atomics, mmap(2), and the previous handler. `mmap` can change `errno`, and the faulting code may
@@ -161,18 +141,6 @@ fn install_guard() -> villa::Result<()> {
     Ok(())
 }
 
-/// How a change of the file on disk is seen.
-enum Watch {
-    /// A subscriber of the process's one inotify instance (`eitri::watch`).
-    #[cfg(target_os = "linux")]
-    Os(eitri::watch::Watch),
-    #[cfg(not(target_os = "linux"))]
-    Stat {
-        len: u64,
-        mtime: Option<std::time::SystemTime>,
-    },
-}
-
 /// A read-only, privately mapped file.
 pub struct Original {
     map: Option<Mmap>,
@@ -197,7 +165,7 @@ const TAIL: usize = 64;
 fn tail_at(file: &File, end: usize) -> Option<Vec<u8>> {
     let mut bytes = vec![0; end.min(TAIL)];
     let from = (end - bytes.len()) as u64;
-    std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, from).ok()?;
+    platform::read_at(file, &mut bytes, from).ok()?;
     Some(bytes)
 }
 
@@ -222,7 +190,7 @@ impl Original {
             // SAFETY: the map is private and read-only; a truncation under it ends in the SIGBUS guard above.
             Some(unsafe { Mmap::map(&file) }?)
         };
-        let watch = Self::watch_of(path, &file)?;
+        let watch = Watch::of(path, &file)?;
         let mut slot = None;
         if let Some(m) = &map {
             let ptr = m.as_ptr() as usize;
@@ -258,29 +226,6 @@ impl Original {
         })
     }
 
-    #[cfg(target_os = "linux")]
-    fn watch_of(path: &Path, _file: &File) -> villa::Result<Watch> {
-        // no function to run: the watch only notes that an event came (`Watch::heard`)
-        let watch = eitri::watch::watch_with(
-            eitri::watch::Spec {
-                path: path.to_path_buf(),
-                kinds: eitri::watch::Kinds::MODIFY,
-                recursive: false,
-            },
-            |_| {},
-        )?;
-        Ok(Watch::Os(watch))
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn watch_of(_path: &Path, file: &File) -> villa::Result<Watch> {
-        let m = file.metadata()?;
-        Ok(Watch::Stat {
-            len: m.len(),
-            mtime: m.modified().ok(),
-        })
-    }
-
     pub fn len(&self) -> usize {
         self.len
     }
@@ -298,21 +243,7 @@ impl Original {
         if self.stale.load(Ordering::Acquire) {
             return true;
         }
-        let changed = match &self.watch {
-            #[cfg(target_os = "linux")]
-            Watch::Os(watch) => {
-                // the events the kernel queued before this call are taken now: a read that starts after a write
-                // returned sees it
-                watch.sync();
-                watch.heard()
-            }
-            #[cfg(not(target_os = "linux"))]
-            Watch::Stat { len, mtime } => self
-                .file
-                .metadata()
-                .map(|m| m.len() != *len || m.modified().ok() != *mtime)
-                .unwrap_or(true),
-        };
+        let changed = self.watch.changed(&self.file);
         // the file only grew: it still holds, at the old end, what it held there
         if changed && self.grows && tail_at(&self.file, self.len).is_some_and(|t| t == self.tail) {
             return false;
@@ -350,18 +281,11 @@ impl Original {
     /// Gives back the memory of the pages that lie whole in `range`: they are read from the file again when they are
     /// asked for. An index of a huge file reads every byte once, and this keeps the file out of the process's memory.
     pub fn release(&self, range: Range<usize>) {
-        #[cfg(unix)]
         if let Some(m) = &self.map {
             let page = page_size();
             let (from, to) = (range.start.div_ceil(page) * page, range.end / page * page);
             if from < to {
-                // SAFETY: the map is private, read-only and of a file: no page of it holds anything of its own, so a
-                // page that is dropped reads the same file again.
-                let done = unsafe {
-                    m.unchecked_advise_range(memmap2::UncheckedAdvice::DontNeed, from, to - from)
-                };
-                // an advice the kernel does not take costs memory only
-                drop(done);
+                platform::release(m, from..to);
             }
         }
     }
