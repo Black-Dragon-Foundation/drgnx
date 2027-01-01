@@ -329,6 +329,12 @@ fn conversation(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool)
     talk::foot(ui, talk, &place(os), wide);
 }
 
+/// The x at the end of the head of each other page of the panel: the panel hides, and the page stays as it is. Its
+/// words say that it is not the way back.
+pub(super) fn hide_button(ui: &mut Ui) {
+    ui.icon_button(Icon("x"), "Hide the agents panel", "agent.toggle");
+}
+
 /// The parts of the panel from its head to its foot.
 fn parts(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
     let p = core.page;
