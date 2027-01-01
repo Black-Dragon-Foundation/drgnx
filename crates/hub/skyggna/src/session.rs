@@ -776,21 +776,22 @@ impl Session {
                         .map(|a| a.iter().filter_map(Value::as_i64).collect())
                         .unwrap_or_default(),
                 };
-                let exception = stop.reason == "exception"
-                    && self
-                        .caps
-                        .get("supportsExceptionInfoRequest")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                let raised = stop.reason == "exception";
                 self.stop = Some(stop);
                 self.fetch(true, true, true).await;
-                if exception
-                    && let Ok(b) = self
-                        .asked("exceptionInfo", json!({"threadId": thread}))
-                        .await
-                    && let Some(s) = self.stop.as_mut()
-                {
-                    s.exception = Some(b);
+                if raised {
+                    let mut info = if self.cap("supportsExceptionInfoRequest") {
+                        self.asked("exceptionInfo", json!({"threadId": thread}))
+                            .await
+                            .unwrap_or_else(|_| json!({}))
+                    } else {
+                        json!({})
+                    };
+                    // the thread it was raised on: the view can show another one
+                    info["threadId"] = json!(thread);
+                    if let Some(s) = self.stop.as_mut() {
+                        s.exception = Some(info);
+                    }
                 }
                 self.publish();
             }
@@ -894,6 +895,32 @@ impl Session {
             s.scopes = self.scopes(s.frame).await;
         }
         self.stop = Some(s);
+    }
+
+    /// Show thread T of the stop: its frames and the variables of the top one. The stop stays the same one.
+    async fn other_thread(&mut self, t: i64) -> villa::Result<()> {
+        let args = json!({"threadId": t, "startFrame": 0, "levels": FRAMES_PAGE});
+        let b = self.asked("stackTrace", args).await?;
+        let frames = arr(&b, "stackFrames");
+        let frame = frames
+            .first()
+            .and_then(|f| f.get("id"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let scopes = if frames.is_empty() {
+            vec![]
+        } else {
+            self.scopes(frame).await
+        };
+        if let Some(s) = self.stop.as_mut() {
+            s.thread = t;
+            s.total_frames = b.get("totalFrames").and_then(Value::as_i64);
+            s.frames = frames;
+            s.frame = frame;
+            s.scopes = scopes;
+        }
+        self.publish();
+        Ok(())
     }
 
     async fn scopes(&self, frame: i64) -> Vec<ScopeVars> {
@@ -1086,6 +1113,13 @@ impl Session {
                     restart: None,
                     failed: false,
                 });
+            }
+            Op::Select {
+                thread: Some(t), ..
+            } if self.stop.as_ref().is_some_and(|s| s.thread != t) => {
+                let done = self.other_thread(t).await;
+                annall::done(reply.send(done), "reply send");
+                return None;
             }
             Op::Select { thread: t, frame } => {
                 let ok = self

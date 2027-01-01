@@ -849,6 +849,7 @@ async fn children(f: &Front, p: DebugChildren) -> Result<DebugChildList, Error> 
                     ty: v.ty,
                     reference: (v.reference > 0).then_some(v.reference),
                     memory: None,
+                    expr: None,
                 }
             })
             .collect(),

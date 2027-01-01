@@ -603,6 +603,35 @@ impl App {
         self.code.goto = tab.map(|tab| (tab, place.line, place.column));
     }
 
+    /// A card at the cursor of VIEW with LINES to read, as a server's words about a place.
+    pub(crate) fn words_card(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        version: u64,
+        lines: Vec<String>,
+    ) {
+        let lines = lines
+            .into_iter()
+            .map(|words| Line {
+                words,
+                key: String::new(),
+                act: Act::None,
+            })
+            .collect();
+        self.code.pick = Some(Pick {
+            os,
+            view,
+            version,
+            lines,
+            mark: None,
+            top: 0,
+            naming: None,
+        });
+        self.pick_show(b);
+    }
+
     fn pick_open(&mut self, b: &saman::Blocking, q: &Question, lines: Vec<Line>) {
         // the first row that does something, else the first that says why it does not
         let does = |l: &Line| !matches!(l.act, Act::None | Act::Refused(_));

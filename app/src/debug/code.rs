@@ -7,7 +7,7 @@ use kvardi::Lp;
 use mot::Token as T;
 use mynd::Pad;
 use mynd::kit::{Tone, size};
-use runstav::methods::debug::{DebugDisassembly, DebugMemory};
+use runstav::methods::debug::{DebugDisassembly, DebugMemory, DebugSourceText};
 use runstav::methods::debug_heap::DebugHeapGraph;
 use runstav::methods::debug_runs::DebugPastStop;
 use serde_json::{Value, json};
@@ -49,6 +49,8 @@ pub enum What {
     Graph,
     /// Stop OFFSET of the recorded run SESSION.
     Past,
+    /// The source REFERENCE of the session: a frame whose code is no file.
+    Source,
 }
 
 /// What the page reads: SESSION's REFERENCE from OFFSET (bytes of memory, else instructions).
@@ -326,7 +328,7 @@ impl App {
             What::Memory => BYTES,
             What::Instructions => INSTRUCTIONS,
             // a graph and a past stop have one screen
-            What::Graph | What::Past => 0,
+            What::Graph | What::Past | What::Source => 0,
         };
         place.offset = place.offset.saturating_add(by.saturating_mul(step));
         self.debug_code.error.clear();
@@ -394,6 +396,22 @@ impl App {
                     }
                 );
             }
+            What::Source => {
+                let number = place.reference.parse::<i64>().unwrap_or(0);
+                let params = json!({ "session": place.session, "ref": number });
+                ask!(
+                    self,
+                    std::path::PathBuf::new(),
+                    DebugSourceText,
+                    "debug/source",
+                    params,
+                    DEADLINE,
+                    move |got: Result<DebugSourceText, _>| DebugMsg::Code {
+                        place,
+                        got: got.map(|s| s.text.lines().map(str::to_owned).collect()),
+                    }
+                );
+            }
             What::Past => {
                 let params = json!({ "run": place.session, "stop": place.offset });
                 ask!(
@@ -443,6 +461,7 @@ impl App {
                         What::Instructions => "Machine code",
                         What::Graph => "Objects",
                         What::Past => "Recorded stop",
+                        What::Source => "Source",
                     };
                     format!("{what} of {}", p.of)
                 },

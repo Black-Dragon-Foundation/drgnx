@@ -102,9 +102,7 @@ impl mynd::Present for DebugRow {
                         }
                         chevron(ui, row, more);
                         ui.text(move |r| row.get(r).name).cut();
-                        ui.text(move |r| row.get(r).value)
-                            .style(mynd::Style::Muted)
-                            .cut();
+                        said(ui, row, current);
                         ui.spacer();
                         if memory {
                             action(ui, "layers", "Read its memory", "debug.memory-row", row);
@@ -162,8 +160,33 @@ impl mynd::Present for DebugRow {
                             );
                         }
                     }
+                    "exception" => {
+                        ui.icon(|_| mynd::Icon("circle-alert"))
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Error);
+                        ui.text(move |r| row.get(r).name).colour(T::Error);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Muted)
+                            .cut();
+                    }
+                    "more" => {
+                        ui.tree_lead(move |_| 1 + depth, |_| 0);
+                        ui.text(move |r| row.get(r).name)
+                            .style(mynd::Style::Muted)
+                            .cut();
+                    }
+                    "lib" => {
+                        ui.tree_lead(move |_| 1 + depth, move |_| 1);
+                        ui.text(move |r| row.get(r).name)
+                            .style(mynd::Style::Muted)
+                            .cut();
+                    }
+                    "thread" => {
+                        ui.tree_lead(|_| 1, move |_| if current { 2 } else { 1 });
+                        ui.text(move |r| row.get(r).name).cut();
+                    }
                     "frame" => {
-                        ui.tree_lead(|_| 1, |_| 0);
+                        ui.tree_lead(move |_| 1 + depth, |_| 0);
                         let mut name = ui.text(move |r| row.get(r).name);
                         name.cut();
                         if current {
@@ -229,11 +252,16 @@ impl mynd::Present for DebugRow {
                             .cut();
                     }
                     "watch" => {
-                        ui.tree_lead(|_| 1, |_| 0);
+                        ui.tree_lead(
+                            |_| 1,
+                            move |r| match (more, row.get(r).open) {
+                                (false, _) => 0,
+                                (true, false) => 1,
+                                (true, true) => 2,
+                            },
+                        );
                         ui.text(move |r| row.get(r).name).cut();
-                        ui.text(move |r| row.get(r).value)
-                            .style(mynd::Style::Muted)
-                            .cut();
+                        said(ui, row, current);
                         ui.spacer();
                         action(ui, "x", "Remove the watch", "debug.remove-row", row);
                     }
@@ -299,7 +327,15 @@ impl mynd::Present for DebugRow {
             .add("debug.watch-change-row")
             .add("debug.breakpoints-toggle-all")
             .add("debug.breakpoints-remove-all")
-            .add("debug.remove-row");
+            .add("debug.remove-row")
+            .add("debug.set-row")
+            .add("debug.copy-row")
+            .add("debug.copy-expression-row")
+            .add("debug.watch-row")
+            .add("debug.write-row")
+            .add("debug.edit-watch-row")
+            .add("debug.watch-up-row")
+            .add("debug.watch-down-row");
     }
 }
 
@@ -382,7 +418,21 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
     );
 }
 
-fn field(ui: &mut mynd::Ui, text: State<String>, label: &'static str, tag: &'static str) {
+/// A value's words: in the warn colour when the stop before had another.
+fn said(ui: &mut mynd::Ui, row: Obj<DebugRow>, changed: bool) {
+    let mut text = ui.text(move |r| row.get(r).value);
+    text.style(mynd::Style::Muted).cut();
+    if changed {
+        text.colour(T::Warn);
+    }
+}
+
+pub(super) fn field(
+    ui: &mut mynd::Ui,
+    text: State<String>,
+    label: &'static str,
+    tag: &'static str,
+) {
     ui.column(move |ui| {
         ui.field_box(move |ui| {
             ui.input(text)
@@ -407,6 +457,9 @@ pub(super) struct Fields {
     pub hit: State<String>,
     pub function: State<String>,
     pub answer: State<String>,
+    /// The field of a change, and the words over it.
+    pub set: State<String>,
+    pub set_head: Obj<super::value::SetHead>,
 }
 
 /// What a start asks before it runs: the words over the choices, a field, or the button that trusts the folder.
@@ -514,6 +567,7 @@ pub(super) fn install(
                 move |r| !h.get(r).editing.is_empty(),
                 move |ui| editing(ui, h, fields),
             );
+            super::value::editing(ui, fields.set_head, fields.set);
             field(
                 ui,
                 fields.function,

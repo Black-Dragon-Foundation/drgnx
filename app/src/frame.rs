@@ -1184,7 +1184,10 @@ impl App {
                 Msg::Rules(told) => shown |= self.rules_told(told),
                 Msg::Term(told) => shown |= self.term_told(told),
                 Msg::Scm(told) => shown |= self.scm_told(&told.0, &told.1),
-                Msg::Debug(told) => shown |= self.debug_told(&told.0, &told.1),
+                Msg::Debug(told) => {
+                    shown |= self.debug_tip_told(b, &told.0, &told.1);
+                    shown |= self.debug_told(&told.0, &told.1);
+                }
                 Msg::Extensions(told) => shown |= self.extensions_told(told),
                 Msg::SettingsPage(told) => shown |= self.settings_told(told),
                 Msg::Work(told) => shown |= self.work_told(told),

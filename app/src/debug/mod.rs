@@ -64,8 +64,10 @@ macro_rules! ask {
     };
 }
 
-// after `ask!`, which it uses
+// after `ask!`, which they use
 pub(crate) mod code;
+mod stop;
+mod value;
 
 /// What the hub answered, and its events.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +117,8 @@ pub enum DebugMsg {
         place: code::Place,
         got: Result<Vec<String>, Why>,
     },
+    /// An answer of a call of `value`.
+    Value(value::Told),
     /// An event of the hub whose name starts with `debug-`.
     Event {
         event: String,
@@ -172,6 +176,7 @@ pub(crate) struct Debugger {
     new_at: Option<(String, u32)>,
     /// The next start runs without debugging.
     quiet: bool,
+    values: value::Panel,
     configs: Configs,
 }
 
@@ -281,6 +286,8 @@ impl App {
         let answer = e.durable(slab, String::new());
         let list = e.list::<DebugRow>();
         let head = e.write(Origin::Model, |w| w.insert(Head::default()));
+        let set = e.durable(slab, String::new());
+        let set_head = e.write(Origin::Model, |w| w.insert(value::SetHead::default()));
         let debugger = Box::new(Debugger {
             root: root.clone(),
             data: Data::default(),
@@ -302,6 +309,7 @@ impl App {
             followed: std::collections::HashMap::new(),
             new_at: None,
             quiet: false,
+            values: value::Panel::new(set_head, set),
             configs: Configs::Unread,
         });
         self.debugger.insert(root.clone(), debugger);
@@ -342,6 +350,8 @@ impl App {
                         hit: d.hit,
                         function: d.function,
                         answer: d.answer,
+                        set: d.values.text,
+                        set_head: d.values.head,
                     };
                     let (head, list) = (d.head, d.list);
                     page::install(self.docs.documents(), &name, head, list, fields);
@@ -483,6 +493,9 @@ impl App {
         if let DebugMsg::Event { event, data } = told {
             return self.debug_event(event, data);
         }
+        if let DebugMsg::Value(told) = told {
+            return self.value_told(root, told);
+        }
         let Some(d) = self.debugger.get_mut(root) else {
             return false;
         };
@@ -538,9 +551,12 @@ impl App {
                     d.data.open.clear();
                     d.data.children.clear();
                     d.data.watched.clear();
+                    d.data.watch_refs.clear();
+                    d.data.complete.clear();
                     d.at = at;
                     self.debug_watches(root);
                 }
+                self.debug_past(root);
             }
             DebugMsg::Watches(Ok(list)) => {
                 d.data.watches.clone_from(&list.expressions);
@@ -558,6 +574,7 @@ impl App {
                     Err(e) => e.1.clone(),
                 };
                 if *watch {
+                    value::note_reference(&mut d.data, expr, got);
                     d.data.watched.insert(expr.clone(), value);
                 } else {
                     d.data.say(format!("> {expr}"));
@@ -620,7 +637,7 @@ impl App {
                     d.data.say(line);
                 }
             }
-            DebugMsg::Code { .. } | DebugMsg::Event { .. } => {}
+            DebugMsg::Code { .. } | DebugMsg::Event { .. } | DebugMsg::Value(_) => {}
             DebugMsg::State(Err(e))
             | DebugMsg::Started(Err(e))
             | DebugMsg::Done(Err(e))
@@ -779,11 +796,14 @@ impl App {
             return;
         };
         let head = d.head_now();
-        let want = rows::plan(&d.data);
+        let mut want = rows::plan(&d.data);
+        d.values.mark(&d.data, &mut want);
+        let (set_head, words) = (d.values.head, d.values.words());
         let held: std::collections::HashMap<u64, Obj<DebugRow>> = d.shown.iter().copied().collect();
         let (slot, list, before) = (d.head, d.list, &d.shown);
         let shown = self.engine.write(Origin::Model, |w| {
             slot.update(w, |m| *m = head);
+            set_head.update(w, |m| m.words = words);
             let objs: Vec<(u64, Obj<DebugRow>)> = want
                 .iter()
                 .map(|row| match held.get(&row.id) {
@@ -815,6 +835,7 @@ impl App {
             "debug-answer" => "debug.ask-ok",
             "debug-condition" | "debug-hit" | "debug-log" => "debug.bp-save",
             "debug-eval" => "debug.evaluate",
+            "debug-set" => "debug.set-ok",
             _ => return None,
         };
         let done = self.debug_command(os, id);
@@ -1028,6 +1049,9 @@ impl App {
 
     /// A command of the view with no row: from the palette, a key or the head's buttons.
     pub(crate) fn debug_command(&mut self, os: u64, id: &str) -> villa::Result<Changed> {
+        if value::mine(id) {
+            return self.value_command(os, id, None);
+        }
         let Some(root) = self.debug_root(os) else {
             return Err(villa::Error::invalid(
                 "No project is open: there is nothing to debug.",
@@ -1199,7 +1223,12 @@ impl App {
             rows::plan(&d.data).into_iter().find(|r| r.id == id)
         });
         let done = match (id, row) {
+            (id, row) if value::mine(id) => self.value_command(os, id, row),
+            ("debug.open-row", Some(row)) if row.kind == "session" => {
+                self.debug_pick_session(os, row)
+            }
             ("debug.open-row", Some(row)) => self.debug_open_row(os, row),
+            ("debug.remove-row", Some(row)) if row.kind == "data" => self.debug_drop_data(os, row),
             ("debug.remove-row", Some(row)) => self.debug_remove_row(os, row),
             ("debug.edit-row", Some(row)) if row.kind == "fn" => self.debug_edit_function(os, row),
             ("debug.edit-row", Some(row)) if row.kind == "filter" => {
@@ -1207,11 +1236,7 @@ impl App {
             }
             ("debug.edit-row", Some(row)) => self.debug_edit_row(os, row),
             ("debug.enable-row", Some(row)) => self.debug_enable_row(os, row),
-            ("debug.open-row", Some(row)) if row.kind == "session" => {
-                self.debug_pick_session(os, row)
-            }
             ("debug.watch-change-row", Some(row)) => self.debug_watch_change(os, row),
-            ("debug.remove-row", Some(row)) if row.kind == "data" => self.debug_drop_data(os, row),
             ("debug.heap-row", Some(row)) => self.debug_graph_row(os, row),
             ("debug.pin-row", Some(row)) => self.debug_pin(os, row),
             ("debug.install-row", Some(row)) => self.debug_install(os, row),
@@ -1356,8 +1381,17 @@ impl App {
             "var" if row.open => {
                 d.data.open.remove(&row.num);
             }
+            "watch" if row.more => self.debug_watch_open(&root, &row),
+            "more" => self.debug_more(&root, &row),
+            "lib" => {
+                if !d.data.folded.remove(&row.path) {
+                    d.data.folded.insert(row.path);
+                }
+            }
             "scope" | "var" if row.more => {
-                d.data.folded.remove(&row.path);
+                if row.kind == "scope" {
+                    d.data.folded.remove(&row.path);
+                }
                 d.data.open.insert(row.num);
                 if !d.data.children.contains_key(&row.num)
                     && let Some((session, epoch)) = d.at.clone()
@@ -1388,10 +1422,15 @@ impl App {
                     DEADLINE,
                     DebugMsg::Done
                 );
-                if !row.path.is_empty() {
+                if row.path.is_empty() {
+                    self.debug_source_of(os, &root, row.num)?;
+                } else {
                     let file = path_text::decode(&row.path);
                     self.debug_go(os, file.as_ref(), row.line)?;
                 }
+            }
+            "thread" => {
+                self.debug_thread(os, &root, row.num)?;
             }
             "filter" => {
                 let op = usize::try_from(row.num)
@@ -1575,6 +1614,31 @@ debug_command!(key "debug.code-row", "Debug: machine code", "Read the machine co
 debug_command!(key "debug.code-earlier", "Earlier", "Show the screen before.");
 debug_command!(key "debug.code-later", "Later", "Show the screen after.");
 debug_command!(key "debug.code-again", "Read again", "Read the shown place again.");
+debug_command!(key "debug.set-row", "Debug: change the value", "Type a new value for the variable of the row.");
+debug_command!(key "debug.set-ok", "Set", "Take the typed text.");
+debug_command!(key "debug.set-cancel", "Cancel", "Change nothing.");
+debug_command!(key "debug.copy-row", "Debug: copy the value", "Copy the value of the row.");
+debug_command!(key "debug.copy-expression-row", "Debug: copy as expression", "Copy the expression that gives this value.");
+debug_command!(key "debug.watch-row", "Debug: watch this value", "Add the variable of the row to Watch.");
+debug_command!(key "debug.write-row", "Debug: write memory", "Type bytes to write where the variable is.");
+debug_command!(key "debug.edit-watch-row", "Debug: change the watch", "Type another expression for the watch of the row.");
+debug_command!(key "debug.watch-up-row", "Debug: move the watch up", "Show the watch of the row earlier.");
+debug_command!(key "debug.watch-down-row", "Debug: move the watch down", "Show the watch of the row later.");
+debug_command!(
+    "debug.show-value",
+    "Debug: show the value at the cursor",
+    "Evaluate the selection or the name at the cursor and show it there."
+);
+debug_command!(
+    "debug.evaluate-selection",
+    "Debug: evaluate the selection",
+    "Evaluate the selected text; the console has the answer."
+);
+debug_command!(
+    "debug.watch-selection",
+    "Debug: watch the selection",
+    "Add the selected text to Watch."
+);
 debug_command!(
     "debug.focus",
     "Run and Debug",

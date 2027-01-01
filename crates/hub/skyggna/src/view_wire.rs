@@ -3,7 +3,7 @@
 //! page and every text is cut, so a program with a very large value holds no view and fills no line.
 
 use super::host::Host;
-use super::session::{Handle, Stop};
+use super::session::{Handle, Op, Stop};
 use runstav::methods::Params;
 use runstav::methods::debug as w;
 use runstav::wire::{Error, ErrorCode};
@@ -32,6 +32,7 @@ fn child(v: &Value) -> w::DebugChild {
         ty: Some(text(v, "type")).filter(|t| !t.is_empty()),
         reference: Some(number(v, "variablesReference")).filter(|r| *r > 0),
         memory: v["memoryReference"].as_str().map(str::to_owned),
+        expr: Some(text(v, "evaluateName")).filter(|e| !e.is_empty()),
     }
 }
 
@@ -53,6 +54,7 @@ fn frame(v: &Value) -> w::DebugStackFrame {
         path: v["source"]["path"].as_str().map(str::to_owned),
         line: u32::try_from(number(v, "line")).unwrap_or(0),
         instruction: v["instructionPointerReference"].as_str().map(str::to_owned),
+        source: v["source"]["sourceReference"].as_i64().filter(|r| *r > 0),
     }
 }
 
@@ -86,7 +88,25 @@ pub(crate) fn stop(s: &Stop) -> w::DebugStop {
         total_frames: s.total_frames,
         frame: s.frame,
         scopes: scopes.collect(),
+        exception: exception(s),
     }
+}
+
+/// The exception card of S, while the thread that raised it is the shown one.
+fn exception(s: &Stop) -> Option<w::DebugException> {
+    let raised = s.exception.as_ref()?["threadId"].as_i64();
+    if raised != Some(s.thread) {
+        return None;
+    }
+    let card = crate::exception_card(s);
+    let cut = |t: String| t.chars().take(TEXT).collect::<String>();
+    let kind = [text(&card, "type"), text(&card, "id")]
+        .into_iter()
+        .find(|t| !t.is_empty());
+    Some(w::DebugException {
+        ty: kind.map(cut),
+        message: cut(text(&card, "message")),
+    })
 }
 
 fn error(e: villa::Error) -> Error {
@@ -276,6 +296,19 @@ async fn set_value(front: &dyn Host, p: w::DebugSetValue) -> Result<w::DebugValu
         .request("setVariable", args)
         .await
         .map_err(error)?;
+    // the stop's variables are read again: the state has the new value, and what follows from it
+    let d = front.debug().debug().map_err(error)?;
+    if let Some(frame) = d.stop_of(&p.session).map(|s| s.frame) {
+        d.control(
+            &p.session,
+            Op::Select {
+                thread: None,
+                frame,
+            },
+        )
+        .await
+        .map_err(error)?;
+    }
     Ok(w::DebugValue {
         value: text(&got, "value"),
     })
