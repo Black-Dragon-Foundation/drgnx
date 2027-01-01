@@ -40,6 +40,7 @@ fn point(v: &Value) -> w::DebugPoint {
     w::DebugPoint {
         id: v["id"].as_u64().unwrap_or(0),
         line: u32::try_from(number(v, "line")).unwrap_or(0),
+        column: v["column"].as_u64().and_then(|c| u32::try_from(c).ok()),
         enabled: v["enabled"].as_bool().unwrap_or(true),
         condition: v["condition"].as_str().map(str::to_owned),
         log: v["log"].as_str().map(str::to_owned),

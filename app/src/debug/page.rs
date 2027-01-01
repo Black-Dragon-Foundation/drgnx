@@ -66,11 +66,12 @@ impl mynd::Present for DebugRow {
                     memory,
                     points,
                     row.kind == "filter" && row.open,
+                    row.lit,
                 )
             },
-            move |ui, (kind, depth, current, more, memory, points, conditional)| {
+            move |ui, (kind, depth, current, more, memory, points, conditional, lit)| {
                 let (depth, current, more, memory) = (*depth, *current, *more, *memory);
-                let (points, conditional) = (*points, *conditional);
+                let (points, conditional, lit) = (*points, *conditional, *lit);
                 let kind = kind.clone();
                 ui.tree_row(move |ui| match kind.as_str() {
                     "section" => {
@@ -104,10 +105,12 @@ impl mynd::Present for DebugRow {
                         ui.text(move |r| row.get(r).name).cut();
                         said(ui, row, current);
                         ui.spacer();
-                        if memory {
+                        // a narrow view: the buttons of a variable are on its row only while it is marked or under
+                        // the pointer; its menu has each of them
+                        if memory && lit {
                             action(ui, "layers", "Read its memory", "debug.memory-row", row);
                         }
-                        if kind == "var" {
+                        if kind == "var" && lit {
                             action(
                                 ui,
                                 "eye",
@@ -117,7 +120,7 @@ impl mynd::Present for DebugRow {
                             );
                         }
                         // a scope's locals, or a local by its name
-                        if kind == "scope" || (depth == 1 && more) {
+                        if lit && (kind == "scope" || (depth == 1 && more)) {
                             action(ui, "workflow", "Object graph", "debug.heap-row", row);
                         }
                     }
@@ -147,9 +150,12 @@ impl mynd::Present for DebugRow {
                         ui.icon(|_| mynd::Icon("play")).colour(T::Ok);
                         ui.text(move |r| row.get(r).name).cut();
                         ui.spacer();
-                        ui.text(move |r| row.get(r).value)
-                            .style(mynd::Style::Small)
-                            .cut();
+                        let mut kind = ui.text(move |r| row.get(r).value);
+                        kind.style(mynd::Style::Small);
+                        // "needs debugpy" is read whole: the name gives way
+                        if !memory {
+                            kind.cut();
+                        }
                         if memory {
                             action(
                                 ui,
@@ -168,6 +174,14 @@ impl mynd::Present for DebugRow {
                         ui.text(move |r| row.get(r).value)
                             .style(mynd::Style::Muted)
                             .cut();
+                        ui.spacer();
+                        action(
+                            ui,
+                            "copy",
+                            "Copy the type and the message",
+                            "debug.copy-row",
+                            row,
+                        );
                     }
                     "more" => {
                         ui.tree_lead(move |_| 1 + depth, |_| 0);
@@ -300,8 +314,14 @@ impl mynd::Present for DebugRow {
                             .style(mynd::Style::Small)
                             .cut();
                         ui.spacer();
-                        ui.text(move |r| row.get(r).line.to_string())
-                            .style(mynd::Style::Small);
+                        ui.text(move |r| {
+                            let row = row.get(r);
+                            match row.column {
+                                0 => row.line.to_string(),
+                                column => format!("{}:{column}", row.line),
+                            }
+                        })
+                        .style(mynd::Style::Small);
                         action(
                             ui,
                             "pencil",

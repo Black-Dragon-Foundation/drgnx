@@ -107,6 +107,7 @@ mod tests {
     #[test]
     fn the_list_leaves_out_what_waits_for_this_one() {
         let point = |id: u64, after: Option<u64>| Point {
+            column: None,
             id,
             line: u32::try_from(id).unwrap(),
             enabled: true,

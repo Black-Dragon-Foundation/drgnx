@@ -223,6 +223,15 @@ fn run_and_debug(
         let got = serde_json::from_value(configs).map_err(bad)?;
         app.debug_told(Path::new(ROOT), &DebugMsg::Configs(Ok(got)));
     }
+    // a scope with a full first page: the row that asks for the next one
+    if name.starts_with("rundebug-long") {
+        let items: Vec<_> = (0..100)
+            .map(|i| json!({"name": format!("item_{i}"), "value": format!("{}", i * 7)}))
+            .collect();
+        state["sessions"][0]["stop"]["scopes"] = json!([
+            {"name": "Locals", "reference": 5, "expensive": false, "variables": items},
+        ]);
+    }
     // a frame whose code is no file: the adapter has its text
     if name.starts_with("rundebug-source") {
         state["sessions"][0]["stop"]["frames"] = json!([
@@ -314,6 +323,11 @@ fn run_and_debug(
         ];
         let lines = lines.map(str::to_owned).to_vec();
         app.debug_source_shown(WINDOW, Path::new(ROOT), 2, lines)?;
+    }
+    for page in ["memory", "machine", "objects"] {
+        if name.starts_with(&format!("rundebug-{page}")) {
+            app.debug_page_shown(WINDOW, page)?;
+        }
     }
     if name.starts_with("rundebug-set") {
         app.debug_edit_named(WINDOW, "step")?;

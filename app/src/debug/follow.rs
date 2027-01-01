@@ -162,6 +162,7 @@ mod tests {
         Point {
             id,
             line,
+            column: None,
             enabled: true,
             condition: String::new(),
             log: String::new(),

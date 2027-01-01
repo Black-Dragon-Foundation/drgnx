@@ -259,6 +259,10 @@ impl App {
         if self.covered(os) {
             return None;
         }
+        // a dot in the text takes its own press
+        if let Some(done) = self.press_dot(os, lp) {
+            return Some(done);
+        }
         // the debugger's column takes its own press
         if let Some((view, line)) = self.docs.documents().mark_at(os, lp)
             && let Some(file) = self.file_of_view(view)

@@ -50,7 +50,7 @@ pub(super) fn note_bound(
     }
 }
 
-fn dot(point: &Point, unbound: bool) -> MarkDot {
+pub(super) fn dot(point: &Point, unbound: bool) -> MarkDot {
     if !point.enabled {
         MarkDot::Disabled
     } else if point.waiting && point.after.is_some() {
@@ -182,7 +182,8 @@ impl App {
                 held.stops.extend(of.stops);
             }
         }
-        self.docs.documents().set_marks(marks) || moved
+        let dots = self.sync_dots();
+        self.docs.documents().set_marks(marks) || moved || dots
     }
 
     /// The file and the line (from 1) at AT of view VIEW, and whether a breakpoint stands there; none where no debugger
@@ -272,6 +273,7 @@ mod tests {
         Point {
             id,
             line,
+            column: None,
             enabled: true,
             condition: String::new(),
             log: String::new(),

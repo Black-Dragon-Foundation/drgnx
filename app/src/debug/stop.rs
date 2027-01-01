@@ -38,7 +38,40 @@ pub(super) fn exception(data: &Data, out: &mut Vec<DebugRow>) {
     };
     let mut r = row("exception", epoch, kind_of(e));
     r.value = one_line(&e.message);
+    // the whole of it: it is copied, and it opens under the row
+    r.path = format!("{}: {}", kind_of(e), e.message);
+    r.open = data.folded.contains(OPENED);
+    let (open, whole) = (r.open, r.path.clone());
     out.push(r);
+    if open {
+        for (i, line) in wrapped(&whole).into_iter().enumerate() {
+            out.push(row("line", format!("exception-{i}"), &line));
+        }
+    }
+}
+
+/// The key, in the set of the folded parts, of an exception that was opened.
+pub(super) const OPENED: &str = "exception-whole";
+
+/// The characters of one line of an opened exception, and the most lines of one.
+const WRAP: usize = 44;
+const LINES: usize = 200;
+
+/// TEXT in lines of at most [`WRAP`] characters, broken at a space where one is near.
+fn wrapped(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut rest: Vec<char> = line.chars().collect();
+        while rest.len() > WRAP && out.len() < LINES {
+            let at = rest[..WRAP].iter().rposition(|c| *c == ' ');
+            let at = at.filter(|at| *at > WRAP / 2).map_or(WRAP, |at| at + 1);
+            out.push(rest.drain(..at).collect::<String>());
+        }
+        if out.len() < LINES {
+            out.push(rest.into_iter().collect());
+        }
+    }
+    out
 }
 
 /// The most frames that the state carries.

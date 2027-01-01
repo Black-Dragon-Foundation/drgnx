@@ -784,6 +784,10 @@ command = "debug.toggle-breakpoint"
 keys = "C-x C-a C-b"
 
 [[bind]]
+command = "debug.breakpoint-inline"
+keys = "C-x C-a C-i"
+
+[[bind]]
 command = "debug.run-without-debugging"
 keys = "C-x C-a C-x"
 

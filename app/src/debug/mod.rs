@@ -5,10 +5,12 @@
 
 mod filter;
 mod follow;
+mod graph;
 mod inline;
 mod marks;
 mod page;
 mod rows;
+mod scene;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,6 +70,7 @@ mod breakpoints;
 pub(crate) mod code;
 pub(crate) mod console;
 mod control;
+mod dots;
 mod hover;
 mod machine;
 mod stop;
@@ -128,6 +131,22 @@ pub enum DebugMsg {
         os: u64,
         text: String,
         got: Result<runstav::methods::debug::DebugCompletionList, Why>,
+    },
+    /// The recorded stop for PLACE.
+    Past {
+        place: code::Place,
+        got: Result<runstav::methods::debug_runs::DebugPastStop, Why>,
+    },
+    /// Where the adapter can stop on LINE of PATH.
+    Places {
+        path: String,
+        line: u32,
+        got: Result<runstav::methods::debug::DebugBreakpointLocationsList, Why>,
+    },
+    /// The object graph for PLACE.
+    Graph {
+        place: code::Place,
+        got: Result<runstav::methods::debug_heap::DebugHeapGraph, Why>,
     },
     /// A session's instruction breakpoints.
     Instructions(Result<runstav::methods::debug::DebugBreakpointsView, Why>),
@@ -195,6 +214,8 @@ pub(crate) struct Debugger {
     editing: Option<(i64, String)>,
     list: List<DebugRow>,
     shown: Vec<(u64, Obj<DebugRow>)>,
+    /// The rows that are marked or under the pointer.
+    lit: Vec<u64>,
     /// The breakpoints that the last list of their file said no program has taken.
     unbound: std::collections::HashSet<u64>,
     /// The passwords typed for the start that waits: none of them is shown, whatever the hub says of the start.
@@ -312,6 +333,7 @@ fn points(list: &Value) -> Vec<Point> {
             Some(Point {
                 id: b["id"].as_u64()?,
                 line: u32::try_from(b["line"].as_u64()?).ok()?,
+                column: b["column"].as_u64().and_then(|c| u32::try_from(c).ok()),
                 enabled: b["enabled"].as_bool().unwrap_or(true),
                 condition: b["condition"].as_str().unwrap_or_default().to_owned(),
                 log: b["log"].as_str().unwrap_or_default().to_owned(),
@@ -370,6 +392,7 @@ impl App {
             editing: None,
             list,
             shown: Vec::new(),
+            lit: Vec::new(),
             unbound: std::collections::HashSet::new(),
             opened: std::collections::HashSet::new(),
             secrets: Vec::new(),
@@ -568,6 +591,12 @@ impl App {
         if let DebugMsg::Machine { place, got } = told {
             return self.machine_told(place, got);
         }
+        if let DebugMsg::Past { place, got } = told {
+            return self.past_told(place, got);
+        }
+        if let DebugMsg::Graph { place, got } = told {
+            return self.graph_told(place, got);
+        }
         if let DebugMsg::Event { event, data } = told {
             return self.debug_event(event, data);
         }
@@ -612,6 +641,7 @@ impl App {
                         let points = f.points.iter().map(|p| Point {
                             id: p.id,
                             line: p.line,
+                            column: p.column,
                             enabled: p.enabled,
                             condition: p.condition.clone().unwrap_or_default(),
                             log: p.log.clone().unwrap_or_default(),
@@ -633,6 +663,7 @@ impl App {
                     d.data.watched.clear();
                     d.data.watch_refs.clear();
                     d.data.complete.clear();
+                    d.data.places.clear();
                     d.at = at;
                     self.debug_watches(root);
                 }
@@ -723,9 +754,18 @@ impl App {
                 }
             }
             DebugMsg::Completions { os, text, got } => self.suggestions_told(*os, text, got),
+            DebugMsg::Places { path, line, got } => {
+                if let Ok(list) = got {
+                    let on = list.locations.iter().filter(|l| l.line == *line);
+                    let columns = on.map(|l| l.column).collect();
+                    d.data.places.insert((path.clone(), *line), columns);
+                }
+            }
             DebugMsg::Instructions(got) => self.instructions_told(root, got),
             DebugMsg::Code { .. }
             | DebugMsg::Machine { .. }
+            | DebugMsg::Graph { .. }
+            | DebugMsg::Past { .. }
             | DebugMsg::Event { .. }
             | DebugMsg::Value(_) => {}
             DebugMsg::State(Err(e))
@@ -846,6 +886,9 @@ impl App {
                     self.debug_state(&root);
                 }
             }
+            "debug-heap" => {
+                self.graph_pushed(data);
+            }
             "debug-output" => {
                 let Some(session) = data["session"].as_str() else {
                     return false;
@@ -925,6 +968,9 @@ impl App {
             return;
         };
         let mut want = d.rows();
+        for row in &mut want {
+            row.lit = d.lit.contains(&row.id);
+        }
         let head = d.head_now();
         d.values.mark(&d.data, &mut want);
         let (set_head, words) = (d.values.head, d.values.words());
@@ -952,11 +998,45 @@ impl App {
         self.all_dirty();
     }
 
+    /// Each turn: the row that is marked and the row under the pointer show their buttons. Whether one changed.
+    pub(crate) fn sync_debug_lit(&mut self) -> bool {
+        let over = self.pointer.and_then(|(os, at)| {
+            let at = self.lp_at(os, at);
+            let hit = self.docs.docs().hit(os, at)?;
+            hit.object
+        });
+        let mut lit = vec![over];
+        for os in self.window_ids() {
+            let docs = self.docs.documents();
+            lit.push(docs.selected_item(&mut self.engine, os, DOC));
+        }
+        let lit: Vec<tafl::AnyObj> = lit.into_iter().flatten().collect();
+        let mut changed = Vec::new();
+        for (root, d) in &mut self.debugger {
+            let shown = d.shown.iter();
+            let now: Vec<u64> = shown
+                .filter(|(_, row)| lit.contains(&row.erase()))
+                .map(|(id, _)| *id)
+                .collect();
+            if d.lit != now {
+                d.lit = now;
+                changed.push(root.clone());
+            }
+        }
+        for root in &changed {
+            self.sync_debugger(root);
+        }
+        !changed.is_empty()
+    }
+
     /// Enter in one of the two fields; none: the key is not Run and Debug's.
     pub(crate) fn debug_key(&mut self, os: u64, ev: lykill::KeyEvent) -> Option<Changed> {
         use lykill::{KeyCode, Named};
         self.debug_root(os)?;
         if let Some(done) = self.suggest_key(os, ev) {
+            return Some(done);
+        }
+        if let Some(done) = self.graph_key(os, ev) {
             return Some(done);
         }
         if ev.key != KeyCode::Named(Named::Enter) {
@@ -1061,6 +1141,25 @@ impl App {
         self.sync_debugger(&root);
         self.open_console(os, false)?;
         Ok(self.all_dirty())
+    }
+
+    /// The line where the stopped program of window OS stands now, from a page of a recorded stop.
+    fn back_to_live(&mut self, os: u64) -> villa::Result<()> {
+        let found = self.debug_root(os).and_then(|root| {
+            let session = self.debugger.get(&root)?.data.session()?;
+            let stop = session.stop.as_ref()?;
+            let frame = stop.frames.iter().find(|f| f.id == stop.frame)?;
+            Some((frame.path.clone()?, frame.line))
+        });
+        match found {
+            Some((path, line)) => {
+                self.debug_go(os, path_text::decode(&path).as_ref(), line)?;
+            }
+            None => {
+                self.go_to_view(os, DOC, true)?;
+            }
+        }
+        Ok(())
     }
 
     /// The file and the line (1-based) of the caret in window OS.
@@ -1220,6 +1319,7 @@ impl App {
             "debug.step-out" => self.debug_control(os, "debug.step-out", "step-out")?,
             "debug.stop" => self.debug_control(os, "debug.stop", "stop")?,
             "debug.restart" => self.debug_control(os, "debug.restart", "restart")?,
+            "debug.breakpoint-inline" => self.toggle_part_at_cursor(os)?,
             "debug.toggle-breakpoint" => {
                 let (path, line) = self.debug_caret(os)?;
                 self.toggle_breakpoint(Some(os), Path::new(&path_text::decode(&path)), line);
@@ -1326,6 +1426,7 @@ impl App {
             "debug.code-earlier" => self.move_code(-1),
             "debug.code-later" => self.move_code(1),
             "debug.code-again" => self.move_code(0),
+            "debug.code-live" => self.back_to_live(os)?,
             "debug.watch-add" => {
                 let Some(d) = self.debugger.get(&root) else {
                     return Ok(Changed::Nothing);
@@ -1386,6 +1487,10 @@ impl App {
             return done.unwrap_or_else(|e| self.command_failed_in(os, id, &e));
         }
         // the lines of the machine code page are its own
+        if id.starts_with("debug.graph-") {
+            self.graph_command(os, id, arg);
+            return self.all_dirty();
+        }
         if id.starts_with("debug.asm-") {
             let address = arg.and_then(|a| self.debug_code.address_of(a));
             if id == "debug.asm-dot"
@@ -1576,6 +1681,11 @@ impl App {
                 }
             }
             "config" => self.debug_start(os, Some(row.path))?,
+            "exception" => {
+                if !d.data.folded.remove(stop::OPENED) {
+                    d.data.folded.insert(stop::OPENED.to_owned());
+                }
+            }
             "scope" if row.open => {
                 d.data.folded.insert(row.path);
                 d.data.open.remove(&row.num);
@@ -1806,6 +1916,10 @@ debug_command!(
     "Debug: break on a function",
     "Stop where the typed function is called."
 );
+debug_command!(key "debug.code-live", "Back to live", "Go to where the stopped program stands now.");
+debug_command!(key "debug.graph-go", "Go to the object", "Choose this card, or the object that this field refers to.");
+debug_command!(key "debug.graph-list", "Objects as a list or as cards", "Show the object graph as a list of rows, or as cards.");
+debug_command!(key "debug.graph-more", "Draw up to 200 objects", "Read the object graph again with more objects.");
 debug_command!(key "debug.suggest-take", "Take the suggestion", "Put this suggestion into the field.");
 debug_command!(key "debug.asm-line", "Mark the instruction", "The line of the machine code page that the keys act on.");
 debug_command!(key "debug.asm-dot", "Breakpoint at the instruction", "Set or remove a breakpoint at this instruction.");
@@ -1927,6 +2041,12 @@ debug_command!(
     "Debug: restart",
     "Start the session again.",
     bod::Group::at(bod::Menu::Run, 1, 6).short("Restart")
+);
+debug_command!(
+    "debug.breakpoint-inline",
+    "Debug: breakpoint at the cursor",
+    "Set or remove a breakpoint at the part of the line where the cursor is.",
+    bod::Group::at(bod::Menu::Run, 3, 2).short("Set or remove one at the cursor")
 );
 debug_command!(
     "debug.toggle-breakpoint",

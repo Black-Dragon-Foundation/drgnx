@@ -20,6 +20,7 @@ pub mod tabs;
 pub mod wrap;
 
 pub use layout::{Highlights, NoHighlights, Visible, Window, coloured, layout_visible};
+pub use lines::DOT_CELLS;
 pub use lines::{
     DisplayCfg, DisplayLine, DisplayMap, DisplayPoint, EXACT, FoldSummary, LONG_LINE, SLICE_MARGIN,
     shown_lines,

@@ -81,10 +81,23 @@ program when the value changes, where the adapter can; such a breakpoint lasts a
 Where the adapter gives them, a variable has a button that reads its memory, and a frame has a button that shows its
 machine code. Both open a tab with one screen of lines; its arrows show the screen before and after.
 
+## A part of a line
+
+A breakpoint can stand before one call of a line. `Shift+F9` sets or removes one at the cursor, with or without a
+session. While the program is stopped, a line with a breakpoint shows a ring at each other place that the adapter can
+stop at, when it names two places or more; a click on a ring sets one, a click on a dot removes it. A filled dot is
+on, a ring in red is off, and a grey dot was not taken. The dots are no part of the text: not in a copy, a search or a
+save, and the cursor goes over one in a step. The list says the line and the column, and the word there.
+
 ## Objects and recorded runs
 
-The graph button of a scope or of a local opens a tab with the objects that it reaches: each object, its fields and
-what they refer to. A `+` marks a new object and a `*` a changed one since the last read.
+The graph button of a scope or of a local opens a tab with the objects that it reaches, as cards with lines between
+them. A new object has the word "new", a changed field has a tint, and an object that is gone stands pale once. The
+arrow keys go to the next card, `Tab` to the next field of the chosen card, and `Enter` to the object of that field;
+a click on a field does the same. Scrolling moves the cards. The graph follows each stop. The button "List or cards"
+shows the same objects as lines of text, as a narrow tab always does; there a `+` marks a new object and a `*` a
+changed one. Where the walk stopped at its limit, the page says how many objects are not drawn, and "Draw up to 200"
+reads again.
 
 With no session, "Recorded Runs" lists the runs of the project. A press shows the stops of a run; a press on a stop
 shows its call stack and variables as they were. The pin keeps a run.

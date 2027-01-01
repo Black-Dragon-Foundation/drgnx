@@ -434,6 +434,23 @@ fn sync_after_a_reload_touches_only_changed_chunks() {
     assert_eq!(m.version(), b.local_version());
 }
 
+// Catches: a dot that becomes part of the line, and a column after two dots that is not the file's
+#[test]
+fn dots_take_two_blank_cells_each_and_map_no_buffer_chars() {
+    let b = Buffer::from_bytes(b"a(b(c))\nnext\n");
+    let v = view();
+    let mut m = DisplayMap::new(&b, &v, cfg()).expect("map");
+    m.set_dots(vec![0, 2, 4]);
+    let l = m.line(&b, 0);
+    assert_eq!(l.text, "  a(  b(  c))");
+    assert_eq!(l.chars, 0..7, "a dot is no buffer char");
+    assert_eq!(m.to_display(&b, 4), DisplayPoint { row: 0, col: 10 });
+    assert_eq!(m.to_buffer(&b, DisplayPoint { row: 0, col: 10 }), 4);
+    // a press in the cells of a dot puts the cursor before its char
+    assert_eq!(m.to_buffer(&b, DisplayPoint { row: 0, col: 4 }), 2);
+    assert_eq!(m.line(&b, 1).text, "next");
+}
+
 #[test]
 fn an_inlay_shows_in_its_line_and_maps_no_buffer_chars() {
     let b = Buffer::from_bytes(b"hello\nworld\n");

@@ -165,6 +165,82 @@ fn the_console_comes_once_for_a_session_and_takes_no_keys() {
     .unwrap();
 }
 
+// Proves: the keys alone open an exception's whole message, mark a scope and a variable, which then show their
+// buttons, and open the menu of the variable.
+#[test]
+fn the_keys_alone_read_the_exception_and_reach_a_variable() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
+        stub.answer("debug/configs", json!({ "configs": [] }));
+        stub.answer("debug/runs/list", json!({ "runs": [] }));
+        let message = format!("{}and then the last words", "a long story ".repeat(12));
+        stub.answer(
+            "debug/state",
+            json!({
+                "sessions": [{
+                    "id": "s1", "name": "Solve", "state": "stopped", "adapter": "debugpy",
+                    "stop": {
+                        "epoch": 1, "thread": 1, "reason": "exception", "frame": 1,
+                        "threads": [{ "id": 1, "name": "main" }], "frames": [],
+                        "exception": { "type": "ValueError", "message": message },
+                        "scopes": [{
+                            "name": "Locals", "reference": 5, "expensive": false,
+                            "variables": [{ "name": "mass", "value": "12" }],
+                        }],
+                    },
+                }],
+                "watches": [], "functions": [], "filters": [], "breakpoints": [],
+            }),
+        );
+        app.run_id(b, 1, "debug.focus", Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("ValueError")
+        });
+        let press = |app: &mut App, chord: &str| {
+            let ev = lykill::parse_chord(chord).expect("a chord")[0];
+            common::key(app, b, 1, ev);
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+        };
+        let shows = |app: &mut App, what: &str| app.window_boxes(1).iter().any(|x| x.text == what);
+        assert!(!app.window_text(1).contains("last words"));
+        assert!(!shows(&mut app, "Break when this value changes"));
+        // the head "Start another", then the exception
+        press(&mut app, "home");
+        press(&mut app, "down");
+        press(&mut app, "enter");
+        assert!(
+            app.window_text(1).contains("last words"),
+            "{}",
+            app.window_text(1)
+        );
+        press(&mut app, "enter");
+        assert!(!app.window_text(1).contains("last words"));
+        press(&mut app, "down");
+        press(&mut app, "down");
+        assert!(shows(&mut app, "Object graph"), "{}", app.window_text(1));
+        press(&mut app, "down");
+        assert!(
+            shows(&mut app, "Break when this value changes"),
+            "{}",
+            app.window_text(1)
+        );
+        assert!(!shows(&mut app, "Object graph"));
+        press(&mut app, "shift+f10");
+        assert!(
+            app.window_text(1).contains("copy the value"),
+            "{}",
+            app.window_text(1)
+        );
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 // Proves: the six buttons of a stopped program are inside the panel at its default width and at the smallest one.
 #[test]
 fn the_buttons_of_a_stopped_program_are_all_inside_the_panel() {

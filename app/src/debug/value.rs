@@ -26,8 +26,9 @@ pub(super) type Tip = (u64, Obj<ViewModel>, u64, Option<LpRect>);
 /// The lines of one answer of `debug/console`.
 const CONSOLE_PAGE: usize = 256;
 /// The lines of a value that the card at the cursor shows, and the most of one line.
-const CARD_LINES: usize = 8;
-const CARD_WIDE: usize = 120;
+const CARD_LINES: usize = 200;
+/// The characters of one line of a card: a longer line goes on in the next.
+const CARD_WIDE: usize = 80;
 
 tafl::model! {
     /// What stands over the field of a change; empty: nothing is changed.
@@ -212,12 +213,19 @@ fn hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The lines of the card for VALUE of EXPR.
-fn card(expr: &str, value: &str) -> Vec<String> {
-    let text = format!("{expr} = {value}");
+/// The lines of the card for VALUE of EXPR, whose type TY is said when the adapter gave one.
+fn card(expr: &str, ty: Option<&str>, value: &str) -> Vec<String> {
+    let text = match ty.filter(|t| !t.is_empty()) {
+        Some(ty) => format!("{expr}: {ty} = {value}"),
+        None => format!("{expr} = {value}"),
+    };
     let mut lines: Vec<String> = text
         .lines()
-        .map(|l| l.chars().take(CARD_WIDE).collect())
+        .flat_map(|l| {
+            let chars: Vec<char> = l.chars().collect();
+            let parts = chars.chunks(CARD_WIDE.max(1));
+            parts.map(String::from_iter).collect::<Vec<_>>()
+        })
         .collect();
     if lines.len() > CARD_LINES {
         lines.truncate(CARD_LINES);
@@ -276,6 +284,9 @@ impl App {
             }
             ("debug.copy-row", Some(row)) if matches!(row.kind.as_str(), "var" | "watch") => {
                 Ok(self.value_copy(os, &root, &row.value))
+            }
+            ("debug.copy-row", Some(row)) if row.kind == "exception" => {
+                Ok(self.copied_words(os, &row.path))
             }
             ("debug.copy-expression-row", Some(row)) if row.kind == "var" => {
                 Ok(self.copied_words(os, &row.path))
@@ -527,8 +538,8 @@ impl App {
             return false;
         }
         let lines = match got {
-            Ok(v) => card(expr, &v.result),
-            Err(e) => card(expr, &e.1),
+            Ok(v) => card(expr, v.ty.as_deref(), &v.result),
+            Err(e) => card(expr, None, &e.1),
         };
         self.words_card(b, os, view, version, rest, lines);
         true

@@ -111,7 +111,77 @@ impl Documents {
     }
 }
 
+impl Documents {
+    /// The dots in the texts from the next frame on: ALL has, by document, the chars that a dot stands before, in
+    /// order. A document that ALL does not name has none. Whether a view's dots changed.
+    pub fn set_line_dots(&mut self, all: &HashMap<DocId, Vec<(usize, Dot)>>) -> bool {
+        let store = self.text.store.clone();
+        let st = store.state();
+        let mut changed = false;
+        for p in self.text.panes.values_mut() {
+            let dots = st.view(p.n).ok().and_then(|v| all.get(&v.doc));
+            let dots = dots.map_or(&[][..], Vec::as_slice);
+            if p.line_dots != dots {
+                p.line_dots = dots.to_vec();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The view and the char of the dot in the text at AT in window WINDOW.
+    pub fn line_dot_at(&mut self, window: u64, at: (Lp, Lp)) -> Option<(Obj<ViewModel>, usize)> {
+        let (b, v) = self.view_under(window, at)?;
+        let drawn = self.text.drawn.get(&b)?;
+        let found = drawn.line_dots.iter().find(|(r, _)| r.contains(at));
+        found.map(|(_, char)| (v, *char))
+    }
+}
+
 impl Emit<'_> {
+    /// A dot in a line, in the middle of CELL: filled for one that stops, grey for one not taken, a ring for one that
+    /// is off and, grey, for a place that has none.
+    pub(super) fn draw_line_dot(
+        &mut self,
+        name: BlockName,
+        row: u64,
+        i: u64,
+        cell: Rect,
+        dot: Dot,
+    ) {
+        let s = self.scale;
+        let side = Lp(10.0).to_px_f32(s).min(cell.w as f32);
+        let rect = Rect::new(
+            Px((cell.x as f32 + (cell.w as f32 - side) / 2.0).round() as i32),
+            Px((cell.y as f32 + (cell.h as f32 - side) / 2.0).round() as i32),
+            Px(side.round() as i32),
+            Px(side.round() as i32),
+        );
+        let colour = |t: Token| self.theme.colour(t).to_argb();
+        let id = piece_id(name, row, DOT, 16 + i);
+        let radius = side / 2.0;
+        let ring = |argb| Prim::Ring {
+            id,
+            rect,
+            radius,
+            width: Lp(1.5).to_px_f32(s).round().max(1.0) as u32,
+            argb,
+        };
+        let disc = |fill| Prim::Quad {
+            id,
+            rect,
+            radius,
+            fill,
+        };
+        let prim = match dot {
+            Dot::Unbound => disc(colour(Token::Disabled)),
+            Dot::Disabled => ring(colour(Token::Error)),
+            Dot::Pale => ring(colour(Token::Disabled)),
+            _ => disc(colour(Token::Error)),
+        };
+        self.push_content(prim);
+    }
+
     /// The glyphs of one line: AT is its cell in the column.
     pub(super) fn draw_marks(
         &mut self,

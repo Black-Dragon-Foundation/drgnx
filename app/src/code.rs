@@ -666,7 +666,9 @@ impl App {
         let Some(p) = &self.code.pick else {
             return;
         };
-        let shown = p.lines.iter().skip(p.top).take(SHOWN);
+        // a card has all of its lines: its list scrolls
+        let most = if p.at.is_some() { usize::MAX } else { SHOWN };
+        let shown = p.lines.iter().skip(p.top).take(most);
         let rows: Vec<MenuRow> = shown
             .map(|l| MenuRow {
                 words: l.words.clone(),

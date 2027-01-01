@@ -608,6 +608,9 @@ pub struct DebugFilePoints {
 pub struct DebugPoint {
     pub id: u64,
     pub line: u32,
+    /// An inline breakpoint's column, in characters from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
     pub enabled: bool,
     /// Stops only where this is true.
     #[serde(default, skip_serializing_if = "Option::is_none")]

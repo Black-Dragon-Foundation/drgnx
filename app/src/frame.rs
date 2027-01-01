@@ -1778,7 +1778,10 @@ impl App {
                 let over = self.pointer.filter(|(os, _)| *os == ev.window);
                 // the text moves under the pointer: the card of a value there goes
                 let ended = self.rest_card_ends(ev.window);
-                let got = match over.and_then(|(_, at)| self.term_scroll(ev.window, at, &s)) {
+                let cards = over.and_then(|(_, at)| self.graph_scroll(ev.window, at, &s));
+                let moved =
+                    cards.or_else(|| over.and_then(|(_, at)| self.term_scroll(ev.window, at, &s)));
+                let got = match moved {
                     Some(got) => got,
                     None => self.scroll(ev.window, &s),
                 };

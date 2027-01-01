@@ -35,6 +35,10 @@ tafl::model! {
         /// A variable's place in the program's memory, a frame's place in its machine code, a configuration's adapter
         /// that drgnx can install; empty: none.
         pub memory: String,
+        /// The row is marked or under the pointer: a variable shows its buttons.
+        pub lit: bool,
+        /// The column of a breakpoint of a part of a line; 0: none.
+        pub column: u32,
     }
 }
 
@@ -43,6 +47,8 @@ tafl::model! {
 pub struct Point {
     pub id: u64,
     pub line: u32,
+    /// A breakpoint at a part of the line: its column, in characters from 1.
+    pub column: Option<u32>,
     pub enabled: bool,
     /// Empty: none.
     pub condition: String,
@@ -148,6 +154,10 @@ pub struct Data {
     pub open: BTreeSet<i64>,
     pub children: BTreeMap<i64, Vec<DebugChild>>,
     pub breakpoints: BTreeMap<String, Vec<Point>>,
+    /// Where the adapter can stop on a line that has a breakpoint (`dots.rs`).
+    pub places: BTreeMap<(String, u32), Vec<u32>>,
+    /// The word at each breakpoint of a part of a line.
+    pub words: BTreeMap<u64, String>,
     /// The instruction breakpoints of a session (`machine.rs`).
     pub instructions: super::machine::Instrs,
     /// The output of each session (`console.rs`).
@@ -228,6 +238,8 @@ pub(super) fn row(kind: &str, key: impl Hash, name: &str) -> DebugRow {
         current: false,
         more: false,
         memory: String::new(),
+        lit: false,
+        column: 0,
     }
 }
 
@@ -504,10 +516,12 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
                 r.num = i64::try_from(p.id).unwrap_or(0);
                 r.path = path.clone();
                 r.line = p.line;
+                r.column = p.column.unwrap_or(0);
                 let after = waits_words(data, p).unwrap_or_default();
                 let why = data.said.get(&p.id).filter(|_| session.is_some());
                 let why = why.map_or("", String::as_str);
-                r.value = [after.as_str(), &said(p), why]
+                let word = data.words.get(&p.id).map_or("", String::as_str);
+                r.value = [word, after.as_str(), &said(p), why]
                     .into_iter()
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
@@ -584,6 +598,7 @@ mod tests {
     #[test]
     fn a_breakpoint_says_its_condition_and_message() {
         let point = |condition: &str, log: &str| Point {
+            column: None,
             id: 1,
             line: 4,
             enabled: true,

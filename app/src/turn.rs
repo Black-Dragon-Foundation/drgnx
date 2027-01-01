@@ -155,6 +155,8 @@ impl App {
             | self.sync_marks()
             | self.sync_debug_filter()
             | self.sync_suggestions()
+            | self.sync_debug_lit()
+            | self.sync_graph()
             | self.sync_inline_values()
             | self.sync_exception_line()
         {

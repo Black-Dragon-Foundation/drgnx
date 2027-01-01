@@ -108,6 +108,8 @@ pub struct Menus {
     open: Option<Open>,
     /// The window where a press closed the menu: its release does nothing.
     swallow: Option<u64>,
+    /// Where the list of [`App::show_list`] stands.
+    listed: Option<(u64, LpRect)>,
 }
 
 impl Menus {
@@ -118,6 +120,7 @@ impl Menus {
             shown: 0,
             open: None,
             swallow: None,
+            listed: None,
         }
     }
 
@@ -403,7 +406,14 @@ impl App {
             return false;
         }
         self.docs.documents().sync(&mut self.engine);
+        self.menus.listed = Some((os, rect));
         true
+    }
+
+    /// Whether AT of window OS is on the list that [`App::show_list`] shows.
+    pub(crate) fn on_list(&self, os: u64, at: (Lp, Lp)) -> bool {
+        let listed = self.menus.listed.as_ref();
+        listed.is_some_and(|(w, rect)| *w == os && rect.contains(at))
     }
 
     /// The list of [`App::show_list`] goes away.
@@ -411,6 +421,7 @@ impl App {
         if self.menus.open.is_some() {
             return Changed::Nothing;
         }
+        self.menus.listed = None;
         self.docs.close_menu(&mut self.engine, os);
         self.docs.documents().sync(&mut self.engine);
         self.all_dirty()

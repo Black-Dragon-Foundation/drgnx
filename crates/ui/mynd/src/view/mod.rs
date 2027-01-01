@@ -89,6 +89,8 @@ pub(crate) struct Pane {
     /// What the map was made for (a new width or cell makes it again).
     pub cfg: Option<skuggsja::DisplayCfg>,
     pub preedit: Option<String>,
+    /// The dots in the text: each stands before a char and is no part of the document.
+    pub line_dots: Vec<(usize, marks::Dot)>,
     /// What the last frame drew: what a scroll, a click and the app need. None before the first frame.
     pub seen: Option<Seen>,
     /// Where the columns of the rows of the last frame are.
@@ -219,6 +221,8 @@ pub(crate) struct Drawn {
     pub tags: Vec<(String, LpRect)>,
     /// The texts at the ends of lines that are no part of the document.
     pub ghosts: Vec<(String, LpRect)>,
+    /// Where the dots in the lines are, and the char that each stands before.
+    pub line_dots: Vec<(LpRect, usize)>,
     pub caret: Option<LpRect>,
     pub carets: Vec<LpRect>,
     pub marks: Vec<LpRect>,
@@ -777,6 +781,7 @@ impl Documents {
                 map: None,
                 cfg: None,
                 preedit: None,
+                line_dots: Vec::new(),
                 seen: None,
                 rows: columns::Rows::default(),
                 reveal: None,

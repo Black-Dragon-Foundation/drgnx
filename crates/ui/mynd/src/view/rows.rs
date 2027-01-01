@@ -1553,6 +1553,7 @@ impl Emit<'_> {
             }
         }
         let ghosts = p.ghosts.by_line();
+        let line_dots = p.line_dots.clone();
         // the rows' text (only the rows in the view are kept as drawn), each line's number on its first row
         let mut texts: Vec<(&skuggsja::DisplayLine, Rect, Option<String>, bool)> = Vec::new();
         for (line, _) in &vis.lines {
@@ -1636,6 +1637,21 @@ impl Emit<'_> {
                 (end.row == line.row).then(|| (line.row, x_of(end.row, end.col)))
             })
             .collect();
+        // each dot of a part of a line, in the blank cells before its char: its row, from where to where, and the char
+        let cells = u32::try_from(skuggsja::DOT_CELLS).unwrap_or(0);
+        let mut dots = Vec::new();
+        for (line, _) in vis.lines.iter().filter(|l| shown(l.0.row)) {
+            if folded.contains_key(&line.row) {
+                continue;
+            }
+            for (i, &(char, dot)) in (0u64..).zip(&line_dots) {
+                if char >= line.chars.start && char < line.chars.end {
+                    let col = map.to_display(buf, char).col;
+                    let from = x_of(line.row, col.saturating_sub(cells));
+                    dots.push((line.row, i, (from, x_of(line.row, col)), char, dot));
+                }
+            }
+        }
         p.rows = columns;
         if let Some(looks) = &looks {
             let area = whole.intersect(&clip);
@@ -1700,6 +1716,15 @@ impl Emit<'_> {
                 let origin = r.x.saturating_sub(shaped.columns.edge_of(left));
                 let at = (origin, *row_r, inside);
                 self.draw_row(b, name, (line.row, shaped), at, selected)?;
+            }
+            for &(_, i, (from, to), char, dot) in dots.iter().filter(|d| d.0 == line.row) {
+                let x = r.x.saturating_add(from);
+                let end = r.x.saturating_add(to);
+                let cell = Rect::new(Px(x), Px(row_r.y), Px((end - x).max(0)), Px(lh));
+                if cell.intersect(&inside) == cell {
+                    self.draw_line_dot(name, line.row, i, cell, dot);
+                    drawn.line_dots.push((self_lp(cell, eff), char));
+                }
             }
             if let Some(looks) = &looks {
                 let of = picture::Row {
@@ -2067,6 +2092,7 @@ pub(super) fn sync_map(
         (Some(t), Some(at)) => map.set_inlay(at, t),
         _ => map.clear_inlay(),
     }
+    map.set_dots(p.line_dots.iter().map(|d| d.0).collect());
     if let Some(seen) = &mut p.seen {
         seen.total = map.display_lines().max(1);
     }

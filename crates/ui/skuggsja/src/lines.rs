@@ -21,6 +21,8 @@ pub const SLICE_MARGIN: usize = 64;
 
 /// A line of more chars than this, drawn without wrap, is cut to the window; its scroll column counts chars.
 pub const LONG_LINE: usize = 4096;
+/// The blank cells that a dot in a line takes.
+pub const DOT_CELLS: usize = 2;
 
 /// A text of up to this many lines is measured whole when its map is made.
 pub const EXACT: usize = 5000;
@@ -115,6 +117,8 @@ pub struct DisplayMap {
     ends_nl: bool,
     hides: Vec<Hid>,
     inlay: Option<(usize, String)>,
+    /// The chars that a dot stands before, in order: each takes [`DOT_CELLS`] blank cells of its line.
+    dots: Vec<usize>,
     /// With wrap on the rows of each line (a fold's head is one row, whatever this says), else its chars.
     counts: Counts,
     /// With wrap on: the rows that the folds take away, up to and with each fold.
@@ -133,8 +137,8 @@ struct Shown {
     len: usize,
     text: String,
     total: usize,
-    /// Where the inlay is (a char of the line) and how many chars it has.
-    inlay: Option<(usize, usize)>,
+    /// Where each inlay is (a char of the line) and how many chars it has, in order.
+    inlays: Vec<(usize, usize)>,
     breaks: Vec<usize>,
     /// The indent of the rows after the first; only a text of code has one.
     indent: u32,
@@ -143,19 +147,23 @@ struct Shown {
 impl Shown {
     /// The index in `text` of the char REL of the line.
     fn to_text(&self, rel: usize) -> usize {
-        match self.inlay {
-            Some((at, n)) if rel >= at => rel + n,
-            _ => rel,
-        }
+        let before = self.inlays.iter().take_while(|(at, _)| rel >= *at);
+        rel + before.map(|(_, n)| n).sum::<usize>()
     }
 
     /// The char of the line that index D of `text` shows (the inlay shows the char it stands before).
     fn to_line(&self, d: usize) -> usize {
-        match self.inlay {
-            Some((at, n)) if d >= at + n => d - n,
-            Some((at, _)) if d > at => at,
-            _ => d,
+        let mut shift = 0;
+        for &(at, n) in &self.inlays {
+            if d < at + shift {
+                break;
+            }
+            if d < at + shift + n {
+                return at;
+            }
+            shift += n;
         }
+        d - shift
     }
 
     /// The first and the end index of row SUB.
@@ -210,6 +218,7 @@ impl DisplayMap {
             ends_nl: false,
             hides: Vec::new(),
             inlay: None,
+            dots: Vec::new(),
             counts: Counts::default(),
             cut: Vec::new(),
             measured: 0,
@@ -229,6 +238,7 @@ impl DisplayMap {
             ends_nl: self.ends_nl,
             hides: self.hides.clone(),
             inlay: None,
+            dots: Vec::new(),
             counts: self.counts.clone(),
             cut: self.cut.clone(),
             measured: self.measured,
@@ -582,29 +592,47 @@ impl DisplayMap {
         } else {
             Vec::new()
         };
-        let inlay = self
-            .inlay
-            .as_ref()
-            .filter(|(at, _)| r.start <= *at && *at <= r.end)
-            .map(|(at, t)| (*at - r.start, t.chars().count()));
+        // the inlays of this line: the dots, and the preedit
+        let blanks = " ".repeat(DOT_CELLS);
+        let from = self.dots.partition_point(|at| *at < r.start);
+        let mut put: Vec<(usize, &str)> = self.dots[from..]
+            .iter()
+            .take_while(|at| **at <= r.end)
+            .map(|at| (*at - r.start, blanks.as_str()))
+            .collect();
+        if let Some((at, t)) = &self.inlay
+            && r.start <= *at
+            && *at <= r.end
+        {
+            let i = put.partition_point(|(a, _)| *a <= *at - r.start);
+            put.insert(i, (*at - r.start, t));
+        }
+        let inlays: Vec<(usize, usize)> =
+            put.iter().map(|(a, t)| (*a, t.chars().count())).collect();
         let indent = match self.cfg.words {
             None if !rel_breaks.is_empty() => self.pad_of(&raw),
             _ => 0,
         };
-        let (text, breaks) = match (&self.inlay, inlay) {
-            (Some((_, t)), Some((rel, n))) => {
-                let byte = raw.char_indices().nth(rel).map_or(raw.len(), |(i, _)| i);
-                let mut s = String::with_capacity(raw.len() + t.len());
-                s.push_str(&raw[..byte]);
+        let (text, breaks) = if put.is_empty() {
+            (raw, rel_breaks)
+        } else {
+            let mut s = String::with_capacity(raw.len() + put.len() * DOT_CELLS);
+            let mut done = 0;
+            for (rel, t) in &put {
+                let byte = raw.char_indices().nth(*rel).map_or(raw.len(), |(i, _)| i);
+                s.push_str(&raw[done..byte]);
                 s.push_str(t);
-                s.push_str(&raw[byte..]);
-                let moved = rel_breaks
-                    .into_iter()
-                    .map(|b| if b > rel { b + n } else { b })
-                    .collect();
-                (s, moved)
+                done = byte;
             }
-            _ => (raw, rel_breaks),
+            s.push_str(&raw[done..]);
+            let moved = rel_breaks
+                .into_iter()
+                .map(|b| {
+                    let before = inlays.iter().filter(|(a, _)| *a < b);
+                    b + before.map(|(_, n)| n).sum::<usize>()
+                })
+                .collect();
+            (s, moved)
         };
         let total = text.chars().count();
         Shown {
@@ -613,7 +641,7 @@ impl DisplayMap {
             len,
             text,
             total,
-            inlay,
+            inlays,
             breaks,
         }
     }
@@ -681,9 +709,16 @@ impl DisplayMap {
         }
     }
 
-    /// Where the inlay is: the buffer char it stands before, and how many chars it has.
-    pub fn inlay(&self) -> Option<(usize, usize)> {
-        self.inlay.as_ref().map(|(at, t)| (*at, t.chars().count()))
+    /// How many chars the inlay and the dots of the chars ROW add before the buffer char C.
+    pub fn inlaid(&self, row: Range<usize>, c: usize) -> usize {
+        let preedit = self
+            .inlay
+            .as_ref()
+            .filter(|(at, _)| row.contains(at) && c >= *at)
+            .map_or(0, |(_, t)| t.chars().count());
+        let from = self.dots.partition_point(|at| *at < row.start);
+        let dots = self.dots[from..].iter();
+        preedit + DOT_CELLS * dots.take_while(|at| **at <= c && **at < row.end).count()
     }
 
     /// The display position of buffer char CHAR. A char in a fold is at the end of the fold's head. The place after a
@@ -836,5 +871,11 @@ impl DisplayMap {
 
     pub fn clear_inlay(&mut self) {
         self.inlay = None;
+    }
+
+    /// A dot stands before each of the chars AT (in order). Like the inlay it maps no buffer char and does not change
+    /// the wrap.
+    pub fn set_dots(&mut self, at: Vec<usize>) {
+        self.dots = at;
     }
 }

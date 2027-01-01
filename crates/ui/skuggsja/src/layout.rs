@@ -112,18 +112,15 @@ fn text_spans(
         (0..=raw.chars().count()).collect()
     };
     at.iter_mut().for_each(|a| *a += line.pad as usize);
-    let inlay = m
-        .inlay()
-        .filter(|(a, _)| line.chars.contains(a) && line.fold.is_none());
     let to_text = |c: usize| -> usize {
         let rel = c.clamp(line.chars.start, line.chars.end) - line.chars.start;
         let base = at
             .get(rel)
             .copied()
             .unwrap_or_else(|| at.last().copied().unwrap_or(0));
-        match inlay {
-            Some((a, n)) if c >= a => base + n,
-            _ => base,
+        match line.fold {
+            None => base + m.inlaid(line.chars.clone(), c),
+            Some(_) => base,
         }
     };
     spans

@@ -892,6 +892,10 @@ command = "debug.toggle-breakpoint"
 keys = "f9"
 
 [[bind]]
+command = "debug.breakpoint-inline"
+keys = "shift+f9"
+
+[[bind]]
 command = "debug.step-over"
 keys = "f10"
 when = "debugging"

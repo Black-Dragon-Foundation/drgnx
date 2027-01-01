@@ -33,6 +33,10 @@ impl App {
         if session.is_none_or(|s| s.stop.is_none()) {
             return;
         }
+        // on the card the pointer stays with the name that the card is of
+        if self.on_list(os, at) {
+            return;
+        }
         let under = self.docs.documents().name_under(os, at);
         let on = under.map(|(view, name, version, _)| (os, view, name, version));
         let link = self.link.clone();
@@ -42,8 +46,18 @@ impl App {
         if d.rest.as_ref().map(|r| &r.on) == on.as_ref() {
             return;
         }
-        d.rest = None;
+        // the pointer left the name, and it is not on its card: the card goes, and the text takes the hover again
+        let left = d.rest.take().is_some();
         let Some(on) = on else {
+            if left {
+                self.resting_card_close(os);
+            }
+            return;
+        };
+        if left {
+            self.resting_card_close(os);
+        }
+        let Some(d) = self.debugger.get_mut(&root) else {
             return;
         };
         let (name, version) = (on.2.clone(), on.3);
