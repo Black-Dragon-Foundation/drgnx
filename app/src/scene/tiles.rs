@@ -51,14 +51,15 @@ pub(super) fn draw(
         }
         // a tab is held over the first tile, at one of its sides
         "drop" => {
-            let words = match name.split('-').nth(2) {
-                Some("left") => "Drop: a new tile at the left",
-                Some("up") => "Drop: a new tile above",
-                Some("down") => "Drop: a new tile below",
-                _ => "Drop: a new tile at the right",
+            let side = match name.split('-').nth(2) {
+                Some("into") => None,
+                Some("left") => Some(smidja::Side::Left),
+                Some("up") => Some(smidja::Side::Up),
+                Some("down") => Some(smidja::Side::Down),
+                _ => Some(smidja::Side::Right),
             };
             let first = app.group_ids(WINDOW).first().copied();
-            app.set_drop_mark(first.map(|g| (g, words)));
+            app.set_drop_mark(first.map(|g| (g, side)));
         }
         // the agents panel is hidden: the tiles have its width, and the status bar keeps its button
         "hidden" => {
@@ -67,6 +68,9 @@ pub(super) fn draw(
         // the pointer is on the tab that does not show: its close button comes
         "hover" => {
             app.run_id(b, WINDOW, "settings.open", serde_json::Value::Null);
+            app.scene_frame(b, WINDOW, theme)?;
+            // a scene takes no turn, which is what writes the rows of the page
+            app.scene_settings(false, &[], "");
             app.scene_frame(b, WINDOW, theme)?;
             let card = app
                 .cards(WINDOW)
@@ -86,6 +90,7 @@ pub(super) fn draw(
             app.tile_command(b, WINDOW, "tile.split-down")?;
             app.scene_frame(b, WINDOW, theme)?;
             app.tile_command(b, WINDOW, "tile.split-down")?;
+            app.scene_settings(false, &[], "");
         }
         _ => {
             return Err(villa::Error::invalid(

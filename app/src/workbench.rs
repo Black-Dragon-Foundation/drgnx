@@ -872,8 +872,12 @@ impl App {
                     spec.tree.mark_focused(&mark, full);
                 }
                 // where a dragged tab would go
-                if let Some((group, words)) = self.drop_mark() {
-                    spec.tree.mark_group(group.0, words);
+                if let Some((group, side)) = self.drop_mark() {
+                    let (part, words) = crate::tiles::drag::mark_words(side);
+                    spec.tree.mark_group(group.0, words, part);
+                }
+                if let Some(x) = draft.window(w).filter(|_| draft.groups(w).len() > 1) {
+                    spec.tree.mark_active(x.center.active_group.0);
                 }
                 let over = spec.right && spec.right_folded && spec.right_over;
                 drawers.push((os, over && !spec.welcome));

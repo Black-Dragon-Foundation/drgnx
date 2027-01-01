@@ -7,6 +7,25 @@ local ui = require "drgnx.ui"
 
 local GAP = 6
 
+-- Where a held tab goes: a layer over the part of the tile that the new one takes, with the words in its middle. It
+-- takes no room and no pointer.
+local function drop_area(ui, s)
+  local part = ui.field(s, "drop")
+  local function area(ui)
+    local opts = { width = { fill = 1 }, height = { fill = 1 }, center = true, fill = "accent-tint",
+                   ring = "accent", ring_width = 2, round = "r-card" }
+    ui.column(opts, function(ui)
+      ui.text(function() return s.mark end, { style = "subtle", colour = "accent" })
+    end)
+  end
+  if part == "into" then area(ui) return end
+  local function rest(ui) ui.column({ width = { fill = 1 }, height = { fill = 1 } }, function() end) end
+  local box = (part == "left" or part == "right") and ui.row or ui.column
+  box({ width = "fill", height = "fill" }, function(ui)
+    if part == "right" or part == "down" then rest(ui) area(ui) else area(ui) rest(ui) end
+  end)
+end
+
 -- The centre's part S inside a split along AXIS (nil: the centre itself): a group is a card that takes its share of the
 -- split, a split is a row or a column of its parts.
 -- WELCOME: the window shows the start page, whose card has the panel's fill.
@@ -19,10 +38,10 @@ local function centre(ui, s, axis, v, welcome)
   if group ~= nil then
     local fill = welcome and ui.field(s, "focused") and "panel" or "editor"
     local opts = { level = "raised", fill = fill, width = size.width, height = size.height }
-    ui.card(opts, function(ui)
+    local function content(ui)
       ui.show(group)
       -- resize mode, or full size (`app/src/tiles.rs`)
-      ui.when(function() return s.mark ~= "" end, function(ui)
+      ui.when(function() return s.mark ~= "" and s.drop == "" end, function(ui)
         ui.row({ width = "fill", pad = { x = 8, y = 2 }, role = "status" }, function(ui)
           ui.text(function() return s.mark end, { style = "subtle", colour = "accent" })
         end)
@@ -47,9 +66,12 @@ local function centre(ui, s, axis, v, welcome)
       -- an empty tile beside others (a split beside a page, a terminal or a conversation): it says what it is for
       if axis ~= nil then
         ui.when(function() return #group.tabs == 0 end, function(ui)
-          ui.column({ width = "fill", height = "fill", center = true, gap = 8, pad = { x = 16, y = 16 } }, function(ui)
+          local room = { width = "fill", height = "fill", center = true, gap = 8, pad = { x = 16, y = 16 } }
+          -- the tile worked in last says so, as a tab does
+          if ui.field(s, "active") then room.mark_top = "accent" end
+          ui.column(room, function(ui)
             ui.text(function() return "Open a file here, or close the tile." end, { style = "muted", colour = "muted" })
-            ui.button("tile.close", group, { small = true, quiet = true })
+            ui.button("tile.close", group, { autofocus = ui.field(s, "focused") })
           end)
         end)
       end
@@ -57,6 +79,12 @@ local function centre(ui, s, axis, v, welcome)
       if ui.field(s, "focused") then
         ui.when(function() return v.welcome end, function(ui) ui.embed("welcome", ui.field(v, "start"), v) end)
       end
+    end
+    ui.card(opts, function(ui)
+      ui.stack({ width = "fill", height = "fill" }, function(ui)
+        ui.column({ width = "fill", height = "fill" }, content)
+        ui.when(function() return s.drop ~= "" end, function(ui) drop_area(ui, s) end)
+      end)
     end)
     return
   end
