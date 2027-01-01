@@ -63,6 +63,7 @@ pub(super) fn page(ui: &mut Ui, p: Obj<list::Page>, os: u64) {
                     .role(Role::Heading)
                     .width(Size::Fill(1.0))
                     .cut();
+                super::list::hide_button(ui);
             })
             .width(Size::Fill(1.0));
             ui.column(move |ui| {

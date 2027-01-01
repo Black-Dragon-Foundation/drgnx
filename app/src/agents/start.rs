@@ -367,7 +367,9 @@ pub(super) fn form(ui: &mut Ui, core: &Core, p: Obj<list::Page>, os: u64) {
         ui.icon_button(Icon("arrow-left"), "Back to the agents", "agent.back");
         ui.label("New agent")
             .style(Style::Strong)
-            .role(Role::Heading);
+            .role(Role::Heading)
+            .width(Size::Fill(1.0));
+        super::list::hide_button(ui);
     })
     .width(Size::Fill(1.0));
     talk::away(ui, move |r| p.away(r));

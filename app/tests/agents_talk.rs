@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::agents::{Bench, WIDE, agent, asks, named, notices, place, says, talk, words};
 use crate::common;
 use crate::explorer::{Wire, app_at};
+use crate::work::restarts;
 
 fn said(id: u64, text: &str) -> Value {
     json!({"id": id, "kind": "text", "text": text})
@@ -86,6 +87,19 @@ fn draft(t: &Bench, session: &str) -> String {
     t.app.agents_draft(session).unwrap_or_default()
 }
 
+/// A click on the button of the agents panel in the status bar of window 1, and the next frame.
+fn status_button(t: &mut Bench) {
+    let b = t.b;
+    common::draw(&mut t.app, b, 1);
+    let boxes = t.app.window_boxes(1);
+    let icon = boxes
+        .iter()
+        .find(|f| f.kind == "icon" && f.text == "panel-right");
+    let r = icon.expect("the button of the status bar").rect;
+    common::click(&mut t.app, b, 1, (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0));
+    common::draw(&mut t.app, b, 1);
+}
+
 fn shift(n: Named) -> KeyEvent {
     KeyEvent {
         shift: true,
@@ -116,6 +130,79 @@ macro_rules! tests {
 }
 
 tests! {
+
+// Proves: the x in the head of a conversation hides the panel and the status bar's button brings back the same
+// conversation with the text that was not sent; the keys are in the file meanwhile; a restart keeps the panel hidden.
+fn a_hidden_panel_comes_back_with_the_conversation_and_stays_hidden(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    let file = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap().join("a.rs");
+    eitri::fs::write(b, &file, "text\n").unwrap();
+    t.app.open_now(b, &file).unwrap();
+    t.app.open_named_file(1).unwrap();
+    t.turn();
+    t.says("1 running");
+    open(&mut t, 1);
+    typed(&mut t, 1, "half");
+    common::draw(&mut t.app, b, 1);
+    let all = t.app.cards(1).len();
+    let x = t.app.agents_boxes(1).into_iter().find(|f| f.kind == "icon" && f.text == "x").expect("the x").rect;
+    common::click(&mut t.app, b, 1, (x.x.0 + x.w.0 / 2.0, x.y.0 + x.h.0 / 2.0));
+    common::draw(&mut t.app, b, 1);
+    assert_eq!(t.app.cards(1).len(), all - 1, "hidden");
+    typed(&mut t, 1, "zz");
+    common::draw(&mut t.app, b, 1);
+    assert!(t.app.window_text(1).contains("zz"), "the keys are in the file");
+    assert_eq!(draft(&t, "a"), "half");
+    status_button(&mut t);
+    assert_eq!(t.app.cards(1).len(), all, "shown again");
+    assert!(t.app.agents_reads(1), "the same conversation");
+    assert_eq!(draft(&t, "a"), "half");
+
+    let mut t = restarts(t, true);
+    t.says("1 running");
+    t.press(1, "agent.toggle");
+    common::draw(&mut t.app, b, 1);
+    let hidden = t.app.cards(1).len();
+    let mut t = restarts(t, false);
+    common::draw(&mut t.app, b, 1);
+    assert_eq!(t.app.cards(1).len(), hidden, "hidden over a restart");
+    t
+}
+
+// Proves: while the panel is hidden it does not open by itself, the button says how many agents wait, and a press
+// shows it; a narrow window opens and closes it as a drawer.
+fn a_hidden_panel_says_who_waits(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.says("1 running");
+    common::draw(&mut t.app, b, 1);
+    let all = t.app.cards(1).len();
+    t.press(1, "agent.toggle");
+    t.becomes(&[asks("a", "Claude", &[1])]);
+    let waits = |app: &mut App| {
+        let boxes = app.window_boxes(1);
+        let icon = boxes.iter().find(|f| f.kind == "icon" && f.text == "panel-right");
+        icon.is_some_and(|i| {
+            boxes.iter().any(|f| f.text == "1" && (i.rect.x.0 - f.rect.x.0 - f.rect.w.0).abs() < 12.0
+                && (f.rect.y.0 - i.rect.y.0).abs() < 12.0)
+        })
+    };
+    t.until("the number on the button", |app| {
+        common::draw(app, b, 1);
+        waits(app)
+    });
+    assert_eq!(t.app.cards(1).len(), all - 1, "still hidden");
+    status_button(&mut t);
+    assert_eq!(t.app.cards(1).len(), all, "shown");
+
+    let mut t = Bench::start(b, (640, 900), &[agent("a", "Claude", &json!({}))]);
+    t.turn();
+    t.press(1, "agent.toggle");
+    t.says("1 running");
+    t.press(1, "agent.toggle");
+    common::draw(&mut t.app, b, 1);
+    assert!(!says(&t.app, 1, "1 running"), "the drawer closed");
+    t
+}
 
 // Proves: the last steps stand under the list; Enter opens the conversation with the keys in its field, Enter sends, Shift
 // Enter makes a line, and Esc goes back with the text that was not sent.

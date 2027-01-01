@@ -46,7 +46,7 @@ fn hub_tasks(t: &mut Bench<'_>, id: &str, title: &str) {
 
 /// The editor ends and starts again as the program does it, with the places of its windows. OPENS: they remember no
 /// window, so the project is opened in the new one; else the window of the last time brings it back.
-fn restarts(t: Bench<'_>, opens: bool) -> Bench<'_> {
+pub(crate) fn restarts(t: Bench<'_>, opens: bool) -> Bench<'_> {
     let socket = t.stub.socket();
     restarts_at(t, opens, socket)
 }

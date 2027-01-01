@@ -418,7 +418,14 @@ impl App {
         })
         .map_err(|r| villa::Error::refused(r.to_string()))?;
         if drawer {
-            return self.show_agents(os);
+            // the page of before shows: the drawer opens with no turn to the list
+            self.intent(os, |d, w| {
+                d.side(w, Region::Right, Vis::Show, Origin::User)?;
+                let right = FocusTarget::Region(Region::Right);
+                d.focus(w, right, Origin::User).map(|_| ())
+            })
+            .map_err(|r| villa::Error::refused(r.to_string()))?;
+            self.docs.documents().want_list(os, &list::panel(os));
         }
         Ok(())
     }

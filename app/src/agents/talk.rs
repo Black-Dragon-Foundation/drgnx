@@ -331,6 +331,10 @@ pub(super) fn head(ui: &mut Ui, core: &Core, name: &str, dock: bool) {
                 )
                 .press("menu.open", Some(p.erase()))
                 .tag(&tag);
+                // a conversation in a tab has its tab's close button
+                if dock {
+                    super::list::hide_button(ui);
+                }
             })
             .width(Size::Fill(1.0));
         },

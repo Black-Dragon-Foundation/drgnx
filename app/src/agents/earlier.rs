@@ -446,6 +446,7 @@ pub(super) fn page(ui: &mut Ui, core: &Core, p: Obj<list::Page>, os: u64) {
                     .tag(&more(os));
             },
         );
+        list::hide_button(ui);
     })
     .width(Size::Fill(1.0));
     talk::away(ui, move |r| p.away(r));
