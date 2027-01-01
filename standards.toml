@@ -47,7 +47,7 @@ sattr = { clean = true, state = true }
 kvardi = { clean = true, state = true }
 styri = { clean = true, state = true }
 mot = { clean = true, state = true }
-hrafn = { clean = true, state = true, lean = true, state_later = ["no-sqlite-dep", "no-raw-connection", "no-pragma"] }
+hrafn = { platform = true, clean = true, state = true, lean = true, state_later = ["no-sqlite-dep", "no-raw-connection", "no-pragma"] }
 bifrost = { clean = true, state = true, lean = true }
 urdr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
