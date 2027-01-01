@@ -141,6 +141,7 @@ fn a_hidden_panel_comes_back_with_the_conversation_and_stays_hidden(b) {
     t.app.open_named_file(1).unwrap();
     t.turn();
     t.says("1 running");
+    crate::pane::read_done(b, &t.rt, &mut t.app, &file);
     open(&mut t, 1);
     typed(&mut t, 1, "half");
     common::draw(&mut t.app, b, 1);
@@ -151,7 +152,8 @@ fn a_hidden_panel_comes_back_with_the_conversation_and_stays_hidden(b) {
     assert_eq!(t.app.cards(1).len(), all - 1, "hidden");
     typed(&mut t, 1, "zz");
     common::draw(&mut t.app, b, 1);
-    assert!(t.app.window_text(1).contains("zz"), "the keys are in the file");
+    let shown = t.app.window_text(1);
+    assert!(shown.contains("Not saved"), "the keys are in the file: {shown}");
     assert_eq!(draft(&t, "a"), "half");
     status_button(&mut t);
     assert_eq!(t.app.cards(1).len(), all, "shown again");
