@@ -23,7 +23,8 @@ fn px(lp: f32, scale: f32) -> i32 {
 /// Two groups side by side (a.rs, b.rs in the first; c.rs in the second) and the bottom shown, at SCALE.
 fn scene(scale: f32) -> (Draft, WinId, GroupId, GroupId, TabId) {
     let (mut wb, w) = wb_1920();
-    wb.set_window_size(w, WinSize::Px { w: 1920, h: 1080 }, scale)
+    // wide enough for a split of the second tile: a drop mark shows only where the model takes the tab
+    wb.set_window_size(w, WinSize::Px { w: 2560, h: 1080 }, scale)
         .unwrap();
     let a = open(&mut wb, w, file("a.rs"), How::Pin);
     open(&mut wb, w, file("b.rs"), How::Pin);

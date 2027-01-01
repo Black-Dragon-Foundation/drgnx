@@ -145,7 +145,7 @@ fn a_hidden_panel_comes_back_with_the_conversation_and_stays_hidden(b) {
     typed(&mut t, 1, "half");
     common::draw(&mut t.app, b, 1);
     let all = t.app.cards(1).len();
-    let x = t.app.agents_boxes(1).into_iter().find(|f| f.kind == "icon" && f.text == "x").expect("the x").rect;
+    let x = t.app.agents_boxes(1).into_iter().find(|f| f.kind == "button" && f.text == "Hide the agents panel").expect("the x").rect;
     common::click(&mut t.app, b, 1, (x.x.0 + x.w.0 / 2.0, x.y.0 + x.h.0 / 2.0));
     common::draw(&mut t.app, b, 1);
     assert_eq!(t.app.cards(1).len(), all - 1, "hidden");
