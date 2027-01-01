@@ -45,7 +45,7 @@ fn boxed(b: &saman::Blocking) {
         stig::var("DRGNX_PROBE_BOXED").is_some(),
         "run the probe in its box (the head of this file)"
     );
-    let routes = eitri::fs::read_to_string(b, "/proc/net/route").expect("the routes");
+    let routes = eitri::fs::read_to_string(b, crate::platform::ROUTES).expect("the routes");
     assert!(
         routes.lines().count() <= 1,
         "the box has a network: {routes}"

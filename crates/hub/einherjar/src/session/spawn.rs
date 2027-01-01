@@ -77,10 +77,10 @@ pub(super) fn trace_mode(
         .agents_trace_opens
         .clone();
     #[cfg(feature = "test-hooks")]
-    let macos = cfg!(target_os = "macos")
+    let macos = crate::platform::TRACES_AS_MAC
         || stig::var("DRGNX_TEST_TRACE_PLATFORM").is_some_and(|v| v == "macos");
     #[cfg(not(feature = "test-hooks"))]
-    let macos = cfg!(target_os = "macos");
+    let macos = crate::platform::TRACES_AS_MAC;
     crate::work::trace::TraceMode::of(provider.as_deref(), &traced, macos)
 }
 
@@ -220,7 +220,7 @@ pub(super) async fn spawn_spec(
         ));
     }
     // the keyring guard's bus without the sandbox: the guard listens in the session dir as in a sandboxed launch
-    if plan.secrets_bus && cfg!(target_os = "linux") {
+    if plan.secrets_bus && crate::platform::KEYRING_BUS {
         let env = runstav::paths::Env::process();
         let made_for = sid.to_string();
         let run = crate::clock::blocking(move |b| {
@@ -693,7 +693,7 @@ pub(crate) async fn prepare(
     plan.gateway = relayed;
     if let Some(of) = &profile.extension {
         // a chat is all it does, and only where a chat keeps private files from it
-        if role != Role::Chat || cfg!(not(target_os = "linux")) {
+        if role != Role::Chat || !crate::platform::EXTENSION_CHATS {
             return Err(refuse(&format!(
                 "{} comes from an extension: it can only chat, and only on Linux for now. Give other work to Claude, \
                  Codex or Kimi",
@@ -749,7 +749,7 @@ pub(crate) async fn prepare(
     let cell = eff.cell(Action::Browser).verdict;
     // a chat in a project reads it through a view that keeps private files back; with no view it does not start
     let view = if SANDBOXED_LAUNCH
-        && cfg!(target_os = "linux")
+        && crate::platform::CHAT_VIEW
         && launch::kind(role, cwd, &scratch) == launch::Kind::Chat
     {
         Some(start_view(front, cwd, sid, sandbox).await?)
@@ -1582,7 +1582,7 @@ pub(super) async fn launch_steps(
             .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
         // the keyring guard the spec's `DBUS_SESSION_BUS_ADDRESS` names (a Linux launch whose plan asks for it),
         // listening before the spawn and gone with the session's network
-        if prep.plan.secrets_bus && cfg!(target_os = "linux") {
+        if prep.plan.secrets_bus && crate::platform::KEYRING_BUS {
             let n = net
                 .as_mut()
                 .ok_or_else(|| internal("a session with the keyring guard needs its network"))?;

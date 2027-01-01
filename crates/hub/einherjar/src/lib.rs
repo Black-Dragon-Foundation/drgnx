@@ -63,6 +63,7 @@ pub mod host;
 pub mod net;
 pub mod pair;
 pub mod past;
+mod platform;
 pub mod port;
 mod private_entry;
 pub use private_entry::names_private_file;

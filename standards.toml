@@ -98,7 +98,7 @@ stjorn = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 starf = { platform = true, clean = true, state = true }
 fylgja = { clean = true, state = true }
 hefill = { clean = true, state = true }
-einherjar = { clean = true, state = true, lean = true }
+einherjar = { platform = true, clean = true, state = true, lean = true }
 laekr = { clean = true, state = true }
 hlid = { platform = true, clean = true, state = true }
 vegvisir = { clean = true, state = true }
