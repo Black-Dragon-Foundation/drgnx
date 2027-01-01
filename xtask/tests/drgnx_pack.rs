@@ -1823,7 +1823,16 @@ fn each_module_of_the_sandbox_lane_runs_in_the_agent_sandbox_stage() {
             let relative = file.strip_prefix(&crates).unwrap().with_extension("");
             // PACKAGE/src/A/B or PACKAGE/tests/NAME
             let parts: Vec<&str> = relative.iter().filter_map(|p| p.to_str()).collect();
-            let (package, module) = (parts[0], parts[2..].join("::"));
+            // a file of `tests/` is its own binary's name, also in a folder; a `platform` folder of a library is not
+            // in the stage's filter, which matches a part of a test's path
+            let (package, module) = if parts[1] == "tests" {
+                (parts[0], parts[parts.len() - 1].to_owned())
+            } else {
+                let named: Vec<&str> = (parts[2..].iter().copied())
+                    .filter(|p| *p != "platform")
+                    .collect();
+                (parts[0], named.join("::"))
+            };
             let line = run.lines().any(|l| {
                 l.contains(&format!(" {module}::"))
                     && (l.contains(&format!("-p {package} "))

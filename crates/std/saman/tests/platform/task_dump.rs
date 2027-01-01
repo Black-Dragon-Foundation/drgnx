@@ -126,7 +126,7 @@ fn a_waiting_task_names_the_line_that_waits() {
             names: Duration::from_secs(60),
         };
         let text = ex.handle().task_dump(b, bounds);
-        let place = format!("tests/task_dump.rs:{WAITS_AT}\n");
+        let place = format!("tests/platform/task_dump.rs:{WAITS_AT}\n");
         assert!(of(&text, "parked").contains(&place), "{text}");
         assert!(!text.contains("stall::dump"), "{text}");
         assert!(!text.contains("trace_with"), "{text}");

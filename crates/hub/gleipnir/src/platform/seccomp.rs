@@ -2431,7 +2431,7 @@ mod tests {
                                     program: exe.clone(),
                                     args: [
                                         "--exact",
-                                        "seccomp::tests::seccomp_case_child",
+                                        "platform::seccomp::tests::seccomp_case_child",
                                         "--ignored",
                                         "--nocapture",
                                         "--test-threads=1",

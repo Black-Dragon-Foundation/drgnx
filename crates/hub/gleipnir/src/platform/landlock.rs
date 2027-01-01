@@ -1472,7 +1472,7 @@ mod tests {
             draugr::Spec {
                 program: std::env::current_exe().unwrap(),
                 args: vec![
-                    format!("landlock::tests::{name}").into(),
+                    format!("platform::landlock::tests::{name}").into(),
                     "--exact".into(),
                     "--nocapture".into(),
                     "--test-threads=1".into(),

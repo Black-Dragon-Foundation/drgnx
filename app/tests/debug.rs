@@ -316,7 +316,10 @@ fn a_typed_password_leaves_the_field_and_is_written_nowhere() {
         let type_it = |app: &mut App| {
             app.run_id(b, 1, "debug.start", Value::Null);
             until_app(b, &rt, app, |app| app.window_text(1).contains("The key of the server"));
-            let at = common::middle(app, 1, "Password");
+            // the field stands under the question; an empty field's hint is no block of text
+            let boxes = app.window_boxes(1);
+            let asked = boxes.iter().find(|x| x.text == "The key of the server").unwrap().rect;
+            let at = (asked.x.0 + 40.0, asked.y.0 + asked.h.0 + 20.0);
             common::click(app, b, 1, at);
             common::type_keys(app, b, 1, TYPED);
             common::turn(app, b, 1);
