@@ -31,9 +31,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-mod frames;
-#[cfg(target_os = "macos")]
-mod macos;
+mod platform;
+use platform::frames;
+pub use platform::kernel;
 
 // The task names live with the concurrency standard (`saman::stall`); the watchdog and the hub's spawn read them here.
 use saman::stall::judge::{Episode, Event};
@@ -119,40 +119,6 @@ fn report(
 /// stall file says which rule of the judge held the hub.
 fn stall_head(now: String, judged: &str) -> String {
     format!("{now}; {judged}")
-}
-
-/// The kernel's view of thread TID: its state, wait channel and system call (what a sync call waits in: the number and, for
-/// a file call, the name; never its arguments), and the place of the `saman::lock` call it waits in
-/// (`saman::stall::lock_wait`); Linux only. `ratatoskr debug stacks` reads every thread of the hub's through it.
-pub fn kernel(b: &saman::Blocking, tid: i64) -> String {
-    if !cfg!(target_os = "linux") {
-        return "no kernel view off Linux".into();
-    }
-    let read = |f: &str| {
-        eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/{f}"))
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_default()
-    };
-    let state = read("status")
-        .lines()
-        .find_map(|l| l.strip_prefix("State:").map(|s| s.trim().to_owned()))
-        .unwrap_or_default();
-    // the place that asked for the lock, and the time in its wait: a poll can be much older than the wait in it
-    let lock = saman::stall::lock_wait(tid)
-        .map(|w| {
-            format!(
-                ", waits {} ms for the lock asked for at {}:{}",
-                w.since.elapsed().as_millis(),
-                w.at.file(),
-                w.at.line()
-            )
-        })
-        .unwrap_or_default();
-    format!(
-        "state {state}, wchan {}, syscall {}{lock}",
-        read("wchan"),
-        saman::stall::call_words(tid)
-    )
 }
 
 /// LINE appended to `DRGNX_RATATOSKR_STALL_FILE` too, when set (with the hub's pid and the wall time): a run whose
@@ -270,9 +236,7 @@ fn start_to(
             s(t);
         }
     };
-    // where this OS's evidence comes from (Linux reads the kernel's files itself)
-    #[cfg(target_os = "macos")]
-    saman::stall::evidence::install(Box::new(macos::Mac::new()));
+    platform::install_evidence();
     // the ask sets it; the checking thread reads it every TICK
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
