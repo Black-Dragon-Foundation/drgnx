@@ -48,5 +48,18 @@ skuld = { path = "../skuld", version = "0.1.0" }
 insta.workspace = true
 proptest.workspace = true
 
+# Linux's tests: a platform folder (docs/develop/standards/platform.md)
+[[test]]
+name = "timing"
+path = "tests/linux/timing.rs"
+
+[[test]]
+name = "trace"
+path = "tests/linux/trace.rs"
+
+[[test]]
+name = "view_mounted"
+path = "tests/linux/view_mounted.rs"
+
 [lints]
 workspace = true

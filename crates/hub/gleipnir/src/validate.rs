@@ -907,6 +907,7 @@ fn browser(b2: &saman::Blocking, spec: &mut Spec, target: Target) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::{KERNEL_SETTINGS, KERNEL_SETTINGS_INSIDE};
     use crate::spec::{BASE_ENV_DENY, Bind, Layers, Mode, Net, RelayPort, Rlimits};
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
@@ -1331,7 +1332,11 @@ mod tests {
                     Rule::Closed,
                 ),
                 ("/run", PathBuf::from("/run"), Rule::ExposesUser),
-                ("/proc/sys", PathBuf::from("/proc/sys"), Rule::Closed),
+                (
+                    KERNEL_SETTINGS,
+                    PathBuf::from(KERNEL_SETTINGS),
+                    Rule::Closed,
+                ),
                 ("a closed entry", fx.p("rt"), Rule::ExposesUser),
                 ("inside a closed entry", fx.p("rt/drgnx"), Rule::Closed),
             ];
@@ -1488,10 +1493,15 @@ mod tests {
             }
             // The context opens only its own closed dirs: a system dir stays closed whatever it says.
             let mut ctx = fx.ctx();
-            ctx.open_inside_closed.push("/proc/sys".into());
+            ctx.open_inside_closed.push(KERNEL_SETTINGS.into());
             let t = Target::LinuxBwrap;
             validate(b, fx.spec(t), &ctx, t).expect("the base passes with this context");
-            let spec = put(fx.spec(t), Place::Read, Path::new("/proc/sys/kernel"), t);
+            let spec = put(
+                fx.spec(t),
+                Place::Read,
+                Path::new(KERNEL_SETTINGS_INSIDE),
+                t,
+            );
             assert_eq!(validate(b, spec, &ctx, t).unwrap_err().rule, Rule::Closed);
         })
         .unwrap();

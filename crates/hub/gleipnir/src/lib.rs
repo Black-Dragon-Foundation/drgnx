@@ -15,21 +15,16 @@
 //! - [`trace`]: seeing the files a shell step opens (a seccomp user-notification listener that only records), the
 //!   `gleipnir-trace` wrapper and the hand-off of its fd to a supervisor outside.
 
-pub mod backend;
-pub mod bwrap;
-pub mod check;
-pub mod inner;
-pub mod landlock;
 pub mod net;
-pub mod probe;
+mod platform;
 pub mod sbpl;
-pub mod seccomp;
 pub mod spec;
 pub mod toolchain;
-pub mod trace;
 pub mod validate;
+
 #[cfg(target_os = "linux")]
-pub mod view;
+pub use platform::view;
+pub use platform::{backend, bwrap, check, inner, landlock, probe, seccomp, trace};
 
 // What a caller needs to run something in the sandbox (docs/develop/gleipnir.md, "Using it").
 #[cfg(feature = "test-hooks")]

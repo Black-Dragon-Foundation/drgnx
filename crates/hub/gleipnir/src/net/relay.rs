@@ -250,10 +250,8 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
 /// Ask for SIGTERM when the parent thread exits (Linux and Android), then check that the parent is `expected`. In
 /// that order, a parent that dies after the check is caught by the signal, and one that died before it by the check.
 fn adopt_parent(expected: rustix::process::Pid) -> Result<(), String> {
-    // A Linux prctl (Android: the same kernel). Elsewhere (macOS) only the check and the poll below.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM))
-        .map_err(|e| format!("PR_SET_PDEATHSIG: {e}"))?;
+    // on macOS only the check and the poll below
+    crate::platform::term_with_parent()?;
     match rustix::process::getppid() {
         Some(p) if p == expected => Ok(()),
         got => Err(format!(
@@ -716,21 +714,14 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))] // only the /proc liveness probe below uses it
-    fn state_of(b: &saman::Blocking, pid: u32) -> Option<char> {
-        let s = eitri::read_string(
-            b,
-            std::path::Path::new(&format!("/proc/{pid}/stat")),
-            1 << 16,
-        )
-        .ok()?;
-        s.rsplit(')').next()?.trim().chars().next()
-    }
-
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "android"))] // /proc; macOS CI skips the liveness probe
     fn ends_when_the_parent_goes() {
+        use crate::platform::state_of;
         use tokio::io::AsyncBufReadExt;
+        // the liveness probe needs the kernel's process states; macOS CI skips it
+        if !crate::platform::HAS_PROCESS_STATE {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         // The listener is bound here and handed to the relay as descriptor 5: no port is picked before its bind.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

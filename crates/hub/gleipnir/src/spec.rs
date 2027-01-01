@@ -66,15 +66,7 @@ pub const SECRET_DIRS_MACOS: &[&str] = &[
     "Library/Application Support",
 ];
 
-/// System paths no source may be, contain or lie inside, whatever the caller's context says.
-pub const SYSTEM_CLOSED: &[&str] = &[
-    "/proc",
-    "/sys",
-    "/dev",
-    "/run/user",
-    "/tmp/.X11-unix",
-    "/tmp/.ICE-unix",
-];
+pub use crate::platform::SYSTEM_CLOSED;
 
 /// The full (bwrap) tier's Landlock floor: a kernel without Landlock is refused (the user's ruling, 2026-10-21).
 pub const LANDLOCK_FLOOR_FULL: u8 = 1;
@@ -617,7 +609,7 @@ mod tests {
         );
         assert_eq!(
             SYSTEM_CLOSED.join(" "),
-            "/proc /sys /dev /run/user /tmp/.X11-unix /tmp/.ICE-unix"
+            crate::platform::SYSTEM_CLOSED_SPELLED
         );
         for d in SECRET_DIRS.iter().chain(SECRET_DIRS_MACOS) {
             assert!(!d.starts_with('/') && !d.ends_with('/'), "{d}");

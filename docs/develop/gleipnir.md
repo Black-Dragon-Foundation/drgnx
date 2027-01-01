@@ -321,7 +321,7 @@ Apart from rule 11, a dest may be any canonical absolute path: only sources expo
 
 ## Platforms
 
-The platform boundary is `gleipnir::backend` (`src/backend/mod.rs` holds the table) plus the three Linux layer
+The platform boundary is `gleipnir::backend` (`src/platform/backend/mod.rs` holds the table) plus the three Linux layer
 modules. `BackendKind` is `Bwrap`, `Reduced`, `Seatbelt` or `None`; `Sandbox::detect` picks one
 ([Using it](#using-it)).
 
