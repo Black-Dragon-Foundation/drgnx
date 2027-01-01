@@ -43,6 +43,10 @@ impl Program for Codex {
         "OpenAI"
     }
 
+    fn folder_variable(&self) -> &'static str {
+        "CODEX_HOME"
+    }
+
     fn line(&self, rd: &mut Reader, v: &Value) {
         rd.codex(v);
     }

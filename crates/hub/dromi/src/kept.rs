@@ -53,7 +53,8 @@ fn files_under(b: &saman::Blocking, dir: &Path, under: &Path, out: &mut Vec<Path
     }
 }
 
-/// The conversation files of SCRATCH: Claude's transcripts (its subagents' too), Codex's session files.
+/// The conversation files of SCRATCH: Claude's transcripts (its subagents' and its tools' results too), Codex's session
+/// files. Claude's `memory` folder is the program's own and is not taken.
 fn conversation_files(b: &saman::Blocking, scratch: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut claude = Vec::new();
@@ -63,7 +64,8 @@ fn conversation_files(b: &saman::Blocking, scratch: &Path) -> Vec<PathBuf> {
             .into_iter()
             .filter(|f| {
                 f.extension().is_some_and(|x| x == "jsonl")
-                    || f.components().any(|c| c.as_os_str() == "subagents")
+                    || f.components()
+                        .any(|c| c.as_os_str() == "subagents" || c.as_os_str() == "tool-results")
             })
             .map(|f| Path::new(CLAUDE_OWN).join(f)),
     );

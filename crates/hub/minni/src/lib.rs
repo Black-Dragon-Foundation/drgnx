@@ -35,6 +35,8 @@ pub trait Program: Sync {
     fn sign(&self) -> &'static str;
     /// The service of its own sign-in: who answers when nothing else is set.
     fn own_service(&self) -> &'static str;
+    /// The variable that moves the folder of its files ([`Program::root`]).
+    fn folder_variable(&self) -> &'static str;
     /// The command that goes on with conversation ID in a terminal, as argv.
     fn command(&self, id: &str) -> Vec<String>;
     /// The folder of its files under HOME, or where a variable that VAR reads moves it.

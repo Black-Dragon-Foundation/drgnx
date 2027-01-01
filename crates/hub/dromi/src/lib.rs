@@ -1323,6 +1323,20 @@ pub fn keep_past(b: &saman::Blocking, r: &Grant, kept: &Path) -> villa::Result<C
         made(&to)?;
         let cloned = copy_private(b, &file, &to)?;
         let mut left_out = false;
+        // what the transcript names by its path, so that the agent opens it after a later start
+        if r.provider == minni::Provider::Claude
+            && let Some(stem) = file.file_stem()
+            && let Ok(rd) = eitri::fs::read_dir(b, file.with_file_name(stem).join("tool-results"))
+        {
+            let into = own.join(stem).join("tool-results");
+            for e in rd
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            {
+                made(&into.join(e.file_name()))?;
+                copy_private(b, &e.path(), &into.join(e.file_name()))?;
+            }
+        }
         if r.provider == minni::Provider::Claude
             && let Some(stem) = file.file_stem()
             && let Ok(rd) = eitri::fs::read_dir(b, file.with_file_name(stem).join("subagents"))
