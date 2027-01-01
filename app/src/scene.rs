@@ -76,7 +76,7 @@ use std::sync::{Arc, mpsc};
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
 /// An `extensions` scene is the Extensions view with a made list, or one of its questions.
-pub static SCENES: [(&str, &str); 727] = [
+pub static SCENES: [(&str, &str); 731] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -692,6 +692,10 @@ pub static SCENES: [(&str, &str); 727] = [
     ("projects-960-dark", "dark"),
     ("projects-many-dark", "dark"),
     ("projects-none-dark", "dark"),
+    ("explorer-folder-question-dark", "dark"),
+    ("explorer-folder-question-light", "light"),
+    ("explorer-folder-question-open-dark", "dark"),
+    ("explorer-folder-question-open-light", "light"),
     ("menu-text-dark", "dark"),
     ("menu-off-dark", "dark"),
     ("menu-offkey-dark", "dark"),
@@ -1221,6 +1225,12 @@ pub fn render(
     if name.starts_with("projects") {
         app.scene_frame(b, WINDOW, &theme)?;
         app.project_list(WINDOW);
+    }
+    if name.starts_with("explorer-folder-question") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        let open = name.starts_with("explorer-folder-question-open");
+        let folder = std::path::Path::new("/srv/projects/website");
+        app.ask_folder(WINDOW, folder, open);
     }
     // text that an input method still composes, after what is typed already (the look's `input-method.html`)
     if let Some((typed, composed)) = composing(name) {

@@ -71,6 +71,81 @@ impl Fx {
     }
 }
 
+/// A session's conversation files of the temporary folder are kept, whole: Claude's transcripts with their subagents
+/// and Codex's session files, never a sign-in, never through a link; a program that still writes there is waited for,
+/// and a second look changes nothing.
+#[test]
+fn the_conversation_files_of_the_temporary_folder_are_kept() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let scratch = crate::scratch_path(&env, "S1");
+        let write = |rel: &str, text: &str| {
+            let at = scratch.join(rel);
+            eitri::fs::create_dir_all(b, at.parent().unwrap()).unwrap();
+            eitri::fs::write(b, at, text).unwrap();
+        };
+        write("claude-project/A.jsonl", "{\"a\":1}\n");
+        write("claude-project/A/subagents/agent-1.jsonl", "{\"s\":1}\n");
+        write("claude-project/memory/note.md", "memory");
+        write("login/sessions/2027/01/01/rollout-x.jsonl", "{\"c\":1}\n");
+        write("login/auth.json", "not a conversation");
+        eitri::fs::write(b, fx.p("home/other"), "yours").unwrap();
+        eitri::fs::symlink(
+            b,
+            fx.p("home/other"),
+            scratch.join("claude-project/L.jsonl"),
+        )
+        .unwrap();
+        let kept = crate::kept_dir(&paths::state_dir(&env).join("hub"), "S1");
+
+        let at_work = format!("bwrap\0--bind\0{}/claude-project\0/x\0", scratch.display());
+        assert!(!crate::keep_scratch(b, &env, "S1", &[at_work.into_bytes()]).unwrap());
+        assert!(
+            !eitri::fs::present(b, &kept),
+            "its program writes there still"
+        );
+        let another = format!("bwrap\0{}0/x\0", scratch.display());
+        assert!(crate::keep_scratch(b, &env, "S1", &[another.into_bytes()]).unwrap());
+
+        for (rel, text) in [
+            ("claude-project/A.jsonl", "{\"a\":1}\n"),
+            ("claude-project/A/subagents/agent-1.jsonl", "{\"s\":1}\n"),
+            ("login/sessions/2027/01/01/rollout-x.jsonl", "{\"c\":1}\n"),
+        ] {
+            assert_eq!(
+                eitri::fs::read_to_string(b, kept.join(rel)).unwrap(),
+                text,
+                "{rel}"
+            );
+            use std::os::unix::fs::PermissionsExt;
+            let mode = eitri::fs::metadata(b, kept.join(rel))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{rel}");
+        }
+        for left in [
+            "claude-project/L.jsonl",
+            "claude-project/memory",
+            "login/auth.json",
+        ] {
+            assert!(!eitri::fs::present(b, kept.join(left)), "{left}");
+        }
+        eitri::fs::write(b, scratch.join("claude-project/A.jsonl"), "older").unwrap();
+        assert!(!crate::keep_scratch(b, &env, "S1", &[]).unwrap());
+        assert_eq!(
+            eitri::fs::read_to_string(b, kept.join("claude-project/A.jsonl")).unwrap(),
+            "{\"a\":1}\n"
+        );
+        // no files, no folder
+        assert!(!crate::keep_scratch(b, &env, "S2", &[]).unwrap());
+        let none = crate::kept_dir(&paths::state_dir(&env).join("hub"), "S2");
+        assert!(!eitri::fs::present(b, none));
+    })
+    .unwrap();
+}
+
 #[test]
 fn context_closes_data_state_config_and_sockets() {
     saman::entry(|b| {
@@ -1360,53 +1435,12 @@ fn past_fixture(
     (dir, project, shape, scratch)
 }
 
-fn grant_past(
-    shape: &mut SessionShape,
-    dir: &Path,
-    file: PathBuf,
-    route: runstav::methods::past::PastRoute,
-) {
+fn grant_past(shape: &mut SessionShape, dir: &Path, file: PathBuf) {
     shape.resume = Some(crate::Grant {
         provider: minni::Provider::Claude,
         root: dir.to_path_buf(),
         file,
-        route,
     });
-}
-
-#[test]
-fn a_resume_on_the_original_binds_that_one_file_and_nothing_beside_it() {
-    saman::entry(|b2| {
-        let fx = Fx::new(b2);
-        let (dir, project, mut shape, scratch) = past_fixture(b2, &fx, "P1");
-        grant_past(
-            &mut shape,
-            &dir,
-            project.join("A.jsonl"),
-            runstav::methods::past::PastRoute::Original,
-        );
-        let g = login_grants(b2, &dir, &shape, &scratch, Target::LinuxBwrap)
-            .unwrap_or_else(|r| panic!("{r}"));
-        // the empty folder over the project first, then A alone over its stand-in there
-        let at = |dest: &Path| g.binds.iter().position(|b| b.dest == dest);
-        let folder = at(&project).expect("the empty folder bound over the project");
-        let file = at(&project.join("A.jsonl")).expect("A bound");
-        assert!(folder < file);
-        assert_eq!(g.binds[folder].source, scratch.join("claude-project"));
-        assert_eq!(g.binds[file].source, project.join("A.jsonl"));
-        assert_eq!(g.binds[file].mode, Mode::Rw);
-        // nothing else of the real folder is granted
-        let real: Vec<_> = g
-            .binds
-            .iter()
-            .map(|b| &b.source)
-            .chain(&g.read)
-            .chain(&g.write)
-            .filter(|p| p.starts_with(dir.join("projects")))
-            .collect();
-        assert_eq!(real, [&project.join("A.jsonl")]);
-    })
-    .unwrap();
 }
 
 #[test]
@@ -1414,15 +1448,14 @@ fn a_resume_on_a_copy_writes_only_the_jails_own_folder() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let (dir, project, mut shape, scratch) = past_fixture(b, &fx, "P2");
-        grant_past(
-            &mut shape,
-            &dir,
-            project.join("A.jsonl"),
-            runstav::methods::past::PastRoute::Copy,
-        );
-        let g = login_grants(b, &dir, &shape, &scratch, Target::LinuxBwrap)
+        grant_past(&mut shape, &dir, project.join("A.jsonl"));
+        // the hub makes the copy once, at the start; the launch binds it over what the scratch would show
+        let kept = crate::kept_dir(&fx.p("state/hub"), "P2");
+        crate::keep_past(b, shape.resume.as_ref().unwrap(), &kept).unwrap();
+        let mut g = login_grants(b, &dir, &shape, &scratch, Target::LinuxBwrap)
             .unwrap_or_else(|r| panic!("{r}"));
-        let own = scratch.join("claude-project");
+        crate::bind_kept(b, &kept, &dir, &shape.cwd, Target::LinuxBwrap, &mut g.binds).unwrap();
+        let own = kept.join("claude-project");
         assert_eq!(
             eitri::fs::read_to_string(b, own.join("A.jsonl")).unwrap(),
             "{\"a\":1}\n"
@@ -1466,160 +1499,54 @@ fn a_resume_on_a_copy_writes_only_the_jails_own_folder() {
             g.binds
         );
         // a copy needs the namespace's bind: elsewhere it is refused, never a grant of the real file
-        grant_past(
-            &mut shape,
-            &dir,
-            project.join("A.jsonl"),
-            runstav::methods::past::PastRoute::Copy,
-        );
         assert!(login_grants(b, &dir, &shape, &scratch, Target::LinuxReduced).is_err());
     })
     .unwrap();
 }
 
+// Proves: a copy that cannot clone leaves out subagent files of more than 200 MB in all, and says so.
 #[test]
-fn a_link_or_a_file_outside_the_clis_folder_is_never_granted() {
+fn large_subagent_files_are_cloned_or_left_out() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        let (dir, project, mut shape, scratch) = past_fixture(b, &fx, "P3");
+        let (dir, project, mut shape, _) = past_fixture(b, &fx, "P5");
+        // a sparse file: its size counts, its bytes take no disk
+        let big = project.join("A/subagents/big.out");
+        eitri::create_exclusive(b, &big, 0o600)
+            .unwrap()
+            .set_len(201 * 1024 * 1024)
+            .unwrap();
+        grant_past(&mut shape, &dir, project.join("A.jsonl"));
+        let kept = crate::kept_dir(&fx.p("state/hub"), "P5");
+        let made = crate::keep_past(b, shape.resume.as_ref().unwrap(), &kept).unwrap();
+        let copy = kept.join("claude-project/A/subagents/big.out");
+        assert_eq!(made.left_out, !eitri::fs::present(b, copy));
+        assert!(made.mark > 0);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_link_or_a_file_outside_the_clis_folder_is_never_copied() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let (dir, project, mut shape, _) = past_fixture(b, &fx, "P3");
+        let kept = crate::kept_dir(&fx.p("state/hub"), "P3");
+        let mut copied = |file: PathBuf| {
+            grant_past(&mut shape, &dir, file);
+            crate::keep_past(b, shape.resume.as_ref().unwrap(), &kept).is_ok()
+        };
         let link = project.join("L.jsonl");
         eitri::fs::symlink(b, fx.p("home/proj"), &link).unwrap();
-        grant_past(
-            &mut shape,
-            &dir,
-            link,
-            runstav::methods::past::PastRoute::Original,
-        );
-        assert!(login_grants(b, &dir, &shape, &scratch, Target::LinuxBwrap).is_err());
+        assert!(!copied(link));
         eitri::fs::write(b, fx.p("home/proj/x.jsonl"), "{}\n").unwrap();
-        grant_past(
-            &mut shape,
-            &dir,
-            fx.p("home/proj/x.jsonl"),
-            runstav::methods::past::PastRoute::Original,
-        );
-        assert!(login_grants(b, &dir, &shape, &scratch, Target::LinuxBwrap).is_err());
-        grant_past(
-            &mut shape,
-            &dir,
-            project
-                .join("../")
-                .join(project.file_name().unwrap())
-                .join("A.jsonl"),
-            runstav::methods::past::PastRoute::Original,
-        );
-        assert!(login_grants(b, &dir, &shape, &scratch, Target::LinuxBwrap).is_err());
+        assert!(!copied(fx.p("home/proj/x.jsonl")));
+        let around = project.join("../").join(project.file_name().unwrap());
+        assert!(!copied(around.join("A.jsonl")));
+        assert!(!eitri::fs::present(b, &kept));
     })
     .unwrap();
 }
-
-/// The original route's binds for real, in bwrap (`ctr.sh --sandbox`): the home hidden and read-only as the jail
-/// has it, the grant's binds in their order, and a probe that tries every way past the one file.  Then, outside: A was read and
-/// written; B, the subagent file, the other project and the folder are as they were.
-#[test]
-#[ignore = "the sandbox lane: bwrap"]
-fn the_original_route_reaches_that_one_file_in_a_real_jail() {
-    saman::entry(|b2| {
-        let fx = Fx::new(b2);
-        let (dir, project, mut shape, scratch) = past_fixture(b2, &fx, "P4");
-        grant_past(
-            &mut shape,
-            &dir,
-            project.join("A.jsonl"),
-            runstav::methods::past::PastRoute::Original,
-        );
-        let g = login_grants(b2, &dir, &shape, &scratch, Target::LinuxBwrap)
-            .unwrap_or_else(|r| panic!("{r}"));
-        let mut args: Vec<String> = [
-            "--unshare-all",
-            "--unshare-user",
-            "--die-with-parent",
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-        ]
-        .map(String::from)
-        .to_vec();
-        args.push(fx.s("home"));
-        for b in &g.binds {
-            args.push(
-                if b.mode == Mode::Rw {
-                    "--bind"
-                } else {
-                    "--ro-bind"
-                }
-                .into(),
-            );
-            args.push(b.source.to_str().unwrap().into());
-            args.push(b.dest.to_str().unwrap().into());
-        }
-        // the home read-only, as in the jail (the binds under it keep their own modes)
-        args.push("--remount-ro".into());
-        args.push(fx.s("home"));
-        let p = project.to_str().unwrap();
-        let probe = format!(
-            r#"set -u
-fail=0
-ok() {{ "$@" >/dev/null 2>&1 || {{ echo "FAILED: $*"; fail=1; }}; }}
-no() {{ "$@" >/dev/null 2>&1 && {{ echo "REACHED: $*"; fail=1; }}; true; }}
-ok cat {p}/A.jsonl
-ok sh -c 'echo "{{\"more\":1}}" >> {p}/A.jsonl'
-[ "$(ls -A {p})" = "A.jsonl" ] || {{ echo "LISTED: $(ls -A {p})"; fail=1; }}
-no cat {p}/B.jsonl
-no cat {p}/A/subagents/agent-1.jsonl
-no cat {p}/../-other/C.jsonl
-no cat {p}/../../projects/-other/C.jsonl
-no ln {p}/A.jsonl {p}/../hard.jsonl
-no ln {p}/A.jsonl /tmp/hard.jsonl
-no sh -c 'echo x > {d}/projects/new.jsonl'
-exit $fail"#,
-            p = p,
-            d = dir.to_str().unwrap()
-        );
-        let out = stofn::proc::Command::new("bwrap")
-            .args(&args)
-            .args(["sh", "-c", &probe])
-            .output(b2)
-            .expect("bwrap runs");
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        // outside: the one file changed, nothing else of the real folder
-        assert_eq!(
-            eitri::fs::read_to_string(b2, project.join("A.jsonl")).unwrap(),
-            "{\"a\":1}\n{\"more\":1}\n"
-        );
-        assert_eq!(
-            eitri::fs::read_to_string(b2, project.join("B.jsonl")).unwrap(),
-            "{\"b\":1}\n"
-        );
-        assert_eq!(
-            eitri::fs::read_to_string(b2, project.join("A/subagents/agent-1.jsonl")).unwrap(),
-            "{\"s\":1}\n"
-        );
-        let mut names: Vec<_> = eitri::fs::read_dir(b2, &project)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        names.sort();
-        assert_eq!(names, ["A", "A.jsonl", "B.jsonl"]);
-        assert!(
-            !eitri::fs::present(b2, dir.join("projects/hard.jsonl"))
-                && !eitri::fs::present(b2, dir.join("projects/new.jsonl"))
-        );
-    })
-    .unwrap();
-}
-
 // ---- a hub-owned home whose root is per session (Doc B §2)
 
 /// The hub-owned home NAME (`las::KIMI_HOME`, `las::CODEX_HUB_HOME`, …) under the fixture's state folder, with two

@@ -899,6 +899,10 @@ fn an_os_condition_outside_a_platform_module_fails_in_a_platform_crate() {
         let hits = lines(&out, "crates/plat/src/plain.rs", rule);
         let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
         assert_eq!(at, ["1", "4", "7", "11", "19"], "{out}");
+        // a path of the system's own trees, D-Bus and the kernel's event interfaces are facts of one system too
+        let hits = lines(&out, "crates/plat/src/paths.rs", rule);
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["2", "6", "9", "12", "13"], "{out}");
         for quiet in [
             "crates/plat/src/lib.rs",
             "crates/plat/src/linux/mod.rs",

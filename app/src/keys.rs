@@ -552,6 +552,10 @@ impl App {
             if self.projects.at == Some(os) {
                 return self.close_projects(os);
             }
+            if self.folders.at == Some(os) {
+                self.folder_press("window.folder-cancel");
+                return self.all_dirty();
+            }
             if self.end_yank(os)
                 || self.explorer_end_filter(os)
                 || self.debug_end_filter(os)
@@ -836,6 +840,10 @@ impl App {
             "palette.file-menu" => Ok(self.palette_file_menu(os)),
             "menu.open" => self.menu_by_keys(b, os),
             "project.list" => Ok(self.project_list(os)),
+            i if i.starts_with("window.folder-") => {
+                self.folder_press(i);
+                Ok(self.all_dirty())
+            }
             i if crate::tiles::is_tile(i) => self.tile_command(b, os, i),
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),
@@ -886,11 +894,7 @@ impl App {
             "pack.install" | "pack.later" | "pack.refuse" => self.pack_command(os, id, None),
             "keys.use-emacs" => self.change_setting(b, KEY_PROFILE, "emacs".into()),
             "keys.use-vscode" => self.change_setting(b, KEY_PROFILE, "vscode".into()),
-            "focus.next" | "focus.previous" => {
-                let docs = self.docs.documents();
-                docs.walk_focus(os, id == "focus.previous");
-                Ok(self.all_dirty())
-            }
+            "focus.next" | "focus.previous" => Ok(self.focus_part(os, id == "focus.previous")),
             i if crate::clipboard::act::is_act(i) => self.clip_command(b, os, i),
             "edit.paste-older" => self.paste_older(b, os),
             "edit.yank-older" => self.yank_older(b, os),

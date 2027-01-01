@@ -957,6 +957,23 @@ impl Agent {
                     loaded = s;
                     &loaded
                 }
+                // as `session/resume` below: claude-agent-acp forks Claude Code's own conversation too
+                None if self.kind == Kind::Claude
+                    && claude_conversation_exists(b, src_id, params) =>
+                {
+                    loaded = Session {
+                        cwd: params["cwd"]
+                            .as_str()
+                            .map(PathBuf::from)
+                            .unwrap_or_default(),
+                        mcp: params["mcpServers"].as_array().cloned().unwrap_or_default(),
+                        turns: 0,
+                        history: Vec::new(),
+                        bg: Vec::new(),
+                        lasting: HashSet::new(),
+                    };
+                    &loaded
+                }
                 None => return rpc_error(id, -32602, "unknown session"),
             },
         };

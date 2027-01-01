@@ -5,4 +5,5 @@ mod linux;
 #[cfg(target_os = "macos")]
 pub use plain::picked as chosen;
 mod nested;
+mod paths;
 mod plain;

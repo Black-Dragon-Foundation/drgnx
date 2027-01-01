@@ -316,9 +316,9 @@ impl App {
         !hit.is_some_and(|h| h.blocks.iter().any(|b| docs.tag(*b) == Some(NAME)))
     }
 
-    /// The palette or the list of projects lies over window OS and has its keys.
+    /// The palette, the list of projects or the question of a folder lies over window OS and has its keys.
     pub(crate) fn covered(&self, os: u64) -> bool {
-        self.palette.at == Some(os) || self.projects.at == Some(os)
+        self.palette.at == Some(os) || self.projects.at == Some(os) || self.folders.at == Some(os)
     }
 
     /// The one writer of the list's model: the open project, and KEY, which opens a folder.

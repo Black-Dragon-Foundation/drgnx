@@ -116,6 +116,17 @@ impl App {
                 };
                 self.delete(os, what)?;
             }
+            "agent.go-on-yes" => {
+                let Some(Open::OtherService {
+                    other,
+                    folder,
+                    shows,
+                }) = self.close_question(os)
+                else {
+                    return Ok(self.all_dirty());
+                };
+                self.go_on_with_yes(os, other, folder, shows)?;
+            }
             // back from the form, or from the earlier conversations
             "agent.back"
                 if !self.team.chats.reads(os)
@@ -1146,6 +1157,12 @@ agent_command!(
     "agent.delete-yes",
     "Delete it",
     "Say yes to the question before a conversation is deleted.",
+    KeyOnly
+);
+agent_command!(
+    "agent.go-on-yes",
+    "Go on",
+    "Say yes to the question which service reads a conversation that goes on.",
     KeyOnly
 );
 agent_command!(

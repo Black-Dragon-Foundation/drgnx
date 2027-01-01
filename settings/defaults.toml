@@ -2186,6 +2186,17 @@ default = "as-left"
 doc = "When drgnx starts: as-left (open the window, files and places of the last time), or start-page (only the start page)."
 
 [[setting]]
+name = "window.open-folder"
+title = "A folder from a terminal"
+group = "Workbench"
+reach = "app"
+words = "open window project new this"
+choices = [{ value = "ask", words = "Ask" }, { value = "this-window", words = "This window" }, { value = "new-window", words = "New window" }]
+kind = "str"
+default = "ask"
+doc = "Where drgnx FOLDER opens while each window shows a project: ask, this-window or new-window."
+
+[[setting]]
 name = "tiles.layouts"
 title = "Saved layouts of the tiles"
 group = "Workbench"

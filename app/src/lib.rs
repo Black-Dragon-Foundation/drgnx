@@ -23,6 +23,7 @@ pub(crate) mod extensions;
 mod field_edit;
 mod find;
 mod fixed;
+pub(crate) mod folder_ask;
 pub mod folds;
 pub mod fonts;
 pub mod forget;

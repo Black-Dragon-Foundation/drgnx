@@ -22,13 +22,10 @@ impl SystemHost {
     /// The runner's own layer mounts that podman's mount namespace holds (`podman unshare cat /proc/self/mountinfo`):
     /// the mounts are there, never in the runner's namespace. A failed read is said and reads as none.
     fn own_mounts(&self, b: &saman::Blocking) -> Vec<PathBuf> {
-        match run::limited(
-            b,
-            Path::new("podman"),
-            &["unshare", "cat", "/proc/self/mountinfo"],
-            &[],
-            run::SYSTEMCTL_LIMIT,
-        ) {
+        let Some(args) = crate::platform::PODMAN_MOUNTINFO else {
+            return vec![];
+        };
+        match run::limited(b, Path::new("podman"), args, &[], run::SYSTEMCTL_LIMIT) {
             Ok(o) if o.status.success() => {
                 cleanup::own_mount_points(&String::from_utf8_lossy(&o.stdout), &self.root)
             }

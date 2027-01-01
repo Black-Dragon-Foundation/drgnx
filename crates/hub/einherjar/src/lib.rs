@@ -55,6 +55,7 @@ pub mod before_tool_tool;
 #[cfg(test)]
 mod claude_real;
 pub mod deliver;
+pub mod ended;
 pub mod follow;
 pub mod handoff;
 pub mod history;
@@ -68,6 +69,7 @@ pub use private_entry::names_private_file;
 pub mod probe;
 pub mod rewind;
 pub mod rules;
+pub mod running;
 pub mod session;
 pub mod transcript_clean;
 pub mod view_server;

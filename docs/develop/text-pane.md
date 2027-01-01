@@ -149,7 +149,8 @@ join and open lines. A line that two cursors are in is changed once.
 - Enter starts the new line with the blanks of the line before. After an opening bracket with nothing after it, it adds one
   level; between the bracket and its closing one it makes a line of its own for that. A line that has only blanks loses them.
   It knows no other rule of a language.
-- `tab` is an indent in a text, so `focus.next` and `focus.previous` (`f6`, `shift+f6`) move the focus out of it.
+- `tab` is an indent in a text, so `focus.next` and `focus.previous` (`f6`, `shift+f6`) move the focus out of it, to the
+  next part of the window (`App::focus_part`, the ring of `smidja::Draft::cycle_region`).
 
 ## Typing
 

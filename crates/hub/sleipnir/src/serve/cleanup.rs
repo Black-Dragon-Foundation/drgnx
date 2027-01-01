@@ -419,13 +419,7 @@ pub fn bundles(b2: &saman::Blocking, root: &Path) -> Vec<Bundle> {
     let Ok(rd) = eitri::fs::read_dir(b2, &bin) else {
         return vec![];
     };
-    let exes: Vec<PathBuf> = eitri::fs::read_dir(b2, "/proc")
-        .map(|d| {
-            d.flatten()
-                .filter_map(|e| eitri::fs::read_link(b2, e.path().join("exe")).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let exes: Vec<PathBuf> = crate::platform::running_exes(b2).unwrap_or_default();
     let mut out: Vec<Bundle> = rd
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))

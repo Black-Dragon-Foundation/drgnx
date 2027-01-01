@@ -23,8 +23,8 @@ use glitnir::layer::{Frame, LayerCommit, LayerKind};
 use kvardi::{DevicePos, Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
-    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_FULLSCREEN,
-    NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
+    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_ACTIVATED,
+    NHSHELL_STATE_FULLSCREEN, NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
 };
 
 /// The evdev code of the primary button.
@@ -106,6 +106,8 @@ pub struct Win {
     pub configured: bool,
     /// What the compositor says it is (`NHSHELL_STATE_*`): maximised, full screen, tiled at an edge.
     pub states: u32,
+    /// When it last got the keyboard, against the other windows: the larger, the later; 0: never.
+    pub(crate) had_keyboard: u64,
     /// The title that the desktop has for it ([`App::sync_titles`] is its writer).
     pub(crate) title: String,
     /// The start page's recent folders in the frame that was given to the compositor last, and in the frame that is on
@@ -264,6 +266,8 @@ pub struct App {
     pub(crate) palette: crate::palette::Models,
     /// The list of projects, and the window it is open over: [`crate::projects`] writes it.
     pub(crate) projects: crate::projects::Models,
+    /// The question of a folder that a terminal asked to open ([`crate::folder_ask`]).
+    pub(crate) folders: crate::folder_ask::Models,
     /// Quick open's request and answer: [`crate::quick`] writes it.
     pub(crate) quick: crate::quick::Quick,
     /// The window that has the pointer, and where it is there: a wheel step says no place of its own, and the shape of
@@ -397,6 +401,8 @@ pub enum WindowAct {
     Activate(Option<String>),
     /// A second window on the same project.
     NewWindow,
+    /// A second window, which then opens this folder.
+    NewWindowOn(PathBuf),
     /// The desktop carries the held tab: it left this window ([`crate::tiles::drag`]).
     DragTab,
     /// This window takes the tab that is carried over it.
@@ -565,12 +571,14 @@ impl App {
             .on_save_done(move || saved.send(Msg::Saved));
         let palette = crate::palette::Models::new(&mut engine);
         let projects = crate::projects::Models::new(&mut engine);
+        let folders = crate::folder_ask::Models::new(&mut engine);
         let menus = crate::menus::Menus::new(&mut engine);
         crate::workbench::install_documents(
             docs.documents(),
             &welcome,
             &palette,
             &projects,
+            &folders,
             &menus,
         );
         #[cfg(test)]
@@ -631,6 +639,7 @@ impl App {
             welcome,
             palette,
             projects,
+            folders,
             quick: Default::default(),
             pointer: None,
             mods: 0,
@@ -1456,6 +1465,7 @@ impl App {
                 commits: 0,
                 configured: false,
                 states: 0,
+                had_keyboard: 0,
                 title,
             },
         );
@@ -1568,6 +1578,8 @@ impl App {
         // outputs are no window's: the displays hear every record
         let changes = self.displays.on_event(&ev);
         let scaled = self.scaled(&changes);
+        let later = self.windows.values().map(|w| w.had_keyboard).max();
+        let later = later.unwrap_or(0) + 1;
         let Some(w) = self.windows.get_mut(&ev.window) else {
             return Ok(scaled);
         };
@@ -1591,6 +1603,9 @@ impl App {
                 w.configured = true;
                 w.suspended = c.states & NHSHELL_STATE_SUSPENDED != 0;
                 let was = w.maximised();
+                if c.states & !w.states & NHSHELL_STATE_ACTIVATED != 0 {
+                    w.had_keyboard = later;
+                }
                 w.states = c.states;
                 let moved = w.maximised() != was;
                 w.dirty = true;

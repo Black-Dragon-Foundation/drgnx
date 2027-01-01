@@ -103,6 +103,8 @@ pub(crate) enum Dialog {
         here: Option<String>,
         all: String,
     },
+    /// Another service would read a conversation that is to go on: who wrote it, and who reads.
+    OtherService { says: String, yes: String },
 }
 
 /// The question CARD of the agent that is selected in window OS.
@@ -425,13 +427,19 @@ pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str, low: bool) {
             all.clone(),
             "agent.delete-all",
         ),
+        Dialog::OtherService { yes, .. } => (
+            "Go on here?".to_owned(),
+            "Cancel",
+            yes.clone(),
+            "agent.go-on-yes",
+        ),
     };
     let here = match dialog {
         Dialog::ForgetAll { here, .. } => here.clone(),
         _ => None,
     };
     let (body, on) = (dialog.clone(), tag.to_owned());
-    let ends = !matches!(dialog, Dialog::Raise { .. });
+    let ends = !matches!(dialog, Dialog::Raise { .. } | Dialog::OtherService { .. });
     ui.dialog(
         tag,
         &title,
@@ -455,7 +463,8 @@ pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str, low: bool) {
             }
             Dialog::Raise { says: words, .. }
             | Dialog::Forget { says: words }
-            | Dialog::ForgetAll { says: words, .. } => says(ui, words),
+            | Dialog::ForgetAll { says: words, .. }
+            | Dialog::OtherService { says: words, .. } => says(ui, words),
         },
         move |ui| {
             ui.command_button("agent.dialog-no")

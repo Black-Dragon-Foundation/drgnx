@@ -89,6 +89,22 @@ is gone is grey and says "Folder not found". It stays in the list, because the f
 The list, the card of the search field, the menus and the other cards over a window take each other's place: a window has one
 at a time. A long list ends above the status bar and scrolls.
 
+## A folder from a terminal
+
+`drgnx FOLDER`, while the editor runs, goes to the window that has the keyboard, else to the one that had it last.
+
+- A window with no project takes the folder, when no window shows it.
+- Else the window asks: "This window", "New window" or "Cancel". When a window shows the folder already, the first
+  button is "Go to the open window". Enter takes the first button; Tab moves to the others; Esc is "Cancel". With
+  `window.open-folder` = `this-window`, that window comes to the front.
+
+"Do not ask again" keeps the answer in the setting `window.open-folder` (`ask`, `this-window`, `new-window`), which you
+can change on the settings page. A command with `--wait` ends at once after "Cancel", and else when the editor ends. A
+second window with another project does not come back after a restart: only the windows of the project that you worked
+in last do.
+
+Folders that you open from inside the editor ("Open folder…", the recent projects) do not ask.
+
 ## The recent list
 
 The editor keeps the recent projects in `recent.toml` in its state folder (`schema = 1`, one `[[project]]` row with a

@@ -289,6 +289,7 @@ params! {
     UndoTold(review::SessionParams),
     UndoUntell(review::UntellParams),
     AgentsConversationList(agent_rows::ConversationsParams),
+    AgentsEnded(agent_rows::EndedParams),
     AgentsConversationDelete(agent_rows::DeleteParams),
     AgentsConversationClean(agent_rows::CleanParams),
     AgentsTalkOpen(agent_talk::OpenParams),

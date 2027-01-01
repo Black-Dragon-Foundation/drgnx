@@ -35,6 +35,6 @@
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/history/rescan", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"sessions": "$number"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "agents/history/search", "params": {"query": ""}}}
-{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"hits": {"$contains": [{"session": {"provider": "codex", "id": "0199-c0de"}}]}}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"hits": {"$contains": [{"session": {"program": {"word": "codex"}, "id": "0199-c0de"}}]}}}}
 {"do": "send", "conn": "c", "json": {"id": 10, "method": "agents/talk/open", "params": {"session": "codex:0199-c0de", "holder": "v"}}}
 {"do": "expect", "conn": "c", "json": {"id": 10, "result": {"source": {"from": "stored"}, "blocks": [{"kind": "you", "text": "sort the plums"}]}}}

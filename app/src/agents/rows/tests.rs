@@ -188,8 +188,8 @@ fn each_state_and_each_ended_reason_has_a_sentence() {
             Group::Done,
         ),
         (
-            json!({ "outside": true }),
-            "Runs in its own program",
+            json!({ "life": { "state": "outside", "at": "terminal", "now": "unknown" } }),
+            "In a terminal",
             Dot::Off,
             Group::Waiting,
         ),
@@ -301,7 +301,10 @@ fn the_order_is_by_group_and_then_by_the_newest_change() {
 #[test]
 fn an_outside_agent_is_not_counted() {
     let rows = [
-        made("a", json!({ "outside": true })),
+        made(
+            "a",
+            json!({ "life": { "state": "outside", "at": "terminal", "now": "waits" } }),
+        ),
         made("b", json!({ "life": { "state": "starting" } })),
         made(
             "c",
@@ -482,7 +485,8 @@ fn the_menu_has_only_what_the_hub_takes() {
         of(json!({ "life": { "state": "program-ended", "code": 1, "last": [] } })),
         [Act::StartAgain, Act::End]
     );
-    assert_eq!(of(json!({ "outside": true })), []);
+    let outside = || json!({ "state": "outside", "at": "terminal", "now": "works" });
+    assert_eq!(of(json!({ "life": outside() })), []);
     let menu_of = |more: Value| {
         let row = made("s", more);
         menu(&row, &row_state(&row), true)
@@ -492,9 +496,9 @@ fn the_menu_has_only_what_the_hub_takes() {
         [Act::Stop, Act::TakeOver, Act::Undo, Act::End]
     );
     assert_eq!(menu_of(json!({ "review": 0 })), [Act::End]);
-    assert_eq!(menu_of(json!({ "outside": true, "review": 2 })), []);
+    assert_eq!(menu_of(json!({ "life": outside(), "review": 2 })), []);
     assert_eq!(
-        says(json!({ "outside": true, "working": true })),
-        "Runs in its own program"
+        says(json!({ "life": outside(), "title": "Fix the gate" })),
+        "Fix the gate"
     );
 }

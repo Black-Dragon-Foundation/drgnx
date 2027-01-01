@@ -21,7 +21,7 @@ Claude is `C2`, that of the third one `C3`. In a narrow window the cross at the 
 | blue, with a halo | It works |
 | green | It is done, or ready |
 | grey | It starts, or it waits for something |
-| ring | You stopped it, you took over, it ended, or it runs in its own program |
+| ring | You stopped it, you took over, it ended, or it runs in a terminal and drgnx does not see it at work |
 | red | It failed |
 
 The agents that need you are first. Then come those that run, wait, are done, are stopped, failed and ended. In each of
@@ -259,6 +259,15 @@ When the program of an agent ends by itself, the panel shows the last lines that
 
 ## Earlier conversations
 
+"Go on" copies a saved conversation one time and works in the copy. The original stays as it is. The copy is your data
+in drgnx's state folder (`hub/agent-files`). A restart of the computer keeps it, and only "Delete" of the conversation
+takes it away. When the copy is gone, the original is in this list again, and the session in the panel says so and
+starts nothing new in its place.
+
+Before another service reads a conversation, drgnx asks. This is so when the file names another service than the agent
+goes to now, for example OpenRouter or Ollama, and when the file names none. With "Cancel" nothing starts. When the
+program wrote more into the original after the copy, the list has both: the one of drgnx and the original.
+
 The menu with the three dots at the top of the list has "Earlier conversations" (command `agent.earlier`). It shows the
 conversations that ended: those of drgnx, also when their agent is not in the list any more, and those of Claude Code and
 Codex. The newest is first. Write in the field to search their text.
@@ -287,8 +296,10 @@ again. Agents that run in the hub's jobs go on.
 
 ## An agent of another program
 
-An agent that you start in a terminal comes into the list after `drgnx agents setup` (see [Your agent's
-tools](agents.md)). drgnx cannot stop it: its row says that it runs in its own program.
+A session of Claude Code that runs in a terminal is in the list, with the title of its conversation. Its dot is blue
+while it works and grey while it waits for you there. Another agent that you start in a terminal comes into the list after
+`drgnx agents setup` (see [Your agent's tools](agents.md)). drgnx cannot stop either. With `agents.history` off, drgnx
+reads none of these.
 
 Click the row, or press `Enter` on it, for its page: whose program it is, its folder, and since when it is connected.
 drgnx cannot show its conversation or write to it. "New agent in this folder" opens the form of an agent of drgnx's own

@@ -751,7 +751,7 @@ impl App {
                     return None;
                 };
                 let row = self.feed_at(os)?.row(id)?;
-                (!row.outside).then(|| id.clone())
+                (!row.is_outside()).then(|| id.clone())
             }
         }
     }

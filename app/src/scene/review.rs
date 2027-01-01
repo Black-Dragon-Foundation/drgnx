@@ -706,6 +706,7 @@ pub(super) fn draw(
         project: None,
         rows: vec![agent(WHO, 0, claude)?],
         others: Vec::new(),
+        unwatched: false,
     };
     app.hold_made_agents(PathBuf::from(ROOT), rows, NOW, away);
     if scene.starts_with("card") || scene == "notice" {

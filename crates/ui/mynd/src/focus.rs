@@ -334,7 +334,7 @@ impl Documents {
     }
 
     /// Whether an overlay is open over window WINDOW.
-    pub(crate) fn has_overlay(&self, window: u64) -> bool {
+    pub fn has_overlay(&self, window: u64) -> bool {
         self.key_overlay(window).is_some()
     }
 

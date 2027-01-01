@@ -553,10 +553,43 @@ pub async fn by_start_request(
     .await
 }
 
-/// The ids that the programs of drgnx's sessions gave their conversations.
-pub async fn own_ids(db: &urdr::Handle) -> Result<std::collections::HashSet<String>, urdr::Error> {
+/// A session of drgnx, as far as it stands for a conversation of a program.
+pub struct Own {
+    /// The id that the program of the session gave its conversation.
+    pub acp: String,
+    /// The copy that it goes on in, when it went on from a terminal.
+    pub copy: Option<String>,
+    /// What was copied: the conversation as `WORD:ID` and the bytes of it.
+    pub from: Option<(String, u64)>,
+}
+
+pub async fn own_ids(db: &urdr::Handle) -> Result<Vec<Own>, urdr::Error> {
     db.read(|c| {
-        let mut q = c.prepare("select acp from asession where acp is not null")?;
+        let mut q = c.prepare(
+            "select acp, json_extract(meta, '$.copy'),
+                    json_extract(meta, '$.from.program') || ':' || json_extract(meta, '$.from.id'),
+                    json_extract(meta, '$.from.mark')
+             from asession where acp is not null",
+        )?;
+        let ids = q.query_map([], |r| {
+            let from: Option<String> = r.get(2)?;
+            let mark: Option<i64> = r.get(3)?;
+            Ok(Own {
+                acp: r.get(0)?,
+                copy: r.get(1)?,
+                from: from.zip(mark).map(|(f, m)| (f, m as u64)),
+            })
+        })?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    })
+    .await
+}
+
+/// The sessions that went on from a conversation of a terminal: each holds a copy of its text.
+pub async fn saved_ids(db: &urdr::Handle) -> Result<Vec<String>, urdr::Error> {
+    db.read(|c| {
+        let mut q =
+            c.prepare("select sid from asession where json_extract(meta, '$.copy') is not null")?;
         let ids = q.query_map([], |r| r.get(0))?;
         Ok(ids.collect::<Result<_, _>>()?)
     })

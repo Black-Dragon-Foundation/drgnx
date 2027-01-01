@@ -97,6 +97,7 @@ pub(super) fn no_agents(app: &mut App, name: &str, away: bool) {
         project: None,
         rows: Vec::new(),
         others: Vec::new(),
+        unwatched: false,
     };
     app.hold_made_agents(root_of(name), none, super::agents::NOW, away);
 }

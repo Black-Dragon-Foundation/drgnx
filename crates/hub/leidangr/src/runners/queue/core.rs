@@ -218,12 +218,17 @@ pub(crate) struct Core {
     pub(super) checks: super::checks::Checks,
     /// What the announcements said last of each waiting job ([`super::waits::Said`]); its waits are the store's.
     pub(super) said: super::waits::Said,
-    /// The resource graph at the last look ([`super::graph`]). The events are the store's: a past time is replayed from
+    /// The resource graph's part of the jobs at the last look (the disk items' part is `graph_stored`; [`super::graph`]). The events are the store's: a past time is replayed from
     /// `graph_event` when asked, never held here.
     pub(super) graph: super::graph::Graph,
-    /// The disk items each machine holds as last read, and when.
-    pub(super) graph_stored: Vec<(String, String)>,
-    pub(super) graph_disk_at: u64,
+    /// The disk items each machine held at the last look, compared when the register says that they changed.
+    pub(super) graph_stored: super::graph::Stored,
+    /// What the jobs' part was last built from; none: build it at the next look.
+    pub(super) graph_facts: Option<super::graph::Facts>,
+    /// How many times the jobs' part was built, how many disk items were compared, and the events made.
+    pub(super) graph_built: u64,
+    pub(super) graph_disk_looked: u64,
+    pub(super) graph_events: u64,
     /// The progress guard's stops not yet said ([`Queue::guard_stop`]).
     pub(super) stops: Vec<super::checks::Notice>,
     /// The guard's line of each local job under it (job id to line), as of its last reading.
@@ -355,8 +360,11 @@ impl Core {
             checks: Default::default(),
             said: Default::default(),
             graph: Default::default(),
-            graph_stored: vec![],
-            graph_disk_at: 0,
+            graph_stored: Default::default(),
+            graph_facts: None,
+            graph_built: 0,
+            graph_disk_looked: 0,
+            graph_events: 0,
             stops: vec![],
             guards: Default::default(),
             routes: Default::default(),

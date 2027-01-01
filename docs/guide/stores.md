@@ -7,6 +7,12 @@ and `search.db`: your search consents), which an update moves forward and never 
 part of the hub, the schema manager, opens every one of them. It never changes a file without a backup first, and it
 never deletes your only copy of anything.
 
+## The files of agents
+
+The folder `hub/agent-files` of drgnx's state folder holds the conversations of agent programs: for each session, the
+files that its program writes. They are your data. A restart of the computer keeps them, and "Delete" of the
+conversation removes them. When the hub cannot keep such a file, `drgnx doctor` says which session it is.
+
 ## What happens at an update
 
 Only `drgnx update` changes the layout of your records, histories and runtime state. It does not change a file where it

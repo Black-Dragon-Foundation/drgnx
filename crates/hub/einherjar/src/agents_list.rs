@@ -6,15 +6,18 @@
 //! test-pattern: table (a session's life and holds, and what a row says of them)
 
 use crate::agent_names::{self as names, Label};
+use crate::dispatch::Caller;
 use crate::host::Host;
+use crate::running;
 use crate::session::life::{self, ErrorKind, Hold, Life, Source, WheelHold};
 use crate::session::{self, RowFacts, store};
 use crate::transcript;
+use fylgja::past::Now;
 use runstav::methods::agent_rows::{
     AgentRow, Conversation, Conversations, ConversationsParams, DeleteParams, Deleted, Elsewhere,
     ProfileRow, Profiles, ProfilesParams, RefusalData, RowClosed, RowEnded, RowFail, RowHold,
-    RowLife, RowLimit, RowMoves, RowOption, RowPauser, RowQueued, RowRequest, RowSwap, Rows,
-    RowsParams, StartFolder,
+    RowLife, RowLimit, RowMoves, RowNow, RowOption, RowPauser, RowQueued, RowRequest, RowSwap,
+    RowWhere, Rows, RowsParams, StartFolder,
 };
 use runstav::methods::agents::SessionStatus;
 use runstav::wire::Error;
@@ -146,7 +149,7 @@ fn db(hub: &crate::Hub) -> Result<&urdr::Handle, Error> {
         .ok_or_else(|| internal("the hub has no store of its sessions"))
 }
 
-async fn project_of(front: &dyn Host, folder: &str) -> String {
+pub(crate) async fn project_of(front: &dyn Host, folder: &str) -> String {
     norn::project::folder::workspace_of(front.tools().db(), Path::new(folder)).await
 }
 
@@ -255,7 +258,9 @@ fn row_life(life: &Life, last_lines: usize) -> RowLife {
         Life::LaunchFailed { why, .. } => RowLife::DidNotStart {
             why: redact(&match why {
                 life::LaunchFail::ProfileGone { name } => format!("no agent profile {name:?}"),
-                life::LaunchFail::Refused { why } => why.clone(),
+                life::LaunchFail::Refused { why } | life::LaunchFail::CopyGone { why } => {
+                    why.clone()
+                }
                 life::LaunchFail::Unrestorable { why, .. } => why.clone(),
             }),
         },
@@ -513,20 +518,33 @@ async fn row(
             })
             .collect(),
         parent: listed.rec.8.clone(),
-        outside: false,
+        title: None,
+        program: None,
         needs_you,
     }
 }
 
-/// The rows of the agents connected from outside, numbered among the rows of their project in the list.
-fn outside_rows(front: &dyn Host, listed: &[store::Listed]) -> Vec<AgentRow> {
+/// The rows of the agents of other programs: each session that runs in a terminal, and each agent connected from
+/// there. A connected one and the session of the same process are one row, whose id stays `WORD:SESSION` when the
+/// connection comes or goes. Numbered among the rows of their project in the list.
+async fn outside_rows(front: &dyn Host, listed: &[store::Listed]) -> Vec<AgentRow> {
+    let live = running::terminals(front).await;
+    let mut bridges = front.outside().list();
+    bridges.retain(|a| running::below(&live, a.peer).is_none());
+    let mut projects = Vec::new();
+    for t in &live {
+        let folder = t.run.cwd.clone().unwrap_or_default();
+        let project = match folder.is_empty() {
+            true => String::new(),
+            false => project_of(front, &folder).await,
+        };
+        projects.push((folder, project));
+    }
     let mut labels: BTreeMap<String, Vec<Label>> = BTreeMap::new();
     for l in listed {
         labels.entry(project_in(l)).or_default().push(label_of(l));
     }
-    front
-        .outside()
-        .list()
+    let mut rows: Vec<AgentRow> = bridges
         .into_iter()
         .map(|a| {
             let folder = a.root.to_string_lossy().into_owned();
@@ -544,7 +562,10 @@ fn outside_rows(front: &dyn Host, listed: &[store::Listed]) -> Vec<AgentRow> {
                 folder,
                 branch: None,
                 task: None,
-                life: RowLife::Live,
+                life: RowLife::Outside {
+                    at: RowWhere::Terminal,
+                    now: RowNow::Unknown,
+                },
                 holds: Vec::new(),
                 turn: 0,
                 working: false,
@@ -556,11 +577,58 @@ fn outside_rows(front: &dyn Host, listed: &[store::Listed]) -> Vec<AgentRow> {
                 requests: Vec::new(),
                 queue: Vec::new(),
                 parent: None,
-                outside: true,
+                title: None,
+                program: None,
                 needs_you: false,
             }
         })
-        .collect()
+        .collect();
+    for (t, (folder, project)) in live.into_iter().zip(projects) {
+        let program = fylgja::past::program_of(t.provider);
+        let others = labels.entry(project.clone()).or_default();
+        let label = names::label(&program.name, others);
+        others.push(label.clone());
+        let now = match t.run.now {
+            Now::Works => RowNow::Works,
+            Now::Waits => RowNow::Waits,
+            Now::Ready => RowNow::Ready,
+            Now::Unknown => RowNow::Unknown,
+        };
+        let at = match t.run.background {
+            true => RowWhere::Background,
+            false => RowWhere::Terminal,
+        };
+        let since = i32::try_from(t.run.pid)
+            .ok()
+            .and_then(|p| stofn::peer::start_of(p).ok());
+        rows.push(AgentRow {
+            id: format!("{}:{}", program.word, t.run.session),
+            name: label.name(),
+            sign: label.sign,
+            number: label.number,
+            project: Some(project),
+            folder,
+            branch: None,
+            task: None,
+            life: RowLife::Outside { at, now },
+            holds: Vec::new(),
+            turn: 0,
+            // drgnx does not count another program's work as its own
+            working: false,
+            since: since.unwrap_or_default(),
+            doing: None,
+            waiting_on: None,
+            files: 0,
+            review: 0,
+            requests: Vec::new(),
+            queue: Vec::new(),
+            parent: None,
+            title: t.title,
+            program: Some(program),
+            needs_you: false,
+        });
+    }
+    rows
 }
 
 /// `agents/rows`.
@@ -604,7 +672,7 @@ pub async fn rows(front: &dyn Host, p: RowsParams) -> Result<Rows, Error> {
     for l in &listed {
         take(row(front, hub, l, last_lines).await, &mut others);
     }
-    for outside in outside_rows(front, &listed) {
+    for outside in outside_rows(front, &listed).await {
         take(outside, &mut others);
     }
     Ok(Rows {
@@ -613,6 +681,7 @@ pub async fn rows(front: &dyn Host, p: RowsParams) -> Result<Rows, Error> {
         project,
         rows: here,
         others: others.into_values().collect(),
+        unwatched: front.past().unwatched(),
     })
 }
 
@@ -925,8 +994,11 @@ pub(crate) async fn saved(front: &dyn Host) -> Result<Vec<Conversation>, Error> 
 /// `agents/conversation/list`.
 pub async fn conversations(
     front: &dyn Host,
+    c: &Caller,
     p: ConversationsParams,
 ) -> Result<Conversations, Error> {
+    // the titles of saved conversations are the user's
+    crate::past::users_only(c)?;
     let mut all = saved(front).await?;
     if p.none == Some(true) {
         all.retain(|c| c.project.is_none());
@@ -956,6 +1028,22 @@ async fn erase(front: &dyn Host, sid: &str) -> Result<(), Error> {
         .map_err(internal)?
         .map_err(internal)?;
     crate::session::retire_grants(&front.writer().db, sid).await;
+    // the program's files of a conversation that went on here
+    if let Some(dirs) = front.dirs().get() {
+        let kept = dromi::kept_dir(&dirs.hub, sid);
+        let note = dromi::not_kept(&dirs.hub, sid);
+        crate::clock::blocking(move |b| {
+            // most conversations have no note of a copy that failed
+            let _absent = eitri::fs::remove_file(b, &note);
+            match eitri::fs::remove_dir_all(b, &kept) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    }
     // the answers of the conversation keep no command
     let session = sid.to_owned();
     front

@@ -45,5 +45,8 @@ in the setting `tiles.layouts`, so you can give them other names there.
 
 "Move the tab to another window" moves the tab into the next window; with one window, into a new one.
 
+You can also drag a tab to another window of the same project. A window of another project shows no mark and takes no
+tab.
+
 "New window for this project" opens a second window. The two share the open files and the unsaved text, and each has
 its own tiles. When drgnx starts again, the windows that were open on the project come back.

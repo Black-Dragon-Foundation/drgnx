@@ -1785,7 +1785,18 @@ pub(super) async fn launch_steps(
                         }
                     }
                 }
-                Attach::Resume(id) => {
+                // a fork that fails is an error: never a new conversation in place of yours
+                Attach::Copy(id) if super::super::rewind::can_fork(caps.as_ref()) => {
+                    conn.fork_into(hermod::ForkInto {
+                        source: SessionId::new(id.clone()),
+                        cwd: cwd.to_path_buf(),
+                        mcp: mcp.clone(),
+                        at: None,
+                        meta: meta.clone(),
+                    })
+                    .await?
+                }
+                Attach::Resume(id) | Attach::Copy(id) => {
                     let sid = SessionId::new(id.to_string());
                     let can = |p: &str| {
                         caps.as_ref()

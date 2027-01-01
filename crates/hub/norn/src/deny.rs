@@ -23,6 +23,7 @@ mod crossing;
 mod look;
 mod private;
 mod second;
+mod sessions;
 mod sieve;
 mod worktrees;
 
@@ -31,6 +32,7 @@ use look::Origin;
 pub use look::Step;
 pub use look::{After, AskHub, HubAnswer, LOOK_WITHIN, Looked, Moved};
 pub use private::{names, top_of, why_private};
+pub use sessions::cli_session_dirs;
 pub use sieve::Sieve;
 
 /// The owner of the list in force and of the stamps of the files that it was loaded from: the one of the hub, which every
@@ -597,32 +599,6 @@ pub struct Report {
     pub warnings: Vec<String>,
     /// [`DenyList::waits`].
     pub waits: Option<String>,
-}
-
-/// The folders where Claude Code, Codex and Gemini CLI keep every past session, the user's own words: Claude's
-/// `projects/` (under `$CLAUDE_CONFIG_DIR`, else `HOME/.claude`), Codex's `sessions/` and `archived_sessions/` (under
-/// `$CODEX_HOME`, else `HOME/.codex`) and Gemini's `tmp/` (under `$GEMINI_CLI_HOME/.gemini`, else `HOME/.gemini`).
-/// Only the user reads them, through the hub's past sessions; no indexer and no record reaches them.
-pub fn cli_session_dirs(
-    b: &saman::Blocking,
-    home: &Path,
-    var: impl Fn(&str) -> Option<String>,
-) -> Vec<PathBuf> {
-    let dir = |v: &str| var(v).filter(|s| !s.is_empty()).map(PathBuf::from);
-    let claude = dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
-    let codex = dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
-    let gemini = dir("GEMINI_CLI_HOME")
-        .map(|h| h.join(".gemini"))
-        .unwrap_or_else(|| home.join(".gemini"));
-    [
-        claude.join("projects"),
-        codex.join("sessions"),
-        codex.join("archived_sessions"),
-        gemini.join("tmp"),
-    ]
-    .into_iter()
-    .map(|p| resolve(b, &p).unwrap_or(p))
-    .collect()
 }
 
 impl DenyList {
@@ -2953,9 +2929,14 @@ mod tests {
             h.file(b, ".codex/sessions/2026/11/03/rollout-x.jsonl");
             h.file(b, ".gemini/tmp/ab12/chats/session-x.jsonl");
             h.file(b, ".claude/settings.json");
+            h.file(b, ".claude/sessions/123.json");
+            let kept = ".local/state/drgnx/hub/agent-files/S1/claude-project/A.jsonl";
+            h.file(b, kept);
             let list = h.load(b);
             for p in [
                 claude.as_str(),
+                ".claude/sessions/123.json",
+                kept,
                 ".codex/sessions/2026/11/03/rollout-x.jsonl",
                 ".gemini/tmp/ab12/chats/session-x.jsonl",
             ] {

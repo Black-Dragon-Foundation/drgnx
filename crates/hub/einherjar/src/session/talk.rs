@@ -17,7 +17,6 @@ use runstav::methods::agent_talk::{
     PageParams, Talk, TalkBlock, TalkSource, TalkTail,
 };
 use runstav::methods::agents::{Entry, EntryType};
-use runstav::methods::past::PastProvider;
 use runstav::wire::Error;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -340,6 +339,48 @@ fn inside(folder: &Folder, entries: &[Entry], id: u64) -> Option<Inside> {
 
 impl Session {
     /// What stands below the last block: what waits on the user, what the turn does now and the queue.
+    /// What the conversation had in its terminal before it went on here, written once, before its first message: each
+    /// entry marked `before`, then the line that says so, with when it went on. A program that replayed the
+    /// conversation when it loaded it has those entries already: only the line is added.
+    pub(crate) fn earlier(self: &std::sync::Arc<Self>, earlier: Vec<Entry>, left_out: bool) {
+        {
+            let mut st = super::plock(&self.state);
+            let replayed = st
+                .entries
+                .iter()
+                .any(|e| matches!(e.kind, EntryType::User | EntryType::Agent));
+            let line = Entry {
+                kind: EntryType::Notice,
+                rest: [
+                    ("text".to_owned(), "From a terminal. It goes on here".into()),
+                    ("at".to_owned(), (super::now_ms() as f64 / 1000.0).into()),
+                ]
+                .into_iter()
+                .collect(),
+            };
+            let earlier = earlier.into_iter().filter(|_| !replayed).map(|mut e| {
+                e.rest.insert("before".into(), true.into());
+                e
+            });
+            let lost = left_out.then(|| Entry {
+                kind: EntryType::Notice,
+                rest: [(
+                    "text".to_owned(),
+                    "Old subagents cannot be woken here: their files are too large to copy.".into(),
+                )]
+                .into_iter()
+                .collect(),
+            });
+            for e in earlier.chain([line]).chain(lost) {
+                st.entries.push(e);
+                let i = st.entries.len() - 1;
+                st.touch(i);
+            }
+        }
+        self.flush_transcript();
+        self.changed();
+    }
+
     fn talk_tail(&self) -> TalkTail {
         let facts = self.row_facts();
         let queue = self
@@ -606,7 +647,7 @@ fn read_saved(
 /// The past session ID of the CLI P: KEPT while it is what the file holds, else read now.
 async fn read_past(
     f: &dyn Host,
-    (p, id): (PastProvider, String),
+    (p, id): (crate::past::Provider, String),
     kept: Option<Arc<Saved>>,
 ) -> Result<Stored, Error> {
     let (file, cwd) = crate::past::talk_file(f, p, id).await?;

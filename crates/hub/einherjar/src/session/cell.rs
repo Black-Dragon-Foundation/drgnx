@@ -966,7 +966,10 @@ impl SessionCell {
                 life::Life::LaunchFailed { why: life::LaunchFail::ProfileGone { name }, .. } => {
                     Some(format!("no agent profile {name:?}"))
                 }
-                life::Life::LaunchFailed { why: life::LaunchFail::Refused { why }, .. } => Some(why.clone()),
+                life::Life::LaunchFailed {
+                    why: life::LaunchFail::Refused { why } | life::LaunchFail::CopyGone { why },
+                    ..
+                } => Some(why.clone()),
                 _ => exit.map(|e| e.stderr_tail.clone()).filter(|s| !s.is_empty()),
             },
             "since": row.since as f64 / 1000.0,

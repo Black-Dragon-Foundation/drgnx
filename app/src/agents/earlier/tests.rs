@@ -20,7 +20,7 @@ fn ours(session: &str, name: Option<&str>, at: f64, lives: bool) -> Conversation
 
 fn hit(id: &str, updated: &str, live: Option<&str>) -> PastHit {
     let made = json!({ "snippet": "", "session": {
-        "provider": "codex", "id": id, "title": "the port", "updated": updated, "turns": 2, "live": live,
+        "program": { "word": "codex", "name": "Codex", "sign": "X" }, "id": id, "title": "the port", "updated": updated, "turns": 2, "live": live,
     } });
     serde_json::from_value(made).expect("a hit")
 }

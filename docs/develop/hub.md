@@ -3002,11 +3002,34 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
   minni has never heard of (`Reader::unknown`; the types skipped on purpose are `minni::known_skipped`) is 20% or more over at
   least 10 lines (the `session` table's `lines` and `unknown` columns); the doctor's `past-sessions` check shows it. An
   index made before those columns is dropped and read again (it is a cache). `agents/history/search` answers the hits (title matches first, then FTS, 50 at most; with an empty query every session, the newest first; not one that a session of drgnx has as its own conversation and that does not run now, as that one is in `agents/conversation/list`); `rescan` scans now. `agents/talk/open` with the session `claude:ID` or `codex:ID` reads one as a conversation ([agents-panel.md](agents-panel.md)).
-- **Resume**: `agents/history/resume {provider, id, route}` checks the file (`checked_file`: a regular file, its true
-  name under the root), records a `Grant` for the new session id and starts the session on the provider's profile with
-  `Attach::Resume(ID)`. The sandbox (`resume_grant`) then puts the file where the CLI looks under the jail's empty
-  session folder: route `copy` copies it (0600; Claude's `subagents/` too), route `original` binds that one file
-  read-write over an empty stand-in. All five methods are class `user` only.
+- **The programs**: `minni::Program` is the one form of a program whose conversations the hub reads (word, name, sign,
+  its own service, its folder, its terminal command, its lines), one file for each, in the table `minni::PROGRAMS`.
+- **Resume**: `agents/history/resume {program, id, folder?, yes?, profile?}` checks the file (`checked_file`: a
+  regular file, its true name under the root), copies it for the new session id (0600; Claude's `subagents/` too) and
+  starts the session on the program's profile with `Attach::Copy(ID)`: a fork, so the copy has an id of its own, else
+  a resume. A fork that fails is an error, never a new conversation. The CLI's file is never written.
+- **Who reads it**: with no `yes` it starts only on a profile with the program's own sign-in, and only when every
+  service that the file names is that one. In every other case, also when the file names none, it starts nothing and
+  answers `needs_yes {from, to, profile}`. The yes is the same call with `yes {profile, to}`, compared again then.
+- **No second row**: the session's row keeps `meta.from {program, id, mark}` (the bytes copied). The original is left
+  out of `search` while its file has that length; when the terminal wrote more, or the copy is gone, it is listed.
+- All five methods are class `user` only, and `search`, `open` and `agents/conversation/list` are never for a program
+  that an agent started (they give titles and text). Such a program also gets no row of a session that went on from a
+  terminal (`agents/list`, `agents/rows`) and is refused `agents/get`, `slice`, `entries/subscribe`, `tool-input`,
+  `tool-output`, `background-output` and `history/fork` of it.
+- **The copy** (`dromi::keep_past`) is made one time, by the hub at `resume`, in `<state>/hub/agent-files/SID`: first in
+  `SID.part`, each file written to the disk, then renamed. No later launch looks at the original; each one binds this
+  folder where the CLI looks (`bind_kept`), also after a restart of the hub, and needs the full sandbox tier. It is
+  removed by a start that fails and by "Delete" of the conversation, and by nothing else: the hub's start removes only
+  `.part` folders, so a folder with no row of the store stays. The session's `meta.copy` is the copy's file; when that
+  file is gone, a resume ends in `LaunchFail::CopyGone` with no retry and no new conversation, and `search` lists the
+  original again.
+- **The files of the temporary folder** (`dromi::keep_scratch`): what a session's program wrote in its scratch stand-ins
+  (`claude-project`, `login/sessions`), also a copy that an older release made there, is copied into its
+  `agent-files/SID` the same way, for every session with a row: at the hub's start, beside the restore of the rows,
+  and before each launch of that session. No link is followed and nothing else of `login/` is taken. A session whose
+  sandbox still runs is left to its next launch. A copy that fails stops nothing: it leaves `agent-files/SID.failed`,
+  which `drgnx doctor` names.
 - **Off**: with `agents.history` off every method but subscribe refuses, nothing is read, and `history.db` is
   deleted.
 
@@ -6422,7 +6445,9 @@ reads the queue (running jobs and their slots and reservations, waiting jobs and
 and `Queue::graph_tick` (after every `tick`) turns each appearing or vanishing edge into an `Event`, written to
 `graph_event` and never held in memory. `graph::at_db(c, t, max_rows)` replays the rows up to `t` one by one and holds
 the live edge set only, so its memory is the graph's, not the table's: `Kept::graph` is the graph the events leave (the
-baseline after a restart), and `Queue::graph_at(Some(t))` replays on the store thread, which every write waits for, so
+baseline after a restart). The queue holds that graph in two parts: the jobs' (built only when `graph_facts` changed) and
+each machine's disk items (compared only for a machine that `DiskRegister::take_changed` names, so a look with no
+change reads no item; `graph::with_stored` puts the parts together when the whole is asked). `Queue::graph_at(Some(t))` replays on the store thread, which every write waits for, so
 more than `REPLAY_MAX_ROWS` rows up to `t` is refused. `Prune` drops events older than 14 days, step by step, and moves the edges true at the cut to one second before it, so a replay
 stays right. A slot's number stays with its job while the job runs on that runner: `graph::slots` reads it from the last graph
 (so also after a restart), and a new job takes the lowest free number. A job that comes or goes so writes its own edges only.

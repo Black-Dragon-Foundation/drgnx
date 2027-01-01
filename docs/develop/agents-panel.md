@@ -10,7 +10,11 @@ A row is **not kept**. `einherjar::agents_list` makes it when it is asked:
 
 - from the session's cell when the hub holds one (the cell owns a live session's state);
 - else from its row in `asession` (`runtime.db`), which a restart reads;
-- from `stjorn::outside::Bound` for an agent of another program.
+- from `stjorn::outside::Bound` for an agent of another program, and from the notes that the programs themselves write of
+  the sessions they run (`einherjar::running`, read at each question). A connected agent whose process is a noted one, or
+  runs below it, is that one row, with the id `WORD:SESSION`. With `agents.history` off no note is read. The hub watches
+  the folders of the notes and the end of each noted process, and tells the store only when the sessions or what they do
+  changed.
 
 The bus store `agents` (a `straumr::Volatile`) only says which ids changed. Its writers are the session's cell (at its
 publish, and at its end), `agents/forget`, `agents/conversation/delete` and the attach and detach of an outside agent.
@@ -22,10 +26,11 @@ All of these are for the class `user` only.
 
 | Method | What it does |
 |---|---|
-| `agents/rows {project?, ids?}` | `{instance, version, project?, rows, others}`. `project` is a folder. `others` counts, for each other project, the agents that need you |
+| `agents/rows {project?, ids?}` | `{instance, version, project?, rows, others, unwatched?}`. `unwatched`: a folder of a program could not be watched, so the sessions in terminals may not change by themselves. `project` is a folder. `others` counts, for each other project, the agents that need you |
 | `agents/profiles {project?}` | the profiles, each with its `word` and `sign` and `installed`. No program is started. With `project`, a folder, also `folders`: that folder first, then the worktrees of its repository, each with its `branch`; the `last` of them, and the `default` profile, are those of the last agent that you started in the project |
 | `agents/forget {session}` | an ended session's row leaves the list. Refused for a session that has not ended |
 | `agents/conversation/list {project?, none?}` | the saved conversations, the newest first, at most 1000, with the total `count`. Each has the `name`, `number` and `sign` of its row, when it has one. `none` gives those with no stored row |
+| `agents/ended {project?, query?, limit?, cursor?}` | the ended conversations of drgnx and of the other programs in one order, the newest first, in pages: `{conversations, count, by_program, next?, off?, unread}`. One that a program started (`claude -p`, an SDK) is in the list with `by_program` and not in `count`. One that runs in a terminal now has not ended. `unread` names a program whose files were not all understood, with its own command. For the user alone |
 | `agents/conversation/delete {sessions \| project \| all, count}` | the one end of a conversation. When the number is not `count`, nothing is deleted and the error's data is `{kind: "count-changed", count}` |
 | `agents/conversation/clean {apply?, count?}` | takes the text of private files out of the conversations saved before the hub did this ([hub.md](hub.md), "Saved conversations of agents"). Without `apply` nothing is written: `{files: [{session, name?, steps, private}], count, unreadable, applied: false}`. With `apply: true`, `count` must be the number that the answer without it gave, else the error's data is `{kind: "count-changed", count}`. Each file is written with a temporary file and a rename; no file is deleted, and a file that cannot be read is left as it is. Command: `drgnx transcripts clean [--apply --count N]` |
 
@@ -35,8 +40,9 @@ answer has left the list.
 ### A row
 
 `id`, `name` ("Claude", "Claude 2"), `sign` (one or two letters), `number`, `project`, `folder`, `branch?`, `task?`,
-`life`, `holds`, `turn`, `working`, `since`, `doing?`, `waiting_on?`, `files`, `requests`, `queue`, `parent?`, `outside`,
-`needs_you`.
+`life`, `holds`, `turn`, `working`, `since`, `doing?`, `waiting_on?`, `files`, `requests`, `queue`, `parent?`, `title?`,
+`program?`, `needs_you`. The `life` of another program's agent is `outside {at: terminal | background, now: works | waits
+| ready | unknown}`. A program that an agent started gets no row that names its `program`.
 
 - `life.state`: `starting`, `live`, `changes {swap}`, `starts-again {attempt, of}`, `closed {why}`,
   `program-ended {code, last}`, `did-not-start {why}`, `ended {reason}`.
@@ -79,7 +85,8 @@ that no view holds.
 
 The session `claude:ID` or `codex:ID` is a past session of Claude Code or Codex, which `agents/history/search` lists (all of
 them when `query` is empty). Its conversation is read from the program's own file, which is not changed, for the user
-only. A step on a private file has no text there either. `agents/history/resume` goes on with a copy of it.
+only. A step on a private file has no text there either. `agents/history/resume` goes on with a copy of it; when another
+service would read it, the panel asks first (`agent.go-on-yes`).
 
 | Method | What it does |
 |---|---|
@@ -130,7 +137,9 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 
 - The numbers of a session's turns go on over a restart of the hub (its row keeps the last one).
 - The memory of answered permission requests is per process.
-- An outside agent has no time, no steps and no holds: the hub knows its kind, project and folder.
+- An outside agent has no steps and no holds: the hub knows its kind, project and folder, and for a noted session what
+  it does and its title.
+- The panel does not yet say when a folder of notes cannot be watched.
 - A question has no reason text: the card says only that it is outside the agent's grant.
 - `agents/send` and `agents/start` take text only: the hub cannot take an attachment, so the message field has no button for
   one.

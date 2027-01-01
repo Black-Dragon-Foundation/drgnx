@@ -256,6 +256,7 @@ pub fn report(
         ),
         "packs": packs_section(b, env),
         "commands": commands_section(b, env),
+        "agent_files": agent_files_section(b, env),
         "debug_adapters": debug_adapters_section(b, env, &languages),
         "servers": servers_section(&languages, meminfo(b)),
         // the agent kit in your user files and in the folder doctor runs in (`ratatoskr agents setup`)
@@ -537,6 +538,27 @@ fn derived_nocow(b: &saman::Blocking, env: &Env, stores: &Stores) -> Vec<Value> 
         }
     }
     out
+}
+
+/// The sessions whose conversation files could not be kept ([`dromi::not_kept`]): one line each.
+fn agent_files_section(b: &saman::Blocking, env: &Env) -> Value {
+    let all = paths::state_dir(env).join("hub").join("agent-files");
+    let mut warnings: Vec<String> = eitri::fs::read_dir(b, &all)
+        .into_iter()
+        .flat_map(|rd| rd.flatten())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "failed"))
+        .map(|e| {
+            let sid = e.path().file_stem().map(|s| s.to_string_lossy().into_owned());
+            let why = eitri::fs::read_to_string(b, e.path()).unwrap_or_default();
+            format!(
+                "agents: the conversation of session {} is only in the temporary folder, which a restart of the computer \
+                 empties: {why}",
+                sid.unwrap_or_default()
+            )
+        })
+        .collect();
+    warnings.sort();
+    json!({ "warnings": warnings })
 }
 
 /// The store section's facts that live in files, and its warnings: the WAL's size, the newest dated copy, the
@@ -1299,6 +1321,13 @@ fn text(v: &Value, sandbox: &Check) -> String {
     out.push_str(&deny_list_line(&v["deny_list"]));
     out.push_str(&watch_lines(&v["watch"]));
     for l in v["commands"]["warnings"].as_array().into_iter().flatten() {
+        out.push_str(&format!("\n{}", t(l)));
+    }
+    for l in v["agent_files"]["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         out.push_str(&format!("\n{}", t(l)));
     }
     if let Some(line) = v["editor"]["line"].as_str() {

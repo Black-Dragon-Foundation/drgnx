@@ -20,6 +20,7 @@ use std::time::Duration;
 
 mod args;
 mod detect;
+mod kept;
 pub mod launch;
 mod net_cell;
 mod resumed;
@@ -30,6 +31,7 @@ pub use args::SandboxCheckArgs;
 #[cfg(feature = "test-hooks")]
 pub use args::SandboxRunArgs;
 pub use detect::{detect, pick, refusal, setup_at};
+pub use kept::{keep_scratch, not_kept, running_commands};
 pub use net_cell::NetCell;
 pub use resumed::{Grant, checked_file};
 pub use scratch::{scratch_dir, scratch_path};
@@ -1241,155 +1243,238 @@ fn login_grants(
     scratch: &Path,
     target: gleipnir::Target,
 ) -> Result<LoginGrants, Refusal> {
-    let mut g = login_grants_base(b, dir, shape, scratch, target)?;
-    if let Some(r) = &shape.resume {
-        resume_grant(b, r, dir, shape, scratch, target, &mut g).map_err(|e| Refusal {
+    // a session that went on from a conversation of a terminal has its copy, made at the start ([`keep_past`]) and
+    // bound by [`bind_kept`]: no launch looks at your file again
+    if let Some(r) = &shape.resume
+        && target != gleipnir::Target::LinuxBwrap
+    {
+        return Err(Refusal {
             rule: Rule::Setup,
             path: Some(r.file.clone()),
-            message: e.message().to_owned(),
-        })?;
+            message: COPY_NEEDS_FULL.to_owned(),
+        });
     }
-    Ok(g)
+    login_grants_base(b, dir, shape, scratch, target)
 }
 
-/// A resumed past session's file in its jail (`agents::past`): where the CLI looks for it under its login dir DIR
-/// (Claude: its project folder for the cwd; Codex: `sessions/YYYY/MM/DD`), in the folder of
-/// the session's own bound there.  `copy`: a copy of that one file (Claude's subagent files too) made there.
-/// `original`: that one file bound read-write at that place, over an empty one, and nothing beside it; without a
-/// mount namespace, that one path writable (where it is where the CLI looks).
-fn resume_grant(
-    b: &saman::Blocking,
-    r: &Grant,
-    dir: &Path,
-    shape: &SessionShape,
+const COPY_NEEDS_FULL: &str = "going on with a conversation of a terminal needs the full sandbox tier: resume it in a terminal";
+/// The folders of a session's own that stand in a CLI's login dir, as they are named in its scratch and in its kept
+/// folder: Claude's project folder, Codex's sessions.
+const CLAUDE_OWN: &str = "claude-project";
+const CODEX_OWN: &str = "login/sessions";
+
+/// The folder of a session's SCRATCH (or kept folder) that a past session's FILE (under the CLI's ROOT) goes in, and
+/// its place there (Claude: its project folder; Codex: `sessions/YYYY/MM/DD`).
+fn copy_place(
+    provider: minni::Provider,
+    root: &Path,
+    file: &Path,
     scratch: &Path,
-    target: gleipnir::Target,
-    g: &mut LoginGrants,
-) -> villa::Result<()> {
-    use runstav::methods::past::PastRoute;
-    let real_dir = eitri::fs::canonicalize(b, dir)
-        .map_err(|e| villa::Error::invalid(format!("{}: {e}", dir.display())))?;
-    let root = eitri::fs::canonicalize(b, &r.root)
-        .map_err(|e| villa::Error::invalid(format!("{}: {e}", r.root.display())))?;
-    if real_dir != root {
-        return Err(villa::Error::invalid(
-            "the session's CLI folder is not the one the past session is in",
-        ));
-    }
-    let file = checked_file(b, &root, &r.file)?;
+) -> villa::Result<(PathBuf, PathBuf)> {
     let name = file
         .file_name()
-        .ok_or_else(|| villa::Error::invalid("no file name"))?
-        .to_owned();
-    // where the CLI looks (REAL, under the login dir) and the session's own folder bound there (OWN)
-    let (real, own, rel): (PathBuf, PathBuf, PathBuf) = match r.provider {
-        minni::Provider::Claude => {
-            let project = las::claude_project(dir, &shape.cwd).ok_or_else(|| {
-                villa::Error::invalid("the session's cwd has no Claude project folder")
-            })?;
-            (
-                project,
-                scratch.join("claude-project"),
-                PathBuf::from(&name),
-            )
-        }
-        minni::Provider::Codex => {
-            let under = file
-                .strip_prefix(root.join("sessions"))
-                .map(Path::to_path_buf);
-            let rel = match under {
-                Ok(p) => p,
-                // an archived one goes where its date says: rollout-YYYY-MM-DDT…
-                Err(_) => {
-                    let n = name.to_string_lossy();
-                    let d = n
-                        .strip_prefix("rollout-")
-                        .and_then(|t| t.get(..10))
-                        .ok_or_else(|| villa::Error::invalid("not a rollout file"))?;
-                    let mut parts = d.split('-');
-                    let (y, m, day) = (parts.next(), parts.next(), parts.next());
-                    let (Some(y), Some(m), Some(day)) = (y, m, day) else {
-                        return Err(villa::Error::invalid("not a rollout file"));
-                    };
-                    PathBuf::from(y).join(m).join(day).join(&name)
-                }
-            };
-            (
-                dir.join("sessions"),
-                scratch.join("login").join("sessions"),
-                rel,
-            )
-        }
+        .ok_or_else(|| villa::Error::invalid("no file name"))?;
+    if provider == minni::Provider::Claude {
+        return Ok((scratch.join(CLAUDE_OWN), PathBuf::from(name)));
+    }
+    let own = scratch.join(CODEX_OWN);
+    if let Ok(rel) = file.strip_prefix(root.join("sessions")) {
+        return Ok((own, rel.to_path_buf()));
+    }
+    // an archived one goes where its date says: rollout-YYYY-MM-DDT…
+    let not = || villa::Error::invalid("not a rollout file");
+    let n = name.to_string_lossy();
+    let d = n.strip_prefix("rollout-").and_then(|t| t.get(..10));
+    let mut parts = d.ok_or_else(not)?.split('-');
+    let (Some(y), Some(m), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(not());
     };
-    let bwrap = target == gleipnir::Target::LinuxBwrap;
-    let made = |p: &Path| -> villa::Result<()> {
-        if let Some(parent) = p.parent() {
-            paths::private_dir(b, parent)
-                .map_err(|e| villa::Error::invalid(format!("{}: {e}", parent.display())))?;
-        }
-        Ok(())
+    Ok((own, PathBuf::from(y).join(m).join(day).join(name)))
+}
+
+/// Where the program's files of session SID are kept under the hub's folder HUB (`<state>/hub`), when it went on from a
+/// past conversation. They are the user's data: a restart of the computer keeps them, and only "Delete" of the
+/// conversation takes them away.
+pub fn kept_dir(hub: &Path, sid: &str) -> PathBuf {
+    hub.join("agent-files").join(sid)
+}
+
+/// The copy of the past session of R (Claude's subagent files too) made in KEPT, and where its file is there. It is
+/// made one time: a KEPT that is there is the session's own conversation by now and is never written. It is made in
+/// `KEPT.part`, each file written to the disk, then renamed, so KEPT is the whole copy or nothing.
+///
+/// Where the disk cannot clone, subagent files of more than [`SUBAGENTS_MAX`] bytes in all are left out.
+pub fn keep_past(b: &saman::Blocking, r: &Grant, kept: &Path) -> villa::Result<Copied> {
+    let failed = |p: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", p.display()));
+    let root = eitri::fs::canonicalize(b, &r.root).map_err(|e| failed(&r.root, e))?;
+    let file = checked_file(b, &root, &r.file)?;
+    let mut part = kept.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let (own, rel) = copy_place(r.provider, &root, &file, &part)?;
+    let (kept_own, _) = copy_place(r.provider, &root, &file, kept)?;
+    let at = kept_own.join(&rel);
+    let marked = |at: PathBuf, left_out: bool| {
+        let mark = eitri::fs::metadata(b, &at)
+            .map_err(|e| failed(&at, e))?
+            .len();
+        Ok(Copied { at, mark, left_out })
     };
-    match r.route {
-        PastRoute::Copy => {
-            if !bwrap {
-                return Err(villa::Error::invalid(
-                    "resuming on a copy needs the full sandbox tier: resume in the original file, or in a terminal",
-                ));
+    if eitri::fs::present(b, kept) {
+        return marked(at, false);
+    }
+    if let Err(e) = eitri::fs::remove_dir_all(b, &part)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(failed(&part, e));
+    }
+    let copied = || -> villa::Result<bool> {
+        let made = |p: &Path| -> villa::Result<()> {
+            match p.parent() {
+                Some(parent) => paths::private_dir(b, parent).map_err(|e| failed(parent, e)),
+                None => Ok(()),
             }
-            let to = own.join(&rel);
-            made(&to).map_err(|e| villa::Error::invalid(e.to_string()))?;
-            copy_private(b, &file, &to)?;
-            if r.provider == minni::Provider::Claude
-                && let Some(stem) = file.file_stem()
-            {
-                let subs = file.with_file_name(stem).join("subagents");
-                if let Ok(rd) = eitri::fs::read_dir(b, &subs) {
-                    let into = own.join(stem).join("subagents");
-                    for e in rd.flatten() {
-                        if e.file_type().is_ok_and(|t| t.is_file()) {
-                            made(&into.join(e.file_name()))
-                                .map_err(|e| villa::Error::invalid(e.to_string()))?;
-                            copy_private(b, &e.path(), &into.join(e.file_name()))?;
-                        }
-                    }
+        };
+        let to = own.join(&rel);
+        made(&to)?;
+        let cloned = copy_private(b, &file, &to)?;
+        let mut left_out = false;
+        if r.provider == minni::Provider::Claude
+            && let Some(stem) = file.file_stem()
+            && let Ok(rd) = eitri::fs::read_dir(b, file.with_file_name(stem).join("subagents"))
+        {
+            let into = own.join(stem).join("subagents");
+            let files: Vec<_> = rd
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .collect();
+            let bytes: u64 = files
+                .iter()
+                .filter_map(|e| eitri::fs::symlink_metadata(b, e.path()).ok())
+                .map(|m| m.len())
+                .sum();
+            left_out = !cloned && bytes > SUBAGENTS_MAX;
+            if !left_out {
+                for e in &files {
+                    made(&into.join(e.file_name()))?;
+                    copy_private(b, &e.path(), &into.join(e.file_name()))?;
                 }
             }
         }
-        PastRoute::Original => {
-            if bwrap {
-                let stand_in = own.join(&rel);
-                made(&stand_in).map_err(|e| villa::Error::invalid(e.to_string()))?;
-                eitri::fs::append(b, &stand_in, true)
-                    .map_err(|e| villa::Error::io(format!("{}: {e}", stand_in.display())))?;
-                g.binds.push(gleipnir::Bind {
-                    mode: gleipnir::Mode::Rw,
-                    source: file,
-                    dest: real.join(&rel),
-                });
-            } else if real.join(&rel) == file {
-                g.write.push(file);
-            } else {
-                return Err(villa::Error::invalid(
-                    "that file is not where the CLI looks for it: resume on a copy, or in a terminal",
-                ));
-            }
+        eitri::fs::rename(b, &part, kept).map_err(|e| failed(kept, e))?;
+        Ok(left_out)
+    };
+    let done = copied();
+    if done.is_err()
+        && let Err(e) = eitri::fs::remove_dir_all(b, &part)
+    {
+        tracing::warn!("a copy that was cut off stays until the next start: {e}");
+    }
+    done.and_then(|left_out| marked(at, left_out))
+}
+
+/// What [`keep_past`] made.
+pub struct Copied {
+    /// The conversation's own file in the copy.
+    pub at: PathBuf,
+    /// What was copied: the bytes of that file.
+    pub mark: u64,
+    /// The subagent files were too large for a copy: old subagents cannot be woken.
+    pub left_out: bool,
+}
+
+const SUBAGENTS_MAX: u64 = 200 * 1024 * 1024;
+
+/// A session with a kept folder ([`keep_past`]) finds its own files where its CLI looks, in place of what its scratch
+/// would show there.
+fn bind_kept(
+    b: &saman::Blocking,
+    kept: &Path,
+    dir: &Path,
+    cwd: &Path,
+    target: gleipnir::Target,
+    binds: &mut Vec<gleipnir::Bind>,
+) -> Result<(), Refusal> {
+    if !eitri::fs::is_dir(b, kept) {
+        return Ok(());
+    }
+    if target != gleipnir::Target::LinuxBwrap {
+        if eitri::fs::present(b, kept.join(kept::RESCUED)) {
+            return Ok(());
         }
+        return Err(Refusal {
+            rule: Rule::Setup,
+            path: Some(kept.to_path_buf()),
+            message: COPY_NEEDS_FULL.into(),
+        });
+    }
+    let places = [
+        (CLAUDE_OWN, las::claude_project(dir, cwd)),
+        (CODEX_OWN, Some(dir.join("sessions"))),
+    ];
+    for (own, dest) in places {
+        let source = kept.join(own);
+        let Some(dest) = dest.filter(|_| eitri::fs::is_dir(b, &source)) else {
+            continue;
+        };
+        paths::private_dir(b, &dest).map_err(|e| Refusal {
+            rule: Rule::Setup,
+            path: Some(dest.clone()),
+            message: format!("{}: {e}", dest.display()),
+        })?;
+        binds.retain(|x| x.dest != dest);
+        binds.push(gleipnir::Bind {
+            mode: gleipnir::Mode::Rw,
+            source,
+            dest,
+        });
     }
     Ok(())
 }
 
-/// FROM copied to TO (made with mode 0600, never through a link).
-fn copy_private(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
-    use std::io::Read as _;
+/// FROM copied to TO (mode 0600, never through a link), never whole in memory: where the disk can clone, it does,
+/// else in pieces. A line file goes only to its last whole line, as it was when the copy began. Whether it was cloned.
+fn copy_private(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<bool> {
+    use std::io::{Read as _, Seek as _};
+    let failed = |p: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", p.display()));
     let mut src = eitri::open_read(b, from)
         .map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
-    let mut bytes = Vec::new();
-    src.read_to_end(&mut bytes)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
-    eitri::replace_file_mode(b, to, &bytes, 0o600)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))
+    let mut len = src.metadata().map_err(|e| failed(from, e))?.len();
+    if from.extension().is_some_and(|x| x == "jsonl") {
+        len = line_end(&mut src, len).map_err(|e| failed(from, e))?;
+        src.rewind().map_err(|e| failed(from, e))?;
+    }
+    let mut dst = eitri::create_exclusive(b, to, 0o600)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
+    #[cfg(target_os = "linux")]
+    let cloned = rustix::fs::ioctl_ficlone(&dst, &src).is_ok();
+    #[cfg(not(target_os = "linux"))]
+    let cloned = false;
+    if cloned {
+        dst.set_len(len).map_err(|e| failed(to, e))?;
+    } else {
+        std::io::copy(&mut (&mut src).take(len), &mut dst).map_err(|e| failed(to, e))?;
+    }
+    eitri::sync::file(b, &dst).map_err(|e| failed(to, e))?;
+    Ok(cloned)
 }
 
+/// The place after the last newline in the first LEN bytes of F; 0 with none.
+fn line_end(f: &mut (impl std::io::Read + std::io::Seek), len: u64) -> std::io::Result<u64> {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut end = len;
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let piece = &mut buf[..(end - start) as usize];
+        f.seek(std::io::SeekFrom::Start(start))?;
+        f.read_exact(piece)?;
+        if let Some(i) = piece.iter().rposition(|c| *c == b'\n') {
+            return Ok(start + i as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
+}
 /// The bind of the user's own Kimi Code sign-in (`HOME/.kimi-code/credentials`, the one folder of the real home that the
 /// session sees) read-write at DEST, its place in the session's own home (the CLI refreshes its token in place). HOME
 /// is the user's, as the process has it; a missing or empty HOME, a missing folder or a link is refused with the reason.
@@ -1731,6 +1816,14 @@ pub fn session_spec(
         read.extend(g.read);
         write.extend(g.write);
         login_binds = g.binds;
+        let kept = kept_dir(&paths::state_dir(env).join("hub"), &shape.sid);
+        // what an earlier launch left in the temporary folder; no program of this session runs now
+        if target == gleipnir::Target::LinuxBwrap
+            && let Err(e) = keep_scratch(b3, env, &shape.sid, &[])
+        {
+            tracing::warn!(sid = shape.sid, "not kept before this launch: {e}");
+        }
+        bind_kept(b3, &kept, dir, &shape.cwd, target, &mut login_binds)?;
     }
     write.extend(plan.own_home.clone());
     let path = env

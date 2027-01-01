@@ -357,6 +357,97 @@ pub fn diff(old: &Graph, new: &Graph, now: u64) -> Vec<Event> {
     out
 }
 
+// The queue keeps the graph in two parts: the jobs' (tens of edges, built when a job changes) and the disk items'
+// (thousands, kept as each machine's sorted ids, compared when that machine's items change). Together they are the
+// graph of [`build`], and their events together are those of [`diff`].
+
+/// Each machine's disk items, sorted.
+pub type Stored = BTreeMap<String, Vec<String>>;
+
+/// The edge that says ITEM is on RUNNER.
+fn stored_edge(item: &str, runner: &str) -> Edge {
+    Edge {
+        from: node(Kind::DiskItem, item),
+        to: node(Kind::Runner, runner),
+        rel: Rel::StoredOn,
+        note: String::new(),
+    }
+}
+
+/// The events for the disk items of RUNNER that went or came between OLD and NEW, both sorted with no item twice.
+pub fn stored_diff(runner: &str, old: &[String], new: &[String], now: u64) -> Vec<Event> {
+    let (mut a, mut b) = (0, 0);
+    let mut out = vec![];
+    let mut say = |add: bool, item: &str| {
+        out.push(Event {
+            at: now,
+            add,
+            edge: stored_edge(item, runner),
+        });
+    };
+    loop {
+        match (old.get(a), new.get(b)) {
+            (Some(x), Some(y)) if x == y => (a, b) = (a + 1, b + 1),
+            (Some(x), Some(y)) if x < y => {
+                say(false, x);
+                a += 1;
+            }
+            (_, Some(y)) => {
+                say(true, y);
+                b += 1;
+            }
+            (Some(x), None) => {
+                say(false, x);
+                a += 1;
+            }
+            (None, None) => return out,
+        }
+    }
+}
+
+/// EVENTS of both parts in [`diff`]'s order: what went before what came, each in the order of the edges.
+pub fn in_diff_order(events: &mut [Event]) {
+    events.sort_by(|a, b| (a.add, &a.edge).cmp(&(b.add, &b.edge)));
+}
+
+/// The whole graph: JOBS with the edge of each item of STORED.
+pub fn with_stored(jobs: &Graph, stored: &Stored) -> Graph {
+    let mut g = jobs.clone();
+    for (item, runner) in stored
+        .iter()
+        .flat_map(|(r, items)| items.iter().map(move |i| (i, r)))
+    {
+        g.add(
+            (Kind::DiskItem, item),
+            (Kind::Runner, runner),
+            Rel::StoredOn,
+            "",
+        );
+    }
+    g
+}
+
+/// [`with_stored`] undone: the jobs' part of WHOLE, and its disk items.
+pub fn split(whole: Graph) -> (Graph, Stored) {
+    let (item, runner) = (node(Kind::DiskItem, ""), node(Kind::Runner, ""));
+    let mut stored = Stored::new();
+    let mut jobs = Graph::default();
+    for e in whole.edges {
+        let found = (e.rel == Rel::StoredOn)
+            .then(|| Some((e.from.strip_prefix(&item)?, e.to.strip_prefix(&runner)?)))
+            .flatten();
+        match found {
+            Some((i, r)) => stored.entry(r.to_owned()).or_default().push(i.to_owned()),
+            None => {
+                jobs.edges.insert(e);
+            }
+        }
+    }
+    jobs.settle();
+    stored.values_mut().for_each(|items| items.sort());
+    (jobs, stored)
+}
+
 impl Graph {
     /// EV applied to the edge set: an `add` puts its edge in, a `del` takes it out. Nodes follow in [`Graph::settle`], so
     /// a replay holds the live edges only, never a name that went.
@@ -742,6 +833,58 @@ mod tests {
         // c moved here from another runner, whose name begins as this one's
         let other = on(&[("c", "desk/2", 7), ("d", "desk", 1)]);
         assert_eq!(slots(&other, "desk", &["c", "d"]), [2, 1]);
+    }
+
+    /// [D] pure: the two parts give the events of the whole graph, in the same order, for random changes.
+    #[test]
+    fn two_parts_give_the_events_of_the_whole() {
+        let mut seed = 7u64;
+        let mut next = move |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        let mut made = || {
+            let mut f = Facts::default();
+            for j in 0..next(4) {
+                let job = format!("j{j}");
+                let runner = format!("r{}", next(2));
+                f.running
+                    .push(running(&job, &runner, 1 + next(3) as u32, 100 * next(3), 9));
+                f.uses.push((job, Kind::Cache, format!("c{}", next(3))));
+            }
+            for order in 0..next(2) {
+                f.evicting
+                    .push((format!("order:{order}"), format!("i{}", next(9))));
+            }
+            for i in 0..next(9) {
+                f.stored.push((format!("i{i}"), format!("r{}", next(2))));
+            }
+            f.stored.sort();
+            f.stored.dedup();
+            f
+        };
+        let parts = |f: &Facts| {
+            let mut jobs = f.clone();
+            jobs.stored.clear();
+            let mut stored = Stored::new();
+            for (item, runner) in &f.stored {
+                stored.entry(runner.clone()).or_default().push(item.clone());
+            }
+            (build(&jobs), stored)
+        };
+        for round in 0..500 {
+            let (old, new) = (made(), made());
+            let (was, is) = (parts(&old), parts(&new));
+            let mut events = diff(&was.0, &is.0, 1);
+            for runner in ["r0", "r1"] {
+                let of = |s: &Stored| s.get(runner).cloned().unwrap_or_default();
+                events.extend(stored_diff(runner, &of(&was.1), &of(&is.1), 1));
+            }
+            in_diff_order(&mut events);
+            assert_eq!(events, diff(&build(&old), &build(&new), 1), "{round}");
+            assert_eq!(with_stored(&is.0, &is.1), build(&new), "{round}");
+            assert_eq!(split(build(&new)), is, "{round}");
+        }
     }
 
     /// [D] pure

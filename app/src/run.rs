@@ -441,7 +441,7 @@ impl Desktop for ShellDesk<'_> {
             WindowAct::Uncopy => Ok(()),
             WindowAct::Activate(token) => backend.window_activate(window, token.as_deref()),
             // the turn makes it ([`Desktop::new_window`]): the app has to hear of it
-            WindowAct::NewWindow => Ok(()),
+            WindowAct::NewWindow | WindowAct::NewWindowOn(_) => Ok(()),
             WindowAct::DragTab => backend.drag_start(
                 window,
                 &[(crate::tiles::drag::MIME, b"tab")],

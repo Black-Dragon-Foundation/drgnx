@@ -582,7 +582,7 @@ impl App {
     }
 
     /// The list of the Agents panel of window OS gets the keys.
-    fn keys_to_agents(&mut self, os: u64) {
+    pub(crate) fn keys_to_agents(&mut self, os: u64) {
         let list = crate::agents::list::panel(os);
         self.docs.documents().want_list(os, &list);
     }

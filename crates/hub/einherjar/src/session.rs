@@ -722,6 +722,9 @@ struct Ident {
 pub enum Attach {
     New,
     Resume(String),
+    /// The conversation of a terminal, of which the session has a copy: a fork of it, so that the copy goes on under
+    /// an id of its own; an agent that cannot fork resumes it.
+    Copy(String),
     #[cfg_attr(
         not(test),
         allow(dead_code, reason = "made by the rewind and the fork")

@@ -11,6 +11,12 @@ mod fs;
 #[cfg(feature = "sync")]
 pub use fs::*;
 
+/// A Mac has no such trees: a read under them says "not there".
+#[cfg(feature = "sync")]
+pub const PROC_ROOT: &str = "/proc";
+#[cfg(feature = "sync")]
+pub const SYS_ROOT: &str = "/sys";
+
 use std::io;
 use std::os::unix::net::UnixStream;
 
@@ -25,6 +31,31 @@ pub const WATCHES_NET: bool = false;
 
 /// Whether a private copy of a tree is made by cloning each file (`clone_new`), so every file shares its blocks.
 pub const CLONES_BY_COPY: bool = true;
+
+/// A Mac's podman runs in a virtual machine: it has no mount namespace that the runner can ask.
+#[cfg(feature = "runner")]
+pub const PODMAN_MOUNTINFO: Option<&[&str]> = None;
+
+/// Not answered on a Mac.
+#[cfg(feature = "runner")]
+pub fn running_exes(_b: &saman::Blocking) -> io::Result<Vec<std::path::PathBuf>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the programs of the running processes are not read on a Mac",
+    ))
+}
+
+/// Not answered on a Mac.
+#[cfg(feature = "runner")]
+pub fn hostname(_b: &saman::Blocking) -> Option<String> {
+    None
+}
+
+/// Not answered on a Mac.
+#[cfg(feature = "runner")]
+pub fn uptime_secs(_b: &saman::Blocking) -> Option<u64> {
+    None
+}
 
 /// A Mac has no abstract sockets.
 pub fn connect_abstract(_name: &[u8]) -> io::Result<UnixStream> {

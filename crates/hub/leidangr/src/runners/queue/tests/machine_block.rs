@@ -260,6 +260,98 @@ fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
     );
 }
 
+// Proves: looks that find no change build no graph, however many there are; a job that comes is one more.
+#[test]
+fn looks_that_find_no_change_build_no_graph() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(b, dir.path(), None, false);
+        q.adopt_on_owner("x1", Priority::P1, 100);
+        q.graph_tick_on_owner(101);
+        let disk = |items: u64| {
+            use forseti::disk::{DiskItem, DiskReport, ItemKind};
+            let item = |n: u64| DiskItem {
+                id: format!("build:{n}"),
+                kind: ItemKind::Output,
+                owner: "p".into(),
+                machine: String::new(),
+                bytes: 1,
+                last_used: 100,
+                created: 100,
+                name: None,
+                budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
+                trust: forseti::JobTrust::Private,
+            };
+            let report = DiskReport {
+                items: (0..items).map(item).collect(),
+                ..Default::default()
+            };
+            q.core(move |st| st.disk.report("r1", &report, 101));
+        };
+        disk(5000);
+        q.graph_tick_on_owner(200);
+        let (built, looked, events) = q.graph_counts_on_owner();
+        assert_eq!(looked, 5000);
+        // no disk event: an hour on, no item is read
+        for now in [201, 250, 3900] {
+            q.graph_tick_on_owner(now);
+        }
+        assert_eq!(
+            q.graph_counts_on_owner(),
+            (built, looked, events),
+            "nothing changed"
+        );
+        q.adopt_on_owner("x2", Priority::P1, 3900);
+        q.graph_tick_on_owner(3900);
+        let (built_now, looked_now, events_now) = q.graph_counts_on_owner();
+        assert_eq!(
+            (built_now, looked_now),
+            (built + 1, looked),
+            "a job looks at no disk item"
+        );
+        // one new item on one machine: only that machine's items are read
+        let small = |n: u64| {
+            let ids = (0..n).collect::<Vec<u64>>();
+            let items: Vec<_> = ids
+                .iter()
+                .map(|n| forseti::disk::DiskItem {
+                    id: format!("small:{n}"),
+                    kind: forseti::disk::ItemKind::Output,
+                    owner: "p".into(),
+                    machine: String::new(),
+                    bytes: 1,
+                    last_used: 100,
+                    created: 100,
+                    name: None,
+                    budget_bytes: None,
+                    shared: 0,
+                    family: None,
+                    sizing: Default::default(),
+                    trust: forseti::JobTrust::Private,
+                })
+                .collect();
+            q.core(move |st| {
+                let report = forseti::disk::DiskReport {
+                    items,
+                    ..Default::default()
+                };
+                st.disk.report("r2", &report, 101)
+            });
+        };
+        small(3);
+        q.graph_tick_on_owner(3901);
+        let (built_last, looked_last, events_last) = q.graph_counts_on_owner();
+        assert_eq!(
+            (built_last, looked_last, events_last),
+            (built_now, looked_now + 3, events_now + 3)
+        );
+    })
+    .unwrap();
+}
+
 // [D] pure: one job that comes or goes writes the edges of that job only: the jobs that run on keep their slots, so no
 // `runs_in` edge of theirs goes and comes again (836,238 such rows on 2026-12-20)
 #[test]

@@ -8,6 +8,9 @@ marked `platform` in `standards.toml` is the same on every system: it asks the p
 `#[cfg(..)]`, in `#[cfg_attr(..)]` and in `cfg!(..)`, also inside `all`, `any` and `not`. Moving a test from
 `cfg(target_os = "linux")` to `cfg(unix)` does not pass it. `cfg(test)`, `feature` and `target_arch` are not read.
 
+**Also counted** (the condition is not the only way to know the system): a string that is a path under `/proc` or `/sys`,
+and a name of D-Bus (`zbus`), of inotify or of netlink. A line of documentation may name them.
+
 **A platform module** is a file under a folder named `linux`, `darwin` or `platform`, or a file with one of those names.
 The path is the whole definition: no table lists a site, so no site can be an exception. Two lines that only pick a
 module are allowed outside them: a `mod name;` line in any file (`#[cfg(target_os = "linux")] mod linux;`) and a `use`

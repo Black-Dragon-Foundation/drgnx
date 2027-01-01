@@ -203,7 +203,11 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
         "states" => vec![
             agent("Antigravity", 0, json!({ "life": { "state": "starting" } }))?,
             // the hub knows no time of an agent of another program
-            agent("Kimi", 0, json!({ "outside": true, "since": 0.0 }))?,
+            agent(
+                "Kimi",
+                0,
+                json!({ "life": { "state": "outside", "at": "terminal", "now": "unknown" }, "since": 0.0 }),
+            )?,
             agent("Claude", 9, json!({ "waiting_on": "tests" }))?,
             held("Codex", 14, json!({ "hold": "stopped", "pausing": false }))?,
             agent(
@@ -478,6 +482,7 @@ pub(super) fn answer(scene: &str) -> villa::Result<Rows> {
         } else {
             Vec::new()
         },
+        unwatched: false,
     })
 }
 

@@ -312,6 +312,24 @@ pub fn launch_on(
     launched
 }
 
+/// What of the hub's closed folders this one session is given.
+pub(crate) fn open_for(
+    b: &saman::Blocking,
+    ctx: &mut sandbox::Context,
+    env: &Env,
+    shape: &SessionShape,
+) {
+    // the view's folder lies beside the sessions' folders, which the sandbox otherwise never gets
+    if let Some(views) = shape.view.as_deref().and_then(Path::parent) {
+        ctx.open_inside_closed.push(views.to_path_buf());
+    }
+    // the session's own kept folder lies in the hub's
+    let kept = sandbox::kept_dir(&runstav::paths::state_dir(env).join("hub"), &shape.sid);
+    if let Some(kept) = sandbox::true_name(b, &kept) {
+        ctx.open_inside_closed.push(kept);
+    }
+}
+
 fn launch_in(
     b: &saman::Blocking,
     env: &Env,
@@ -321,10 +339,7 @@ fn launch_in(
     shape: &SessionShape,
 ) -> Result<Launch, Refusal> {
     let mut ctx = sandbox::context(b, env);
-    // the view's folder lies beside the sessions' folders, which the sandbox otherwise never gets
-    if let Some(views) = shape.view.as_deref().and_then(Path::parent) {
-        ctx.open_inside_closed.push(views.to_path_buf());
-    }
+    open_for(b, &mut ctx, env, shape);
     let scratch = scratch_dir(b, env, &shape.sid)?;
     let on = sandbox::On {
         b,

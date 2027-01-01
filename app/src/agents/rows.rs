@@ -6,7 +6,7 @@
 use mynd::Dot;
 use runstav::methods::agent_rows::{
     AgentRow, AnsweredBy, AnsweredWhat, RowClosed, RowEnded, RowFail, RowHold, RowLife, RowLimit,
-    RowMoves, RowPauser, RowRequest, RowSwap,
+    RowMoves, RowNow, RowPauser, RowRequest, RowSwap, RowWhere,
 };
 use runstav::methods::matrix::Unit;
 
@@ -42,7 +42,11 @@ pub(crate) enum RowState {
     Ready {
         files: u32,
     },
-    Outside,
+    /// Another program's: what it does as its program says, and the words of its row.
+    Outside {
+        now: RowNow,
+        words: String,
+    },
     ProgramEnded,
     DidNotStart {
         why: String,
@@ -53,10 +57,11 @@ pub(crate) enum RowState {
 
 /// The state of ROW.
 pub(crate) fn row_state(row: &AgentRow) -> RowState {
-    if row.outside {
-        return RowState::Outside;
-    }
     match &row.life {
+        RowLife::Outside { at, now } => RowState::Outside {
+            now: *now,
+            words: outside_words(row, *at, *now),
+        },
         RowLife::Ended { reason } => RowState::Ended(reason.clone()),
         RowLife::ProgramEnded { .. } => RowState::ProgramEnded,
         RowLife::DidNotStart { why } => RowState::DidNotStart { why: why.clone() },
@@ -188,7 +193,7 @@ pub(crate) fn sentence(state: &RowState, manager: Option<&str>) -> String {
         }
         RowState::Ready { files: 0 } => "Ready".to_owned(),
         RowState::Ready { files: n } => format!("Done: {} changed", files(*n)),
-        RowState::Outside => "Runs in its own program".to_owned(),
+        RowState::Outside { words, .. } => words.clone(),
         RowState::ProgramEnded => "Its program ended".to_owned(),
         RowState::DidNotStart { why } => {
             let why = plain(why);
@@ -203,6 +208,18 @@ pub(crate) fn sentence(state: &RowState, manager: Option<&str>) -> String {
             "Rests: the new conversation did not come".to_owned()
         }
         RowState::Ended(why) => ended(why),
+    }
+}
+
+/// The words of a row of another program: where it runs or waits, else what it is about.
+fn outside_words(row: &AgentRow, at: RowWhere, now: RowNow) -> String {
+    match (at, now, &row.program, &row.title) {
+        (RowWhere::Background, _, Some(program), _) => {
+            format!("In the background of {}", program.name)
+        }
+        (_, RowNow::Waits, ..) => "Waits for you in its terminal".to_owned(),
+        (.., Some(title)) => title.clone(),
+        _ => "In a terminal".to_owned(),
     }
 }
 
@@ -231,10 +248,12 @@ pub(crate) fn dot(state: &RowState) -> Dot {
         | RowState::WaitsFor { .. }
         | RowState::Moves(_)
         | RowState::Closed(_) => Dot::Waits,
-        RowState::YouTookOver
-        | RowState::StoppedByYou
-        | RowState::PausedBy(_)
-        | RowState::Outside => Dot::Off,
+        RowState::YouTookOver | RowState::StoppedByYou | RowState::PausedBy(_) => Dot::Off,
+        RowState::Outside { now, .. } => match now {
+            RowNow::Works => Dot::Runs,
+            RowNow::Waits => Dot::Waits,
+            RowNow::Ready | RowNow::Unknown => Dot::Off,
+        },
         RowState::Ready { .. } => Dot::Done,
         RowState::PromptFailed(_) | RowState::ProgramEnded | RowState::DidNotStart { .. } => {
             Dot::Failed
@@ -311,7 +330,7 @@ pub(crate) fn group(row: &AgentRow, state: &RowState) -> Group {
         RowState::WaitsFor { .. }
         | RowState::YouTookOver
         | RowState::Moves(_)
-        | RowState::Outside
+        | RowState::Outside { .. }
         | RowState::Closed(_) => Group::Waiting,
         RowState::Ready { .. } => Group::Done,
         RowState::StoppedByYou | RowState::PausedBy(_) => Group::Stopped,
@@ -378,7 +397,7 @@ pub(crate) fn counts(lines: &[Line], narrow: bool) -> String {
         ),
         one(of(&|l| l.group == Group::Failed), "failed", "failed"),
         one(
-            of(&|l| l.group == Group::Waiting && l.state != RowState::Outside),
+            of(&|l| l.group == Group::Waiting && !l.row.is_outside()),
             "waits",
             "wait",
         ),
@@ -474,7 +493,7 @@ pub(crate) fn acts(row: &AgentRow, state: &RowState) -> Vec<Act> {
         .iter()
         .any(|h| matches!(h, RowHold::TookOver { .. }));
     match state {
-        RowState::Outside | RowState::Moves(_) => Vec::new(),
+        RowState::Outside { .. } | RowState::Moves(_) => Vec::new(),
         RowState::Starting => vec![Act::Stop],
         RowState::Changes(_) | RowState::StartsAgain { .. } => vec![Act::End],
         RowState::NeedsYou { .. } | RowState::Works { .. } if take => {
@@ -504,7 +523,7 @@ pub(crate) fn menu(row: &AgentRow, state: &RowState, reads: bool) -> Vec<Act> {
     if matches!(state, RowState::Ended(_)) && !reads {
         acts.insert(0, Act::Read);
     }
-    if row.review > 0 && !row.outside {
+    if row.review > 0 && !row.is_outside() {
         let last = acts
             .iter()
             .position(|a| matches!(a, Act::End | Act::Remove));
@@ -524,7 +543,7 @@ pub(crate) struct Note {
 /// The notes of ROW below the list. The hold that the row itself says has one only when it has a button; each other
 /// one has its own, so none is hidden.
 pub(crate) fn notes(row: &AgentRow, state: &RowState, manager: Option<&str>) -> Vec<Note> {
-    if matches!(state, RowState::Ended(_) | RowState::Outside) {
+    if matches!(state, RowState::Ended(_) | RowState::Outside { .. }) {
         return Vec::new();
     }
     let name = &row.name;
@@ -778,7 +797,7 @@ pub(crate) fn made(id: &str, more: serde_json::Value) -> Result<AgentRow, serde_
     let mut row = serde_json::json!({
         "id": id, "name": "Claude", "sign": "C", "number": 1, "folder": "/srv/aurora",
         "life": { "state": "live" }, "holds": [], "turn": 1, "working": false, "since": 0.0,
-        "files": 0, "requests": [], "queue": [], "outside": false, "needs_you": false,
+        "files": 0, "requests": [], "queue": [], "needs_you": false,
     });
     if let (Some(row), serde_json::Value::Object(more)) = (row.as_object_mut(), more) {
         row.extend(more);

@@ -8,21 +8,25 @@ use crate::types::{AbsPath, Bounded, Cursor, null_as_empty};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The CLI that wrote a session.
+/// The program that wrote a conversation.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize, JsonSchema,
+    Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize, JsonSchema,
 )]
-#[serde(rename_all = "kebab-case")]
-pub enum PastProvider {
-    Claude,
-    Codex,
+#[serde(deny_unknown_fields)]
+pub struct Program {
+    /// Its word in ids and requests: `codex`.
+    pub word: String,
+    /// Its name for the user: "Codex".
+    pub name: String,
+    /// The letters of its disc.
+    pub sign: String,
 }
 
 /// One past session as its row shows it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PastSession {
-    pub provider: PastProvider,
+    pub program: Program,
     /// The CLI's own session id (what its resume command takes).
     pub id: String,
     pub title: String,
@@ -35,6 +39,9 @@ pub struct PastSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
     pub turns: u64,
+    /// A program started it with no person at it: counted apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_program: bool,
     /// A drgnx session resumed from it, when one runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<String>,
@@ -97,7 +104,8 @@ pub struct PastHits {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct PastRef {
-    pub provider: PastProvider,
+    /// The program's word.
+    pub program: Bounded<String, 32>,
     pub id: Bounded<String, 256>,
 }
 
@@ -115,32 +123,54 @@ pub struct PastOpened {
     pub resume_here: bool,
 }
 
-/// How a resume runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum PastRoute {
-    /// A drgnx session on a copy of the session file, in the jail's own folder (the user's CLI does not see it).
-    Copy,
-    /// A drgnx session that may write that one original session file (the user's CLI sees the continuation).
-    Original,
+/// The user's yes to a conversation that another service reads from now on.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PastYes {
+    /// The agent profile that the question named.
+    pub profile: Bounded<String, 128>,
+    /// The service that the question named.
+    pub to: Bounded<String, 128>,
 }
 
+/// The conversation goes on as a drgnx agent, on a copy of it in the session's own folder.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct PastResume {
-    pub provider: PastProvider,
+    /// The program's word.
+    pub program: Bounded<String, 32>,
     pub id: Bounded<String, 256>,
-    pub route: PastRoute,
-    /// The agent profile (default: the provider's own).
+    /// The folder it goes on in (default: the one it worked in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<AbsPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yes: Option<PastYes>,
+    /// The agent profile (default: the program's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<Bounded<String, 128>>,
 }
 
+/// Nothing was started: the service that reads the conversation would be another one, or is not known.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PastNeedsYes {
+    /// Who the file says answered; empty when it names none.
+    pub from: String,
+    /// Who would read it.
+    pub to: String,
+    pub profile: String,
+}
+
+/// Either the session that now runs, or the question to ask first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PastResumed {
-    /// The drgnx session now running.
-    pub session: String,
-    pub route: PastRoute,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_yes: Option<PastNeedsYes>,
+    /// The folder the conversation worked in is gone: nothing started; the same call with `folder` goes on elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_gone: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -154,7 +184,7 @@ pub struct PastScanned {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PastDrift {
-    pub provider: PastProvider,
+    pub program: Program,
     /// Files at 20% unknown lines or more, over at least 10 lines.
     pub files: u64,
     /// The share of unknown lines over those files, in percent.
@@ -176,20 +206,20 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "agents/history/search", PastSearch(PastSearch) -> PastHits,
             size: Paged { default: PAST_DEFAULT_LIMIT, max: PAST_MAX_LIMIT },
-            classes: [User], writes: false, program: Free,
+            classes: [User], writes: false, program: Never at "the Agents panel, \"Earlier conversations\"",
             doc: "past sessions whose title or transcript holds every word of the query, best first, with a snippet, a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "agents/history/open", PastOpen(PastRef) -> PastOpened,
             size: Small,
-            classes: [User], writes: false, program: Free,
+            classes: [User], writes: false, program: Never at "the Agents panel, \"Earlier conversations\"",
             doc: "a past session's transcript as a read-only view, and how it resumes",
         ),
         method!(
             "agents/history/resume", PastResume(PastResume) -> PastResumed,
             size: Small,
             classes: [User], writes: true, program: Asks,
-            doc: "a past session continued as a drgnx agent through its provider's ACP adapter: on a copy, or writing that one original file",
+            doc: "a past session continued as a drgnx agent through its program's ACP adapter, on a copy; it starts nothing and asks when another service would read it",
         ),
         method!(
             "agents/history/rescan", PastRescan(super::Empty) -> PastScanned,

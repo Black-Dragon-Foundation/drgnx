@@ -16,12 +16,12 @@
 #[cfg(feature = "sync")]
 pub mod artifact;
 #[cfg(all(feature = "runner", target_os = "linux"))]
-pub mod bench;
+pub use linux::bench;
 #[cfg(feature = "linux")]
 pub mod darwin;
 #[cfg(any(feature = "linux", feature = "sync"))]
 #[cfg(all(feature = "linux", target_os = "linux"))]
-pub mod helper;
+pub use linux::helper;
 #[cfg(feature = "linux")]
 pub mod jobs;
 pub mod keyline;
@@ -38,6 +38,6 @@ mod shape;
 #[cfg(feature = "sync")]
 pub mod sync;
 #[cfg(all(feature = "linux", target_os = "linux"))]
-pub mod view;
+pub use linux::view;
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 pub mod watchdog;

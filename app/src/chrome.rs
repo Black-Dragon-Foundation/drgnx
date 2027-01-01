@@ -100,6 +100,8 @@ pub(crate) enum LayerKind {
     Projects,
     /// The letters on the tiles.
     Letters,
+    /// The question of a folder.
+    Folder,
 }
 
 /// The layer over a window: which one it is, its document, and where a small list was put.
@@ -874,6 +876,21 @@ impl ChromeDocs {
         self.layer_root(w, LayerKind::LeftDrawer)
     }
 
+    /// The question of a folder opens over all of window W (SIZE: its logical px).
+    pub(crate) fn open_folder_ask(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        let doc = (LayerKind::Folder, crate::folder_ask::NAME);
+        self.open_layer(e, w, doc, whole(size), true)
+    }
+
+    pub(crate) fn close_folder_ask(&mut self, e: &mut Engine, w: u64) {
+        self.close_layer(e, w, LayerKind::Folder);
+    }
+
     /// The list of projects opens over window W (SIZE: the window's, logical px). A list that is open stays.
     pub(crate) fn open_projects(
         &mut self,
@@ -913,7 +930,7 @@ impl ChromeDocs {
                 LayerKind::Drawer => drawer_rect(size),
                 LayerKind::LeftDrawer => left_drawer_rect(size, l.rect.w.0),
                 LayerKind::Projects => projects_rect(size),
-                LayerKind::Letters => whole(size),
+                LayerKind::Letters | LayerKind::Folder => whole(size),
             };
             places.push((l.root, rect));
         }

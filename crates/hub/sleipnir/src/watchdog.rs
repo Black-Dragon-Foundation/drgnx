@@ -452,9 +452,7 @@ fn booted(b: &saman::Blocking, args: &Args, now: u64) -> u64 {
     if args.clock_file.is_some() {
         return now;
     }
-    let up = read_small(b, Path::new("/proc/uptime"))
-        .and_then(|s| s.split('.').next()?.trim().parse::<u64>().ok())
-        .unwrap_or(0);
+    let up = crate::platform::uptime_secs(b).unwrap_or(0);
     now.saturating_sub(up)
 }
 

@@ -12,7 +12,6 @@ use rodd::kit::{
 };
 use rodd::{Row, RowBuilder};
 use runstav::methods::agents_side::{Set, Subscribe, ViewId};
-use runstav::methods::past::PastProvider;
 use runstav::wire::Error;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -67,11 +66,7 @@ pub fn sessions_now(f: &Front) -> Vec<SessionIn> {
         SessionIn {
             id: format!("past:{}", p.id),
             name: p.title.clone(),
-            provider: match p.provider {
-                PastProvider::Claude => "Claude",
-                PastProvider::Codex => "Codex",
-            }
-            .to_owned(),
+            provider: p.program.name.clone(),
             task_title: p.cwd.clone().unwrap_or_default(),
             state: State::Finished,
             progress: None,

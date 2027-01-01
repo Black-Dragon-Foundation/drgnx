@@ -115,7 +115,7 @@ impl App {
             return false;
         };
         let row = self.feed_at(os).and_then(|f| f.row(&id));
-        if !row.is_some_and(|r| r.outside) {
+        if !row.is_some_and(|r| r.is_outside()) {
             return false;
         }
         if let Some(v) = self.team.views.get_mut(&os) {

@@ -6,8 +6,8 @@
 
 use crate::intent::Intent;
 use crate::model::{
-    Axis, Draft, Focus, GroupId, Node, Origin, Rect, Ref, Refusal, Region, SideFold, TabId,
-    Version, WinId, refuse,
+    Axis, Draft, Focus, GroupId, Node, Origin, OverlayKind, Rect, Ref, Refusal, Region, SideFold,
+    TabId, Version, WinId, refuse,
 };
 
 /// Where a split puts the new group.
@@ -1004,6 +1004,17 @@ impl Draft {
         let wi = self.wi(w)?;
         self.gate(origin, Intent::Focus)?;
         let win = &self.windows[wi];
+        // a side that lies over a narrow window: the way back closes it, and the keys are where they were
+        if let Some(o) = win.overlays.iter().find(|o| o.kind == OverlayKind::Side)
+            && matches!(
+                (win.fold.overlay, d),
+                (Some(Region::Left), Dir4::Right) | (Some(Region::Right), Dir4::Left)
+            )
+        {
+            let id = o.id;
+            self.drop_overlay(wi, id);
+            return Ok(self.bump());
+        }
         let base = win.focus.base().clone();
         let rs = self.group_rects(wi);
         let edge = |pick: &dyn Fn(&Rect) -> i32, best_max: bool| -> Option<GroupId> {

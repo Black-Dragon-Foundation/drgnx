@@ -18,7 +18,11 @@ fn a_machine_without_psi_says_so_in_the_policys_notices() {
             .find(|n| n.key == "disk.psi")
             .unwrap_or_else(|| panic!("no notice for a missing PSI: {:?}", p.notices));
         assert!(
-            n.text.contains("/proc/pressure/io") && n.text.contains("never waits"),
+            n.text.contains(&format!(
+                "{}/{}",
+                crate::platform::PROC_ROOT,
+                jord::linux::psi::SYSTEM_IO
+            )) && n.text.contains("never waits"),
             "{}",
             n.text
         );

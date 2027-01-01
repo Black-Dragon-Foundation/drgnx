@@ -64,6 +64,30 @@ impl Home {
     }
 }
 
+// Proves: a kept folder of the hub gives its conversation's id, title and folder, not a subagent's.
+#[test]
+fn a_kept_folder_tells_its_conversation() {
+    saman::entry(|b| {
+        let h = Home::new(b);
+        let kept = h.write(
+            b,
+            "kept/claude-project/s1.jsonl",
+            &claude_lines("s1", "/w/orchard", "prune the pears"),
+        );
+        h.write(
+            b,
+            "kept/claude-project/s1/subagents/agent-a.jsonl",
+            &claude_lines("a", "/w/other", "count them"),
+        );
+        let talk = crate::past::kept_talk(b, &h.home.join("kept")).unwrap();
+        assert_eq!((talk.id.as_str(), talk.file), ("s1", kept));
+        assert_eq!(talk.cwd.as_deref(), Some("/w/orchard"));
+        assert_eq!(talk.title, "prune the pears");
+        assert!(crate::past::kept_talk(b, &h.home.join("none")).is_none());
+    })
+    .unwrap();
+}
+
 fn gemini_text() -> String {
     format!(
         "{}\n{}\n{}\n",
@@ -99,25 +123,17 @@ fn a_scan_finds_the_two_clis_under_their_roots() {
             &codex_text(),
         );
         assert_eq!(h.history.scan(b2).unwrap(), 2);
-        let mut got: Vec<(PastProvider, String, String)> = h
+        let mut got: Vec<(String, String, String)> = h
             .list()
             .into_iter()
-            .map(|s| (s.provider, s.id, s.title))
+            .map(|s| (s.program.word, s.id, s.title))
             .collect();
         got.sort_by(|a, b| a.1.cmp(&b.1));
         assert_eq!(
             got,
             [
-                (
-                    PastProvider::Codex,
-                    "0199-c0de".into(),
-                    "sort the plums".into()
-                ),
-                (
-                    PastProvider::Claude,
-                    "5f0c".into(),
-                    "count the apples".into()
-                ),
+                ("codex".into(), "0199-c0de".into(), "sort the plums".into()),
+                ("claude".into(), "5f0c".into(), "count the apples".into()),
             ]
         );
     })
@@ -161,7 +177,7 @@ fn the_past_session_sources_have_no_gemini() {
         );
         assert_eq!(h.history.scan(b2).unwrap(), 0);
         assert!(h.list().is_empty());
-        assert!(serde_json::from_str::<PastProvider>("\"gemini\"").is_err());
+        assert!(Provider::from_name("gemini").is_none());
     })
     .unwrap();
 }
@@ -386,8 +402,11 @@ fn a_cli_taken_out_leaves_the_index_and_off_deletes_it() {
         h.history.configure(h.state.join(DB), roots);
         h.history.scan(b).unwrap();
         assert_eq!(
-            h.list().iter().map(|s| s.provider).collect::<Vec<_>>(),
-            [PastProvider::Codex]
+            h.list()
+                .iter()
+                .map(|s| s.program.word.as_str())
+                .collect::<Vec<_>>(),
+            ["codex"]
         );
         assert!(h.history.search(b, "apples").unwrap().is_empty());
         h.history.off(b, &h.state.join(DB));
@@ -537,7 +556,7 @@ fn a_file_of_unknown_line_types_is_drift_and_ignored_types_are_not() {
         assert_eq!(
             d,
             vec![PastDrift {
-                provider: PastProvider::Claude,
+                program: program_of(Provider::Claude),
                 files: 1,
                 unknown_pct: 83
             }]
@@ -612,7 +631,7 @@ fn a_held_scan_does_not_stop_the_calls_of_the_handlers() {
                     assert_eq!(h.history.count(), 1);
                     assert_eq!(h.history.sessions().len(), 1);
                     let hits = h.history.search(b, "apples").unwrap();
-                    let found = h.history.find(b, PastProvider::Claude, "5f0c").is_ok();
+                    let found = h.history.find(b, Provider::Claude, "5f0c").is_ok();
                     let drift = h.history.drift(b).is_ok();
                     done.send((hits.len(), found, drift)).unwrap();
                 })

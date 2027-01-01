@@ -66,6 +66,12 @@ pub(super) enum Open {
         all: u32,
         here: u32,
     },
+    /// A conversation would be read by another service.
+    OtherService {
+        other: earlier::Other,
+        folder: Option<String>,
+        shows: bool,
+    },
 }
 
 /// What a panel was made from, beside what the user did in it.
@@ -536,7 +542,7 @@ impl Team {
                 now.is_some_and(|l| l.card == limit.card && l.limit == limit.limit)
             }
             // the hub looks at the number again
-            Open::Forget { .. } | Open::ForgetAll { .. } => true,
+            Open::Forget { .. } | Open::ForgetAll { .. } | Open::OtherService { .. } => true,
         }
     }
 }
@@ -761,7 +767,7 @@ impl App {
         }
         let line = items.get(v.at).and_then(|(_, i)| *i).map(|i| &lines[i]);
         // the agent of the page is gone
-        if v.side == Side::Outside && !away && !line.is_some_and(|l| l.row.outside) {
+        if v.side == Side::Outside && !away && !line.is_some_and(|l| l.row.is_outside()) {
             v.turn_to(Side::List);
         }
         let question = line.filter(|_| stamp.shown && !away).and_then(|l| {
@@ -951,7 +957,7 @@ impl App {
             ..blank_page()
         };
         if v.side == Side::Outside {
-            let seen = line.filter(|l| l.row.outside);
+            let seen = line.filter(|l| l.row.is_outside());
             page.outside = Keep(seen.map(|l| super::outside::Seen::of(&l.row)));
         }
         if now.away {
@@ -995,6 +1001,10 @@ impl App {
                 let (says, here, all) = earlier::all_words(*all, *here);
                 ask::Dialog::ForgetAll { says, here, all }
             }
+            Open::OtherService { other, .. } => ask::Dialog::OtherService {
+                says: other.says(),
+                yes: other.yes(),
+            },
         }));
         // the rest is about the selected agent, which no other side has
         let Some(line) = line.filter(|_| v.side == Side::List) else {

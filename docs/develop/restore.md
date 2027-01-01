@@ -20,7 +20,8 @@ One editor process runs for each state folder, and each profile has a state fold
   editor.
 - The one limit is 5 seconds for an editor that has the lock and says nothing. No event tells that a program hangs.
 
-`App::run_calls` does what the calls ask, in the turn. A path that needs a project waits for the open before it, so two calls
+`App::run_calls` does what the calls ask, in the turn, in the window that has the keyboard. When no window of the editor
+has it (the command was typed in a terminal), it is the window that had it last. A path that needs a project waits for the open before it, so two calls
 at one time both get their path.
 
 ## The store
