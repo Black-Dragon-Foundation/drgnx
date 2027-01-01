@@ -17,7 +17,7 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 /// How many tests share the scenes: nextest runs them side by side.
-const PARTS: usize = 8;
+const PARTS: usize = 16;
 
 /// The scenes that part N draws: every [`PARTS`]th one, so the families, whose costs differ, are spread over the parts.
 fn part(n: usize) -> impl Iterator<Item = &'static str> {
@@ -46,6 +46,14 @@ parts! {
     every_scene_renders_at_s1_and_s2_part_5: 5,
     every_scene_renders_at_s1_and_s2_part_6: 6,
     every_scene_renders_at_s1_and_s2_part_7: 7,
+    every_scene_renders_at_s1_and_s2_part_8: 8,
+    every_scene_renders_at_s1_and_s2_part_9: 9,
+    every_scene_renders_at_s1_and_s2_part_10: 10,
+    every_scene_renders_at_s1_and_s2_part_11: 11,
+    every_scene_renders_at_s1_and_s2_part_12: 12,
+    every_scene_renders_at_s1_and_s2_part_13: 13,
+    every_scene_renders_at_s1_and_s2_part_14: 14,
+    every_scene_renders_at_s1_and_s2_part_15: 15,
 }
 
 // Proves: the parts that have a test draw each scene of `SCENES` one time, so a new scene cannot be missed.
