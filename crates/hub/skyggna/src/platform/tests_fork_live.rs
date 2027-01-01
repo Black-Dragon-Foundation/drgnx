@@ -581,7 +581,7 @@ fn a_python_trail_is_traced_in_sealed_replays() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             // the origin fixture, stopped at its first pass of `return shortfall` (line 16)
-            let text = include_str!("../tests/fixtures/origin/stock.py");
+            let text = include_str!("../../tests/fixtures/origin/stock.py");
             let f = fixture_at(
                 "stock.py",
                 text,
@@ -645,7 +645,7 @@ fn a_js_trail_is_traced_by_logpoints_in_sealed_replays() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             // the JS origin fixture, stopped at its first pass of `return shortfall` (line 17)
-            let text = include_str!("../tests/fixtures/origin/stock.js");
+            let text = include_str!("../../tests/fixtures/origin/stock.js");
             let f = fixture_at(
                 "stock.js",
                 text,
