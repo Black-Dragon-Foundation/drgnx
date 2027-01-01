@@ -786,12 +786,37 @@ pub struct DebugConsoleLines {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugLine {
     pub n: u64,
     pub text: String,
     pub category: String,
     /// How many equal lines in a row it stands for.
     pub count: u32,
+    /// The colours of the program: from and to, in characters, and the face's name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 256))]
+    pub runs: Vec<(u32, u32, String)>,
+    /// The group depth it is indented by.
+    #[serde(default)]
+    pub depth: u32,
+    /// The group that it opens, and whether that starts closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
+    #[serde(default)]
+    pub collapsed: bool,
+    /// The groups around it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 256))]
+    pub within: Vec<u64>,
+    /// When it reached the hub, ms since the epoch; 0: not known.
+    #[serde(default)]
+    pub time: u64,
+    /// The file and line of the logpoint that printed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]

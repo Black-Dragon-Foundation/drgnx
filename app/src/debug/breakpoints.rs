@@ -7,7 +7,7 @@ use runstav::methods::debug::DebugDataBreakpoints;
 use runstav::path_text;
 use serde_json::json;
 
-use super::rows::{self, DebugRow, Point};
+use super::rows::{DebugRow, Point};
 use super::{DEADLINE, DOC, DebugMsg, why};
 use crate::frame::{App, Changed};
 use crate::link::Msg;
@@ -107,7 +107,7 @@ impl App {
             return Ok(Changed::Nothing);
         };
         // the variable is one of the nearest row above it that is less deep: its scope or its parent
-        let rows = self.debugger.get_mut(&root).map(super::Debugger::rows);
+        let rows = self.debugger.get_mut(&root).map(|d| d.rows());
         let rows = rows.unwrap_or_default();
         let held = rows
             .iter()

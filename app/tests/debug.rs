@@ -5,8 +5,8 @@ use drgnx::frame::App;
 use serde_json::{Value, json};
 
 use crate::common;
-use crate::explorer::{Wire, app_at, pool, until};
-use crate::pane::until_app;
+use crate::explorer::{Wire, app_at, opened, pool, tree, until};
+use crate::pane::{read_done, until_app};
 
 const SAID: &str = "log: a message that is far too long for the row of a breakpoint";
 
@@ -87,6 +87,79 @@ fn a_refused_step_is_said_in_the_view() {
         until_app(b, &rt, &mut app, |app| {
             app.window_text(1).contains("did not take the step")
         });
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+// Proves: the console comes by itself at the first output and leaves the keys in the text, and a user who closed it
+// is not shown it again by that session.
+#[test]
+fn the_console_comes_once_for_a_session_and_takes_no_keys() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
+        stub.answer("debug/configs", json!({ "configs": [] }));
+        stub.answer("debug/runs/list", json!({ "runs": [] }));
+        stub.answer(
+            "debug/state",
+            json!({
+                "sessions": [{ "id": "s1", "name": "Solve", "state": "running", "adapter": "lldb" }],
+                "watches": [], "functions": [], "filters": [], "breakpoints": [],
+            }),
+        );
+        app.run_id(b, 1, "debug.focus", Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("Solve")
+        });
+        let file = root.join("a.rs");
+        eitri::fs::write(b, &file, "one\ntwo\n").unwrap();
+        app.pin_file_tab(1, &file).unwrap();
+        read_done(b, &rt, &mut app, &file);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        // the user writes in the text
+        common::click(&mut app, b, 1, (700.0, 300.0));
+        common::draw(&mut app, b, 1);
+        let had = app.keys_in(1);
+        assert_eq!(had, Some((file.clone(), true)));
+        let output = |text: &str| {
+            json!({"event": "debug-output",
+                "data": {"session": "s1", "lines": [{"text": text, "category": "stdout"}]}})
+        };
+        stub.push(&output("first words"));
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("first words")
+        });
+        assert_eq!(app.keys_in(1), had, "the console took the keys");
+        stub.push(&output("second words"));
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("second words")
+        });
+        let boxes = app.window_boxes(1);
+        let tabs: Vec<_> = boxes.iter().filter(|x| x.text == "Debug Console").collect();
+        assert_eq!(tabs.len(), 1, "{tabs:?}");
+        let tab = tabs[0].rect;
+        let close = boxes
+            .iter()
+            .filter(|x| x.text == "Close" && x.rect.x.0 >= tab.x.0)
+            .filter(|x| (x.rect.y.0 - tab.y.0).abs() < 20.0)
+            .min_by(|a, b| a.rect.x.0.total_cmp(&b.rect.x.0))
+            .expect("the close button of the console's tab")
+            .rect;
+        let at = (close.x.0 + close.w.0 / 2.0, close.y.0 + close.h.0 / 2.0);
+        common::click(&mut app, b, 1, at);
+        common::draw(&mut app, b, 1);
+        assert!(!app.window_text(1).contains("Debug Console"));
+        stub.push(&output("third words"));
+        stub.push(&json!({"event": "debug-notice", "data": {"message": "after the third"}}));
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("after the third")
+        });
+        assert!(!app.window_text(1).contains("Debug Console"));
         drop((stub, app, rt));
     })
     .unwrap();

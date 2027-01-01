@@ -174,6 +174,16 @@ pub fn declarations() -> Vec<Decl> {
             keeps: Keeps::Nothing("It reads a running program, which ends with its session."),
         },
         Decl::PageKind {
+            kind: crate::debug::console::PAGE.into(),
+            keyed: false,
+            title: "Debug Console".into(),
+            icon: "terminal".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It shows the output of a program, which ends with its session."),
+        },
+        Decl::PageKind {
             kind: crate::history::act::PAGE.into(),
             keyed: false,
             title: "History".into(),

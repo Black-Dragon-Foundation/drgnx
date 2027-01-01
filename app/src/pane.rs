@@ -1471,6 +1471,12 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.console_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_console(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         for id in self.reading_tabs() {
             if !parts.tabs.contains_key(&TabId(id)) {
                 self.unbind_reading(id);
@@ -1542,6 +1548,9 @@ impl App {
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::debug::code::PAGE => {
                     self.bind_code(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::debug::console::PAGE => {
+                    self.bind_console(id, os, &source_name(id));
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::settings::view::PAGE => {
                     self.bind_settings(id, os, &source_name(id));
@@ -1666,6 +1675,7 @@ impl App {
         self.rules_again(source_name);
         self.extensions_again(source_name);
         self.code_again(source_name);
+        self.console_again(source_name);
         self.terms_again(source_name);
         self.settings_again(source_name);
         self.work_again(source_name);

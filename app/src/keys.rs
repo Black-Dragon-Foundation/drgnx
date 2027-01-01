@@ -394,6 +394,9 @@ impl App {
         let agents = self.agents_have_keys(os) || self.talk_at(os).is_some();
         let writes = view.is_some_and(|v| self.is_field(v));
         let keys = self.review_keys(os);
+        let console = docs
+            .focus_press(os)
+            .is_some_and(|(cmd, _)| cmd.0.starts_with("debug.console"));
         let rules = self.rules_at(os).is_some();
         let page = clipboard || forget || history || rules || keys != crate::review::Keys::No;
         KeyContext::new()
@@ -411,6 +414,7 @@ impl App {
             .with_flag("clipboard", free && clipboard)
             .with_flag("terminal", free && terminal)
             .with_flag("debugView", free && self.debug_has_keys(os))
+            .with_flag("debugConsole", free && console)
             // F10 opens the File menu, and steps over while a program is debugged
             .with_flag("debugging", free && self.debugging(os))
             .with_flag("clipboardEdit", free && edit)

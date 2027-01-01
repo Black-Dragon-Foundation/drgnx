@@ -255,18 +255,35 @@ async fn children(front: &dyn Host, p: w::DebugChildren) -> Result<w::DebugChild
     })
 }
 
+fn console_line(n: u64, l: &Value) -> w::DebugLine {
+    let small = |v: &Value| u32::try_from(v.as_u64().unwrap_or(0)).unwrap_or(0);
+    let list = |k: &str| l[k].as_array().map_or(&[][..], Vec::as_slice);
+    let run = |r: &Value| Some((small(&r[0]), small(&r[1]), r[2].as_str()?.to_owned()));
+    w::DebugLine {
+        n,
+        text: text(l, "text"),
+        category: text(l, "category"),
+        count: u32::try_from(number(l, "count")).unwrap_or(1),
+        runs: list("runs").iter().filter_map(run).collect(),
+        depth: small(&l["depth"]),
+        group: l["group"].as_u64(),
+        collapsed: l["collapsed"] == true,
+        within: list("within").iter().filter_map(Value::as_u64).collect(),
+        time: l["time"].as_u64().unwrap_or(0),
+        path: l["source"]["path"].as_str().map(str::to_owned),
+        line: l["source"]["line"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok()),
+    }
+}
+
 fn console(front: &dyn Host, p: w::DebugConsole) -> Result<w::DebugConsoleLines, Error> {
     let d = front.debug().debug().map_err(error)?;
     let (lines, next) = d.console_since(&p.session, p.since.unwrap_or(0), 256);
     Ok(w::DebugConsoleLines {
         lines: lines
             .into_iter()
-            .map(|(n, l)| w::DebugLine {
-                n,
-                text: text(&l, "text"),
-                category: text(&l, "category"),
-                count: u32::try_from(number(&l, "count")).unwrap_or(1),
-            })
+            .map(|(n, l)| console_line(n, &l))
             .collect(),
         next,
     })

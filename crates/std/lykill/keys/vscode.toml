@@ -854,6 +854,20 @@ keys = "ctrl+f"
 when = "debugView"
 
 [[bind]]
+command = "debug.console"
+keys = "ctrl+shift+y"
+
+[[bind]]
+command = "debug.console-open"
+keys = "right"
+when = "debugConsole"
+
+[[bind]]
+command = "debug.console-close"
+keys = "left"
+when = "debugConsole"
+
+[[bind]]
 command = "debug.continue"
 keys = "f5"
 

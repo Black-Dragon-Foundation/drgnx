@@ -223,12 +223,6 @@ fn run_and_debug(
         let got = serde_json::from_value(configs).map_err(bad)?;
         app.debug_told(Path::new(ROOT), &DebugMsg::Configs(Ok(got)));
     }
-    // what the program printed, with the lists above it short so that it shows
-    if name.starts_with("rundebug-console") {
-        for list in ["breakpoints", "functions", "filters", "watches"] {
-            state[list] = json!([]);
-        }
-    }
     // a frame whose code is no file: the adapter has its text
     if name.starts_with("rundebug-source") {
         state["sessions"][0]["stop"]["frames"] = json!([
@@ -273,13 +267,34 @@ fn run_and_debug(
         app.breakpoint_at(WINDOW, Path::new(&file), 5, "debug.breakpoint-condition")?;
     }
     if name.starts_with("rundebug-console") {
-        let said = [
-            "Compiling aurora v0.4.0",
-            "step 127: error 0.0005",
-            "step 128: error 0.0004",
+        let face = |from: u32, to: u32, colour: &str| {
+            json!([from, to, format!("drgnx-debug-console-{colour}")])
+        };
+        let at = |t: u64| 1_798_794_000_000_u64 + t;
+        let line = |t: u64, text: &str| json!({"text": text, "category": "stdout", "time": at(t)});
+        let mut compiled = line(0, "Compiling aurora v0.4.0");
+        compiled["runs"] = json!([face(0, 9, "green")]);
+        let mut load = line(120, "Load the bodies");
+        load["group"] = json!(1);
+        let mut read = line(131, "read bodies.json");
+        read["depth"] = json!(1);
+        read["within"] = json!([1]);
+        let mut steps = line(140, "Integrator details");
+        steps["group"] = json!(2);
+        steps["collapsed"] = json!(true);
+        let mut hidden = line(141, "order 4");
+        hidden["depth"] = json!(1);
+        hidden["within"] = json!([2]);
+        let mut step = line(900, "step 128: error 0.0004");
+        step["source"] = json!({"path": file, "line": 17});
+        let mut repeat = line(905, "waiting for the next step");
+        repeat["count"] = json!(3);
+        let mut failed = line(
+            1300,
             "warning: the orbit of body 3 is not stable, its energy grew by more than the limit of the run",
-        ];
-        let lines: Vec<_> = said.iter().map(|t| json!({ "text": t })).collect();
+        );
+        failed["category"] = json!("stderr");
+        let lines = [compiled, load, read, steps, hidden, step, repeat, failed];
         app.debug_told(
             Path::new(ROOT),
             &DebugMsg::Event {
@@ -287,6 +302,7 @@ fn run_and_debug(
                 data: json!({ "session": "s1", "lines": lines }),
             },
         );
+        app.debug_press(WINDOW, "debug.console-times", None);
     }
     if name.starts_with("rundebug-source") {
         let lines = [

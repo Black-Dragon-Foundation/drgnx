@@ -244,6 +244,7 @@ pub struct App {
         std::collections::BTreeMap<std::path::PathBuf, Box<crate::debug::Debugger>>,
     /// The memory and machine code page of a debug session.
     pub(crate) debug_code: crate::debug::code::Pages,
+    pub(crate) debug_consoles: crate::debug::console::Consoles,
     pub(crate) extensions: crate::extensions::Extensions,
     /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
@@ -618,6 +619,7 @@ impl App {
             scm: Default::default(),
             debugger: Default::default(),
             debug_code: Default::default(),
+            debug_consoles: Default::default(),
             extensions: Default::default(),
             _explorer_watch: None,
             file_intents: Vec::new(),

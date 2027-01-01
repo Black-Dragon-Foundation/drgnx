@@ -479,6 +479,8 @@ pub enum Ink {
     /// How many lines came, and how many went.
     Added,
     Gone,
+    /// A colour of the theme: what a program asked for, as the theme shows it.
+    Tint(mot::Token),
 }
 
 /// One block.

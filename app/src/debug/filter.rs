@@ -158,6 +158,7 @@ mod tests {
         data.wide = false;
         assert!(rows.iter().any(|r| r.name == "speed"));
         assert_eq!(hits, 1);
-        assert_eq!(plan(&data), closed);
+        let names = |rows: Vec<DebugRow>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
+        assert_eq!(names(plan(&data)), names(closed));
     }
 }

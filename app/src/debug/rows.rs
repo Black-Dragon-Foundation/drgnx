@@ -9,8 +9,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-/// The console lines the view holds; the hub has the older ones.
-pub const CONSOLE_LINES: usize = 200;
 /// How deep a variable opens: an adapter can give a child that holds itself.
 const DEPTH: u32 = 12;
 
@@ -150,7 +148,8 @@ pub struct Data {
     pub open: BTreeSet<i64>,
     pub children: BTreeMap<i64, Vec<DebugChild>>,
     pub breakpoints: BTreeMap<String, Vec<Point>>,
-    pub console: Vec<String>,
+    /// The output of each session (`console.rs`).
+    pub logs: super::console::Logs,
     pub folded: BTreeSet<String>,
     pub functions: Vec<DebugFunctionPoint>,
     pub filters: Vec<DebugExceptionFilter>,
@@ -202,10 +201,11 @@ impl Data {
         self.on_change = (list.session.clone(), held.collect());
     }
 
+    /// LINE in the console of the session that shows.
     pub fn say(&mut self, line: String) {
-        self.console.push(line);
-        let over = self.console.len().saturating_sub(CONSOLE_LINES);
-        self.console.drain(..over);
+        let session = self.session().map(|s| s.id.clone()).unwrap_or_default();
+        self.logs
+            .push(&session, super::console::Said::own(line), false);
     }
 }
 
@@ -520,11 +520,6 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
     if session.is_none() && !data.runs.is_empty() {
         runs(data, &mut out);
     }
-    if !data.console.is_empty() && section(data, &mut out, "console", "Console") {
-        for (i, line) in data.console.iter().enumerate() {
-            out.push(row("line", i, line));
-        }
-    }
     out
 }
 
@@ -647,16 +642,5 @@ mod tests {
         data.children.insert(5, vec![child("self", Some(5))]);
         let deep = plan(&data).iter().filter(|r| r.kind == "var").count();
         assert_eq!(deep, DEPTH as usize);
-    }
-
-    /// Catches: the console keeps every line a program printed.
-    #[test]
-    fn the_console_keeps_its_last_lines() {
-        let mut data = Data::default();
-        for i in 0..100_000 {
-            data.say(i.to_string());
-        }
-        assert_eq!(data.console.len(), CONSOLE_LINES);
-        assert_eq!(data.console.last().map(String::as_str), Some("99999"));
     }
 }

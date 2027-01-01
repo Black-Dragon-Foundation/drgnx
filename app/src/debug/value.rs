@@ -14,7 +14,7 @@ use runstav::path_text;
 use serde_json::{Value, json};
 use tafl::{Obj, Origin, State};
 
-use super::rows::{self, Data, DebugRow, PAGE};
+use super::rows::{Data, DebugRow, PAGE};
 use super::{DEADLINE, DebugMsg, Why, code, why};
 use crate::frame::{App, Changed};
 use crate::link::Msg;
@@ -535,7 +535,7 @@ impl App {
     }
 
     /// VALUE on the clipboard. It is a text of the stopped frame's file, so that file's rules hold for it.
-    fn value_copy(&mut self, os: u64, root: &Path, value: &str) -> Changed {
+    pub(super) fn value_copy(&mut self, os: u64, root: &Path, value: &str) -> Changed {
         let file: Option<PathBuf> = self.debugger.get(root).and_then(|d| {
             let stop = d.data.session()?.stop.as_ref()?;
             let frame = stop.frames.iter().find(|f| f.id == stop.frame)?;
@@ -646,7 +646,7 @@ impl App {
         let Some(session) = d.data.session().map(|s| s.id.clone()) else {
             return;
         };
-        if d.data.console.is_empty() && d.values.past.insert(session.clone()) {
+        if d.data.logs.of(&session).is_none() && d.values.past.insert(session.clone()) {
             self.debug_past_from(root, session, 0);
         }
     }
@@ -724,10 +724,11 @@ impl App {
             } => {
                 // the answer has what came as events too
                 if *since == 0 {
-                    d.data.console.clear();
+                    d.data.logs.clear(session);
                 }
                 for line in &lines.lines {
-                    d.data.say(line.text.clone());
+                    let said = super::console::Said::of_past(line);
+                    d.data.logs.push(session, said, false);
                 }
                 if lines.lines.len() >= CONSOLE_PAGE {
                     self.debug_past_from(root, session.clone(), lines.next);

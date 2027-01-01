@@ -301,9 +301,6 @@ impl mynd::Present for DebugRow {
                         );
                         action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
                     }
-                    "line" => {
-                        ui.text(move |r| row.get(r).name).cut();
-                    }
                     _ => {
                         ui.tree_lead(|_| 1, |_| 0);
                         ui.text(move |r| row.get(r).name)
@@ -477,7 +474,6 @@ pub(super) fn field(
 #[derive(Clone, Copy)]
 pub(super) struct Fields {
     pub watch: State<String>,
-    pub eval: State<String>,
     pub condition: State<String>,
     pub log: State<String>,
     pub hit: State<String>,
@@ -615,10 +611,6 @@ pub(super) fn install(
             super::value::editing(ui, fields.set_head, fields.set);
             field(ui, fields.function, "Break on a function", "debug-function");
             field(ui, fields.watch, "Add a watch expression", "debug-watch");
-            ui.when(
-                move |r| h.get(r).state == "stopped",
-                move |ui| field(ui, fields.eval, "Evaluate", "debug-eval"),
-            );
         })
         .tag(DOC)
         .height(mynd::Size::Fill(1.0));

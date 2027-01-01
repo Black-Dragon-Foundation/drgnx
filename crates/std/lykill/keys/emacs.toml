@@ -742,6 +742,20 @@ keys = "C-s"
 when = "debugView"
 
 [[bind]]
+command = "debug.console"
+keys = "C-x C-a C-o"
+
+[[bind]]
+command = "debug.console-open"
+keys = "right"
+when = "debugConsole"
+
+[[bind]]
+command = "debug.console-close"
+keys = "left"
+when = "debugConsole"
+
+[[bind]]
 command = "debug.continue"
 keys = "C-x C-a C-r"
 

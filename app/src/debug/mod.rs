@@ -66,6 +66,7 @@ macro_rules! ask {
 // after `ask!`, which they use
 mod breakpoints;
 pub(crate) mod code;
+pub(crate) mod console;
 mod control;
 mod hover;
 mod stop;
@@ -181,6 +182,8 @@ pub(crate) struct Debugger {
     shown: Vec<(u64, Obj<DebugRow>)>,
     /// The breakpoints that the last list of their file said no program has taken.
     unbound: std::collections::HashSet<u64>,
+    /// The sessions whose console came by itself already.
+    opened: std::collections::HashSet<String>,
     /// The breakpoints of the open texts, by the file's path: where each stands now (`follow.rs`).
     followed: std::collections::HashMap<String, follow::File>,
     /// Where the breakpoint that is typed goes, when it is not set yet (`breakpoints.rs`).
@@ -354,6 +357,7 @@ impl App {
             list,
             shown: Vec::new(),
             unbound: std::collections::HashSet::new(),
+            opened: std::collections::HashSet::new(),
             followed: std::collections::HashMap::new(),
             new_at: None,
             after: None,
@@ -399,7 +403,7 @@ impl App {
                 Some(d) => {
                     let fields = page::Fields {
                         watch: d.watch,
-                        eval: d.eval,
+
                         condition: d.condition,
                         log: d.log,
                         hit: d.hit,
@@ -799,17 +803,27 @@ impl App {
                 }
             }
             "debug-output" => {
-                let session = data["session"].as_str();
-                let mine = |d: &Debugger| d.data.session().map(|s| s.id.as_str()) == session;
+                let Some(session) = data["session"].as_str() else {
+                    return false;
+                };
+                let mine = |d: &Debugger| d.data.sessions.iter().any(|s| s.id == session);
                 let Some((root, d)) = self.debugger.iter_mut().find(|(_, d)| mine(d)) else {
                     return false;
                 };
                 for line in data["lines"].as_array().into_iter().flatten() {
-                    d.data
-                        .say(line["text"].as_str().unwrap_or_default().to_owned());
+                    let said = console::Said::of_event(line);
+                    d.data.logs.push(session, said, line["more"] == true);
                 }
+                // the console comes by itself once a session; a user who closes it is not asked again
+                let first = d.opened.insert(session.to_owned());
                 let root = root.clone();
                 self.sync_debugger(&root);
+                if first
+                    && let Some(os) = self.debug_window(Some(&root))
+                    && let Err(e) = self.open_console(os, false)
+                {
+                    tracing::warn!("the debug console does not open: {e}");
+                }
             }
             "debug-breakpoints" => {
                 let Some(path) = data["path"].as_str() else {
@@ -876,6 +890,7 @@ impl App {
             objs
         });
         d.shown = shown;
+        self.sync_consoles(root);
         self.all_dirty();
     }
 
@@ -982,6 +997,7 @@ impl App {
                 .say(format!("Installing the adapter for {}.", row.name));
         }
         self.sync_debugger(&root);
+        self.open_console(os, false)?;
         Ok(self.all_dirty())
     }
 
@@ -1014,9 +1030,9 @@ impl App {
             .or_else(|| d.data.configs.first().map(|c| c.id.clone()))
             .ok_or_else(|| villa::Error::invalid("This project has no configuration to run."))?;
         d.error = String::new();
-        // a session that runs keeps its console
+        // what was said with no session is of the start before
         if d.data.session().is_none() {
-            d.data.console.clear();
+            d.data.logs.clear("");
         }
         d.data.asking = None;
         // the editor has tabs: the tasks of the start run in terminals it shows
@@ -1109,6 +1125,9 @@ impl App {
     pub(crate) fn debug_command(&mut self, os: u64, id: &str) -> villa::Result<Changed> {
         if value::mine(id) {
             return self.value_command(os, id, None);
+        }
+        if id.starts_with("debug.console") {
+            return self.console_command(os, id, None);
         }
         let Some(root) = self.debug_root(os) else {
             return Err(villa::Error::invalid(
@@ -1283,6 +1302,10 @@ impl App {
 
     /// A press on a row or a button of the view.
     pub(crate) fn debug_press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
+        if id.starts_with("debug.console") {
+            let done = self.console_command(os, id, arg);
+            return done.unwrap_or_else(|e| self.command_failed_in(os, id, &e));
+        }
         // the row under the press, made again from what the view holds
         let row = arg.and_then(|a| {
             let root = self.debug_root(os)?;
@@ -1683,6 +1706,22 @@ debug_command!(
     "Debug: break on a function",
     "Stop where the typed function is called."
 );
+debug_command!(
+    "debug.console",
+    "Debug: show the console",
+    "Show the output of the program in a tile below the code, and give it the keys.",
+    bod::Group::at(bod::Menu::Run, 1, 8).short("Debug Console")
+);
+debug_command!(
+    "debug.console-times",
+    "Debug: times in the console",
+    "Show or hide the time of each line of the debug console."
+);
+debug_command!(key "debug.console-row", "Open the line", "Open or close the group, or go where a logpoint printed.");
+debug_command!(key "debug.console-open", "Open the group", "Show the lines of the group.");
+debug_command!(key "debug.console-close", "Close the group", "Hide the lines of the group.");
+debug_command!(key "debug.console-place", "Go to the logpoint", "Open the line that printed this.");
+debug_command!(key "debug.console-copy", "Copy the line", "Copy the words of the console line.");
 debug_command!(
     "debug.filter",
     "Debug: filter the view",

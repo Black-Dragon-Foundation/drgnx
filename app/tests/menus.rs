@@ -472,8 +472,8 @@ fn the_column_of_marks_is_there_without_a_breakpoint_where_a_debugger_knows_the_
         }
         // the press on the text file sent nothing, so the first that comes is of the Rust file
         let sent = rt.block_on(until(&mut stub, "debug/breakpoints"));
-        assert_eq!(sent["params"]["op"], "add", "{sent}");
-        let path = sent["params"]["path"].as_str().unwrap();
+        assert_eq!(sent["params"]["op"]["op"], "add", "{sent}");
+        let path = sent["params"]["op"]["path"].as_str().unwrap();
         assert!(path.ends_with("a.rs"), "{path}");
         drop((stub, app, rt));
     })

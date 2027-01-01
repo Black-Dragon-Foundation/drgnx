@@ -116,6 +116,12 @@ pub(crate) struct Terms {
 }
 
 impl Terms {
+    /// A tab of window OS that shows a terminal.
+    pub(crate) fn tab_in(&self, os: u64) -> Option<u64> {
+        let mine = self.open.iter().find(|(_, v)| v.os == os);
+        mine.map(|(tab, _)| *tab)
+    }
+
     /// Whether a terminal of window OS has the keys, as the last turn saw it.
     pub(crate) fn focused_in(&self, os: u64) -> bool {
         let mut mine = self.open.values().filter(|v| v.os == os);

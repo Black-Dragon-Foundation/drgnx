@@ -88,6 +88,15 @@ what they refer to. A `+` marks a new object and a `*` a changed one since the l
 With no session, "Recorded Runs" lists the runs of the project. A press shows the stops of a run; a press on a stop
 shows its call stack and variables as they were. The pin keeps a run.
 
+## The debug console
+
+The output of the program comes in a tab "Debug Console" in a tile below the code; where a terminal tile is, the tab
+is beside it. It opens by itself at the first output of a session and never takes the keys; once you close it, that
+session does not open it again. `Ctrl+Shift+Y` shows it and gives it the keys. It has the output of the session that
+Run and Debug shows. A group opens and closes with a click, `Right` and `Left`; a closed one says how many lines it
+holds. The clock shows the time of each line; in a narrow tile without the milliseconds. A line of a logpoint has its
+place at the end, which opens it. While the program is stopped, the field "Evaluate" is under the lines.
+
 ## Filter the view
 
 The magnifier in the title of Run and Debug, or `Ctrl+F` while the view has the keys, opens a field. It narrows the

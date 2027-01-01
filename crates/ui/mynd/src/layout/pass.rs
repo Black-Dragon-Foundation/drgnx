@@ -153,6 +153,7 @@ pub(crate) fn ink_style(style: Style, ink: Ink) -> (TextRole, mot::Token) {
         Ink::Link => (plain.0, mot::Token::Accent),
         Ink::Added => (plain.0, mot::Token::Ok),
         Ink::Gone => (plain.0, mot::Token::Error),
+        Ink::Tint(colour) => (plain.0, colour),
     }
 }
 
