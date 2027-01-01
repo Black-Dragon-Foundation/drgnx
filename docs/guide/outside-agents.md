@@ -397,8 +397,7 @@ drgnx graph settings only-user-closes on          # "only I close my tasks" (no 
 ## Commands with ! in Claude Code
 
 When you type a command with `!` in Claude Code, drgnx sees a command that Claude Code started: it cannot see who
-typed it. So the command is a program of the agent, as each command that the agent runs is. `drgnx status` says what a
-command is for the hub.
+typed it. So the command is a program of the agent, as each command that the agent runs is. A refusal says so.
 
 - `! drgnx card settle …` and `! drgnx task approve …` are refused. So are the answers to the questions of a session
   and the reading and changing of a project's rules. Type the command in a terminal of your own, or use the editor.

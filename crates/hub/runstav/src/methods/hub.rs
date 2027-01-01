@@ -283,9 +283,6 @@ pub struct McpStatus {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct HubStatus {
     pub pid: u64,
-    /// Where the connection that asks comes from, in words (the hub's "origin").
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -862,6 +859,31 @@ mod pressure_tests {
         );
         assert!(StorePressure::from_change(&other, 0).is_none());
         assert!(fact.store.as_str().starts_with(PRESSURE_FACTS));
+    }
+}
+
+#[cfg(test)]
+mod status_fields_tests {
+    //! test-pattern: table
+    use super::*;
+
+    /// The top-level fields of `status` in the installed release (build 4804211086). Its `update` refuses a `status` with
+    /// a field that it does not know, and then rolls the new build back. So a new field needs a release whose update
+    /// accepts it first (this one does); when that release is the installed one, this test can go.
+    const INSTALLED: &str = "pid socket started proto proto_min records drgnx_version schema store mcp runtime \
+        refusals job_agents gateway gateway_port registrations settings busy recording watch pressure disk_pressure \
+        held_readers degraded deny_list embedder";
+
+    #[test]
+    fn a_status_has_no_field_that_the_installed_update_refuses() {
+        let schema = serde_json::to_value(schemars::schema_for!(HubStatus)).unwrap();
+        let fields = schema["properties"].as_object().expect("the fields");
+        let new: Vec<&String> = fields
+            .keys()
+            .filter(|f| !INSTALLED.split_whitespace().any(|i| i == f.as_str()))
+            .collect();
+        assert!(new.is_empty(), "{new:?}");
+        assert!(fields.len() > 20, "{}", fields.len());
     }
 }
 

@@ -201,7 +201,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
     if !sequenced {
         while let Some(l) = reader.next(&mut r, &out).await {
             #[cfg(feature = "test-hooks")]
-            if said_origin::serve(&mut session, &out, &l)
+            if said_origin::serve(&front, &mut session, &out, &l)
                 || flood::serve(&out, &l).await
                 || owner_gone::serve(&front, &out, &l).await
                 || advance::serve(&front, &out, &l).await
@@ -281,7 +281,7 @@ async fn sequenced(
                 }
                 Some(Msg::Serve(l, done)) => {
                     if out.line_read()
-                        && !(said_origin::serve(session, out, &l)
+                        && !(said_origin::serve(front, session, out, &l)
                             || flood::serve(out, &l).await
                             || owner_gone::serve(front, out, &l).await
                             || advance::serve(front, out, &l).await
@@ -511,36 +511,42 @@ mod of_the_search {
 /// `work.db` writes through the graph's writer and answers `{store, version}`, the version the transaction's `tx` id;
 /// `search.db` writes through its store's writer and answers `{store}`. Any other store is `invalid-params`.
 /// `__test_origin {origin}` (test-hooks): a test says where this connection comes from (`editor`, `other`, `program`;
-/// none: as the system says). The tests of the hub answer cards from a test program, below the agents they attach. The
-/// installed build has no such door.
+/// none: as the system says, and the answer is the words for it). The tests of the hub answer cards from a test program,
+/// below the agents they attach. The installed build has no such door.
 #[cfg(feature = "test-hooks")]
 mod said_origin {
     use super::Outbox;
+    use crate::front::Front;
     use crate::hello::Session;
     use crate::origin::Origin;
     use runstav::wire::Request;
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_origin` request (true), else leave it to the dispatcher.
-    pub(super) fn serve(session: &mut Session, out: &Outbox, line: &str) -> bool {
+    pub(super) fn serve(front: &Front, session: &mut Session, out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
         if req.method != "__test_origin" {
             return false;
         }
-        session.peer.said = match req.params["origin"].as_str() {
+        let word = req.params["origin"].as_str();
+        session.peer.said = match word {
             Some("editor") => Some(Origin::Editor),
             Some("other") => Some(Origin::Other),
             Some("program") => Some(Origin::Program { agent: None }),
             _ => None,
+        };
+        let answer = match word {
+            Some(_) => json!(true),
+            None => json!(front.origin(session).words()),
         };
         if let Some(id) = req.id {
             out.push(crate::front::answer_line(
                 0,
                 Some(&req.method),
                 id,
-                Ok(json!(true)),
+                Ok(answer),
                 vec![],
             ));
         }

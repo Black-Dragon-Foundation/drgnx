@@ -19,7 +19,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": false}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/get", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"session": {"status": "busy", "queue": []}, "seq": "$number", "entries": [{"type": "user", "text": "silent 3"}]}}}
-{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle", "turns": 1}}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/get", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"session": {"status": "idle"}, "seq": "$number", "entries": [{"type": "user", "text": "silent 3"}, {"type": "stop", "stop": "EndTurn"}]}}}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/send", "params": {"id": "$sid", "text": "delivered", "if_free": true}}}

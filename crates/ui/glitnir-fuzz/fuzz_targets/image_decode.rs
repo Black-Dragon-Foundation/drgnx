@@ -38,6 +38,7 @@ fuzz_target!(|data: &[u8]| {
     let mut p = Params {
         limit_w: limit,
         limit_h: limit,
+        max_pixels: -1,
         bg_set: knobs[0] & 1,
         bg_r: u16::from(knobs[0]) << 8,
         bg_g: u16::from(knobs[1]) << 8,
