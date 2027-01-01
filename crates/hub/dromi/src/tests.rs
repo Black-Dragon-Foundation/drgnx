@@ -71,6 +71,81 @@ impl Fx {
     }
 }
 
+/// A session's conversation files of the temporary folder are kept, whole: Claude's transcripts with their subagents
+/// and Codex's session files, never a sign-in, never through a link; a program that still writes there is waited for,
+/// and a second look changes nothing.
+#[test]
+fn the_conversation_files_of_the_temporary_folder_are_kept() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let scratch = crate::scratch_path(&env, "S1");
+        let write = |rel: &str, text: &str| {
+            let at = scratch.join(rel);
+            eitri::fs::create_dir_all(b, at.parent().unwrap()).unwrap();
+            eitri::fs::write(b, at, text).unwrap();
+        };
+        write("claude-project/A.jsonl", "{\"a\":1}\n");
+        write("claude-project/A/subagents/agent-1.jsonl", "{\"s\":1}\n");
+        write("claude-project/memory/note.md", "memory");
+        write("login/sessions/2027/01/01/rollout-x.jsonl", "{\"c\":1}\n");
+        write("login/auth.json", "not a conversation");
+        eitri::fs::write(b, fx.p("home/other"), "yours").unwrap();
+        eitri::fs::symlink(
+            b,
+            fx.p("home/other"),
+            scratch.join("claude-project/L.jsonl"),
+        )
+        .unwrap();
+        let kept = crate::kept_dir(&paths::state_dir(&env).join("hub"), "S1");
+
+        let at_work = format!("bwrap\0--bind\0{}/claude-project\0/x\0", scratch.display());
+        assert!(!crate::keep_scratch(b, &env, "S1", &[at_work.into_bytes()]).unwrap());
+        assert!(
+            !eitri::fs::present(b, &kept),
+            "its program writes there still"
+        );
+        let another = format!("bwrap\0{}0/x\0", scratch.display());
+        assert!(crate::keep_scratch(b, &env, "S1", &[another.into_bytes()]).unwrap());
+
+        for (rel, text) in [
+            ("claude-project/A.jsonl", "{\"a\":1}\n"),
+            ("claude-project/A/subagents/agent-1.jsonl", "{\"s\":1}\n"),
+            ("login/sessions/2027/01/01/rollout-x.jsonl", "{\"c\":1}\n"),
+        ] {
+            assert_eq!(
+                eitri::fs::read_to_string(b, kept.join(rel)).unwrap(),
+                text,
+                "{rel}"
+            );
+            use std::os::unix::fs::PermissionsExt;
+            let mode = eitri::fs::metadata(b, kept.join(rel))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{rel}");
+        }
+        for left in [
+            "claude-project/L.jsonl",
+            "claude-project/memory",
+            "login/auth.json",
+        ] {
+            assert!(!eitri::fs::present(b, kept.join(left)), "{left}");
+        }
+        eitri::fs::write(b, scratch.join("claude-project/A.jsonl"), "older").unwrap();
+        assert!(!crate::keep_scratch(b, &env, "S1", &[]).unwrap());
+        assert_eq!(
+            eitri::fs::read_to_string(b, kept.join("claude-project/A.jsonl")).unwrap(),
+            "{\"a\":1}\n"
+        );
+        // no files, no folder
+        assert!(!crate::keep_scratch(b, &env, "S2", &[]).unwrap());
+        let none = crate::kept_dir(&paths::state_dir(&env).join("hub"), "S2");
+        assert!(!eitri::fs::present(b, none));
+    })
+    .unwrap();
+}
+
 #[test]
 fn context_closes_data_state_config_and_sockets() {
     saman::entry(|b| {

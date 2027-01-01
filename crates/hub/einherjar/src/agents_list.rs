@@ -961,9 +961,14 @@ async fn erase(front: &dyn Host, sid: &str) -> Result<(), Error> {
     // the program's files of a conversation that went on here
     if let Some(dirs) = front.dirs().get() {
         let kept = dromi::kept_dir(&dirs.hub, sid);
-        crate::clock::blocking(move |b| match eitri::fs::remove_dir_all(b, &kept) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        let note = dromi::not_kept(&dirs.hub, sid);
+        crate::clock::blocking(move |b| {
+            // most conversations have no note of a copy that failed
+            let _absent = eitri::fs::remove_file(b, &note);
+            match eitri::fs::remove_dir_all(b, &kept) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
         })
         .await
         .map_err(internal)?

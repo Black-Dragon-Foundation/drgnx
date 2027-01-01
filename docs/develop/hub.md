@@ -3014,6 +3014,12 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
   `.part` folders, so a folder with no row of the store stays. The session's `meta.copy` is the copy's file; when that
   file is gone, a resume ends in `LaunchFail::CopyGone` with no retry and no new conversation, and `search` lists the
   original again.
+- **The files of the temporary folder** (`dromi::keep_scratch`): what a session's program wrote in its scratch stand-ins
+  (`claude-project`, `login/sessions`), also a copy that an older release made there, is copied into its
+  `agent-files/SID` the same way, for every session with a row: at the hub's start, beside the restore of the rows,
+  and before each launch of that session. No link is followed and nothing else of `login/` is taken. A session whose
+  sandbox still runs is left to its next launch. A copy that fails stops nothing: it leaves `agent-files/SID.failed`,
+  which `drgnx doctor` names.
 - **Off**: with `agents.history` off every method but subscribe refuses, nothing is read, and `history.db` is
   deleted.
 

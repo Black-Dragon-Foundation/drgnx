@@ -20,6 +20,7 @@ use std::time::Duration;
 
 mod args;
 mod detect;
+mod kept;
 pub mod launch;
 mod net_cell;
 mod resumed;
@@ -30,6 +31,7 @@ pub use args::SandboxCheckArgs;
 #[cfg(feature = "test-hooks")]
 pub use args::SandboxRunArgs;
 pub use detect::{detect, pick, refusal, setup_at};
+pub use kept::{keep_scratch, not_kept, running_commands};
 pub use net_cell::NetCell;
 pub use resumed::{Grant, checked_file};
 pub use scratch::{scratch_dir, scratch_path};
@@ -1430,6 +1432,9 @@ fn bind_kept(
         return Ok(());
     }
     if target != gleipnir::Target::LinuxBwrap {
+        if eitri::fs::present(b, kept.join(kept::RESCUED)) {
+            return Ok(());
+        }
         return Err(Refusal {
             rule: Rule::Setup,
             path: Some(kept.to_path_buf()),
@@ -1814,6 +1819,12 @@ pub fn session_spec(
         write.extend(g.write);
         login_binds = g.binds;
         let kept = kept_dir(&paths::state_dir(env).join("hub"), &shape.sid);
+        // what an earlier launch left in the temporary folder; no program of this session runs now
+        if target == gleipnir::Target::LinuxBwrap
+            && let Err(e) = keep_scratch(b3, env, &shape.sid, &[])
+        {
+            tracing::warn!(sid = shape.sid, "not kept before this launch: {e}");
+        }
         bind_kept(b3, &kept, dir, &shape.cwd, target, &mut login_binds)?;
     }
     write.extend(plan.own_home.clone());

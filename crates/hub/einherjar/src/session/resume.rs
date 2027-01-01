@@ -12,6 +12,45 @@ use stjorn::cleared::{Draft, Facts, Out};
 pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
     crate::agents_list::finish_deletes(front).await;
     drop_cut_copies(front).await;
+    // side by side: a launch copies its own session's files before it starts, and waits for no other
+    tokio::join!(keep_scratches(hub), restore_rows(hub, front));
+}
+
+/// The conversation files that every recorded session has in the temporary folder are kept ([`dromi::keep_scratch`]),
+/// before anything can clean that folder. A failure is logged there and stops nothing.
+async fn keep_scratches(hub: &super::super::Hub) {
+    let Some(db) = hub.db() else {
+        return;
+    };
+    let ids = db
+        .read(|c| {
+            let mut q = c.prepare("select sid from asession")?;
+            let ids = q.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(ids.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await;
+    let ids = match ids {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!("the sessions whose files are kept not read: {e}");
+            return;
+        }
+    };
+    let done = crate::clock::blocking(move |b| {
+        let env = runstav::paths::Env::process();
+        let running = dromi::running_commands(b);
+        for sid in ids {
+            // the failure is said by `keep_scratch`, and the next one goes on
+            let _said_there = dromi::keep_scratch(b, &env, &sid, &running);
+        }
+    })
+    .await;
+    if let Err(e) = done {
+        tracing::warn!("the sessions' files not kept: {e}");
+    }
+}
+
+async fn restore_rows(hub: &super::super::Hub, front: &dyn Host) {
     crate::agents_list::label_unlabelled(front).await;
     // the sessions that ended `agents.ended-days` ago leave the list first
     if let Some(db) = hub.db() {
