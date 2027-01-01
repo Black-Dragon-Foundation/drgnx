@@ -598,7 +598,7 @@ mod spawn_linux {
         after_move: impl FnOnce(&mut Moved),
     ) -> io::Result<Started> {
         let above = targets_above(&spec.pass_fds)?;
-        let mut moved = Moved::none();
+        let mut moved = Moved::default();
         let mut opens: Vec<(RawFd, CString, libc::c_int)> = Vec::new();
         let mut parent = Started {
             pid: 0,

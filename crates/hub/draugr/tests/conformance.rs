@@ -52,7 +52,7 @@ fn spawn_env_is_explicit() {
 
 /// Whether PID is gone or a zombie (`/proc/PID/stat`'s state).
 fn gone(b2: &saman::Blocking, pid: u32) -> bool {
-    match eitri::fs::read(b2, format!("/proc/{pid}/stat")) {
+    match eitri::fs::read(b2, crate::platform::stat(pid)) {
         Err(_) => true,
         Ok(b) => {
             let s = String::from_utf8_lossy(&b);

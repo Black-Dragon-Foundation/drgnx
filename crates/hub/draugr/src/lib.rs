@@ -18,19 +18,16 @@
 
 pub mod cores;
 pub mod env;
-pub mod exit;
 pub mod git;
 pub mod groups;
-pub mod heap;
-pub mod ioclass;
-mod native;
-pub mod oom;
 pub mod places;
-pub mod progress;
+mod platform;
 pub mod reap;
 pub mod run;
 pub mod spawn;
-pub mod starttime;
+
+use platform::native;
+pub use platform::{exit, heap, ioclass, oom, progress, starttime};
 
 pub use cores::limit_cores;
 pub use native::StdChild;

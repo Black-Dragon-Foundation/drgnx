@@ -68,7 +68,7 @@ fn a_blocking_start_forks_nothing_and_gives_the_childs_streams() {
         // SAFETY: plain queries about our own child.
         let sid = unsafe { libc::getsid(pid) };
         assert_eq!(sid, pid, "the shell leads a session of its own");
-        let stat = eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).unwrap();
+        let stat = eitri::fs::read_to_string(b, crate::platform::stat(pid)).unwrap();
         let tty: &str = stat
             .rsplit_once(')')
             .unwrap()
