@@ -366,6 +366,10 @@ impl App {
         if let Some(got) = self.menu_moved(os, (x, y)) {
             return got;
         }
+        // a stopped program's value at the name under the pointer (`debug/hover.rs`)
+        if self.active_drag.is_none() {
+            self.debug_pointer(os, (x, y));
+        }
         let hovered = if self.docs.documents().hover(os, Some((x, y))) {
             self.dirty(os)
         } else {

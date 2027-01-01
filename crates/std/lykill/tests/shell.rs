@@ -217,7 +217,7 @@ fn the_shipped_profiles_read_clean() {
         // that deletes a text and of the History, those that move the focus, those of the Agents panel, of a review and of
         // the card of an undo, the vscode profile's folder, and those of find, completion, the language servers, the
         // tiles, the terminal, Source Control and Run and Debug
-        let want = if name == "emacs" { 270 } else { 213 };
+        let want = if name == "emacs" { 275 } else { 214 };
         assert_eq!(p.bindings.len(), want, "{name}: its shipped rows");
     }
 }

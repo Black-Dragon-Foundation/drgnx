@@ -18,6 +18,10 @@ use super::{DEADLINE, DebugMsg, Why, code, why};
 use crate::frame::{App, Changed};
 use crate::link::Msg;
 
+/// Where the card of an asked value goes: the window, the view, the version of its text, and the place of a resting
+/// pointer (none: at the cursor).
+pub(super) type Tip = (u64, Obj<ViewModel>, u64, Option<(Lp, Lp)>);
+
 /// The lines of one answer of `debug/console`.
 const CONSOLE_PAGE: usize = 256;
 /// The lines of a value that the card at the cursor shows, and the most of one line.
@@ -63,7 +67,7 @@ pub(super) struct Panel {
     /// The sessions whose earlier output was asked for.
     past: HashSet<String>,
     /// The window, view and version of the text that a card is asked for.
-    tip: Option<(u64, Obj<ViewModel>, u64)>,
+    pub(super) tip: Option<Tip>,
 }
 
 impl Panel {
@@ -124,6 +128,8 @@ pub enum Told {
         since: u64,
         got: Result<DebugConsoleLines, Why>,
     },
+    /// The pointer stayed on NAME in window OS.
+    Rested { os: u64, name: String, version: u64 },
     /// The value at the cursor.
     Tip {
         expr: String,
@@ -196,7 +202,7 @@ fn hex(text: &str) -> Option<Vec<u8>> {
         .filter(|c| !c.is_whitespace())
         .map(|c| c.to_digit(16))
         .collect::<Option<_>>()?;
-    if digits.is_empty() || digits.len() % 2 != 0 {
+    if digits.is_empty() || !digits.len().is_multiple_of(2) {
         return None;
     }
     digits
@@ -458,7 +464,7 @@ impl App {
         let Some(d) = self.debugger.get_mut(root) else {
             return Ok(Changed::Nothing);
         };
-        d.values.tip = Some((os, view, spot.version));
+        d.values.tip = Some((os, view, spot.version, None));
         let params = json!({ "session": session, "expr": expr, "context": "hover" });
         ask!(
             self,
@@ -486,14 +492,18 @@ impl App {
             .debugger
             .get_mut(root)
             .and_then(|d| d.values.tip.take());
-        let Some((os, view, version)) = tip else {
+        let Some((os, view, version, rest)) = tip else {
             return false;
         };
+        // a rest on a name that has no value (a keyword) says nothing
+        if rest.is_some() && got.is_err() {
+            return false;
+        }
         let lines = match got {
             Ok(v) => card(expr, &v.result),
             Err(e) => card(expr, &e.1),
         };
-        self.words_card(b, os, view, version, lines);
+        self.words_card(b, os, view, version, rest, lines);
         true
     }
 
@@ -633,6 +643,10 @@ impl App {
 
     /// An answer of this module's calls. True when a view changed.
     pub(super) fn value_told(&mut self, root: &Path, told: &Told) -> bool {
+        if let Told::Rested { os, name, version } = told {
+            self.debug_rested(root, *os, name, *version);
+            return false;
+        }
         let Some(d) = self.debugger.get_mut(root) else {
             return false;
         };
@@ -695,7 +709,7 @@ impl App {
             Told::Changed { got: Err(e), .. }
             | Told::More { got: Err(e), .. }
             | Told::Past { got: Err(e), .. } => d.error.clone_from(&e.1),
-            Told::Tip { .. } => return false,
+            Told::Tip { .. } | Told::Rested { .. } => return false,
         }
         self.sync_debugger(root);
         true

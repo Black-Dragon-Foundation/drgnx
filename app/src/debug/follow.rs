@@ -13,8 +13,8 @@ use super::rows::Point;
 /// What is followed of one file's breakpoints while its text is open.
 pub(super) struct File {
     pub(super) doc: DocId,
-    /// The text's version at the last look.
-    version: Option<u64>,
+    /// The text's version at the last look, and whether the file had it: a save changes no version.
+    seen: Option<(u64, bool)>,
     /// Of the saved text that the file had at the last look at a saved one; none: no saved text was seen.
     saved_text: Option<u64>,
     points: HashMap<u64, Followed>,
@@ -61,7 +61,7 @@ impl File {
     pub(super) fn new(doc: DocId, looked: bool) -> File {
         File {
             doc,
-            version: None,
+            seen: None,
             saved_text: None,
             points: HashMap::new(),
             looked,
@@ -78,8 +78,7 @@ impl File {
         points: &mut [Point],
     ) -> Vec<(u64, u32)> {
         let mut moves = Vec::new();
-        let changed = self.version != Some(buffer.local_version());
-        if saved && changed {
+        if saved && self.seen != Some((buffer.local_version(), true)) {
             let text = hash(buffer);
             // back at the text that was saved: each breakpoint is where the store has it
             let same = self.saved_text == Some(text);
@@ -134,7 +133,7 @@ impl File {
         }
         let there: HashSet<u64> = points.iter().map(|p| p.id).collect();
         self.points.retain(|id, _| there.contains(id));
-        self.version = Some(buffer.local_version());
+        self.seen = Some((buffer.local_version(), saved));
         self.looked = true;
         moves
     }

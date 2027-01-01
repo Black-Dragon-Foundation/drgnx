@@ -72,6 +72,7 @@ impl App {
             lines: vec![box_line(&old)],
             mark: Some(0),
             top: 0,
+            at: None,
             naming: Some(Naming {
                 line: q.at.0,
                 column: q.at.1,

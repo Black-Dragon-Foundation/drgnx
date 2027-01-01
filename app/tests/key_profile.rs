@@ -320,7 +320,7 @@ const VSCODE_ONLY: [(&str, &str); 12] = [
 ];
 
 /// The commands with a key in the Emacs profile only, each with why the VS Code profile has none.
-const EMACS_ONLY: [(&str, &str); 32] = [
+const EMACS_ONLY: [(&str, &str); 36] = [
     ("clipboard.next", "the arrows do it"),
     ("clipboard.previous", "the arrows do it"),
     (
@@ -343,6 +343,22 @@ const EMACS_ONLY: [(&str, &str); 32] = [
     (
         "cursor.view-spot",
         "an Emacs habit; VS Code has no key for it",
+    ),
+    (
+        "debug.breakpoint-condition",
+        "VS Code has no key: the menu of the line number",
+    ),
+    (
+        "debug.breakpoint-enable",
+        "VS Code has no key: the menu of the line number",
+    ),
+    (
+        "debug.breakpoint-log",
+        "VS Code has no key: the menu of the line number",
+    ),
+    (
+        "debug.breakpoints-remove-all",
+        "VS Code has no key: the button of Breakpoints",
     ),
     ("debug.pause", "F6 goes to the next part of the window"),
     (

@@ -10,7 +10,7 @@ mod rename;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kvardi::WindowPos;
+use kvardi::{Lp, WindowPos};
 use lykill::{KeyCode, KeyEvent, Named};
 use mynd::Obj;
 use mynd::kit::MenuRow;
@@ -161,6 +161,8 @@ struct Pick {
     top: usize,
     /// The list is the box of a new name.
     naming: Option<rename::Naming>,
+    /// The list stands here, at the pointer; none: at the cursor.
+    at: Option<(Lp, Lp)>,
 }
 
 enum Got {
@@ -603,15 +605,20 @@ impl App {
         self.code.goto = tab.map(|tab| (tab, place.line, place.column));
     }
 
-    /// A card at the cursor of VIEW with LINES to read, as a server's words about a place.
+    /// A card with LINES to read, as a server's words about a place: at AT of the window, else at the cursor of VIEW.
     pub(crate) fn words_card(
         &mut self,
         b: &saman::Blocking,
         os: u64,
         view: Obj<ViewModel>,
         version: u64,
+        at: Option<(Lp, Lp)>,
         lines: Vec<String>,
     ) {
+        // a card of the resting pointer takes no other list's place
+        if at.is_some() && self.code.pick.as_ref().is_some_and(|p| p.at.is_none()) {
+            return;
+        }
         let lines = lines
             .into_iter()
             .map(|words| Line {
@@ -628,6 +635,7 @@ impl App {
             mark: None,
             top: 0,
             naming: None,
+            at,
         });
         self.pick_show(b);
     }
@@ -648,6 +656,7 @@ impl App {
             mark,
             top: 0,
             naming: None,
+            at: None,
         });
         self.pick_show(b);
     }
@@ -665,12 +674,13 @@ impl App {
                 ..MenuRow::default()
             })
             .collect();
-        let (os, view) = (p.os, p.view);
+        let (os, view, pointer) = (p.os, p.view, p.at);
         let mark = p.mark.and_then(|m| m.checked_sub(p.top));
         let docs = self.docs.documents();
         let row = docs.cursor_row(view).and_then(|(_, row)| row);
-        let shown = docs.drawn_caret(view).or(row);
-        let shown = shown.is_some_and(|at| self.show_list(b, os, &rows, At::Thing(at), mark, true));
+        let caret = docs.drawn_caret(view).or(row).map(At::Thing);
+        let at = pointer.map(At::Pointer).or(caret);
+        let shown = at.is_some_and(|at| self.show_list(b, os, &rows, at, mark, true));
         if !shown {
             self.code.pick = None;
         }
@@ -774,6 +784,7 @@ impl App {
             mark: Some(0),
             top: 0,
             naming: None,
+            at: None,
         });
         self.pick_show(b);
         self.all_dirty()

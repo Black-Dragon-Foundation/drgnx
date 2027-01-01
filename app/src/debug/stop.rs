@@ -170,7 +170,6 @@ impl App {
         let docs = self.docs.docs();
         let shown: Vec<_> = self
             .tab_views()
-            .into_iter()
             .map(|(path, view)| {
                 let name = path_text::encode(&path);
                 let ghost = lines
@@ -265,7 +264,7 @@ mod tests {
         );
         let mut one = stop.clone();
         one.threads.truncate(1);
-        assert_eq!(threads(&one, frames.clone()), frames);
+        assert!(threads(&one, frames.clone()) == frames);
         let data = Data {
             sessions: vec![DebugSession {
                 stop: Some(stop),

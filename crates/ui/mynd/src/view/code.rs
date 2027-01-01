@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use kvardi::Lp;
 use mot::Token;
 use skjal::How;
 use skra::Made;
@@ -16,6 +17,28 @@ use crate::store::Typed;
 
 /// The most letters of a line that are read to find the word at a cursor.
 const LINE_MOST: usize = 4096;
+
+/// About half the width of a letter: a place in a text says the nearer edge of a letter, and this much to the left of
+/// the pointer names the letter under it.
+const HALF_LETTER: f32 = 3.5;
+
+/// The name that the letter CHAR of BUF is a part of, with the names before it that a dot joins to it (`self.size`).
+fn name_at(buf: &Buffer, char: usize) -> Option<String> {
+    let range = buf.line_chars(buf.line_of_char(char))?;
+    let end = range.end.min(range.start + LINE_MOST);
+    let text: Vec<char> = buf.slice(range.start..end).chars().collect();
+    let at = char.checked_sub(range.start)?;
+    if !text.get(at).is_some_and(|c| is_word(*c)) {
+        return None;
+    }
+    let word_from = |to: usize| to - text[..to].iter().rev().take_while(|c| is_word(**c)).count();
+    let mut from = word_from(at);
+    while from >= 2 && text[from - 1] == '.' && is_word(text[from - 2]) {
+        from = word_from(from - 1);
+    }
+    let to = at + text[at..].iter().take_while(|c| is_word(**c)).count();
+    Some(text[from..to].iter().collect())
+}
 
 /// Where the main cursor of a view is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +80,27 @@ impl Documents {
         let p = self.text.panes.get(&v.key())?;
         let st = self.text.store.state();
         Some(f(st.docs.get(st.view(p.n).ok()?.doc).ok()?.buffer()))
+    }
+
+    /// The view whose text is under AT of window WINDOW, the name there, and the version of the text: none beside a
+    /// name.
+    pub fn name_under(
+        &mut self,
+        window: u64,
+        (x, y): (Lp, Lp),
+    ) -> Option<(Obj<ViewModel>, String, u64)> {
+        let (_, v) = self.view_under(window, (x, y))?;
+        let seen = self.text.panes.get(&v.key())?.seen?;
+        let x = Lp(x.0 - HALF_LETTER);
+        if x.0 < seen.x {
+            return None;
+        }
+        let point = self.view_point(v, (x, y))?;
+        let (name, version) = self.on_text(v, |t| {
+            let char = t.map.to_buffer(t.buf, point);
+            name_at(t.buf, char).map(|name| (name, t.buf.local_version()))
+        })??;
+        Some((v, name, version))
     }
 
     /// Where the main cursor of view V is.

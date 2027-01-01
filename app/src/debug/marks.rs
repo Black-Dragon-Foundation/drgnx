@@ -12,6 +12,7 @@ use skra::DocId;
 use tafl::Obj;
 use vefr::Anchor;
 
+use super::follow;
 use super::rows::{Data, Point};
 use crate::frame::App;
 

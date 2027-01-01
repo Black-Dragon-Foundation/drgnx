@@ -110,7 +110,8 @@ where it is in memory. The menu of a watch changes it and moves it up or down; a
 value that the stop before had differently is in the warn colour. A long list says **Show more**, a deep stack **Show
 more frames**, and two or more library frames in a row are one row that opens them. **Debug: show the value at the
 cursor** puts the value of the selection or the name there in a card; **Debug: evaluate the selection** and **Debug:
-watch the selection** take the selected text. A frame whose code is no file opens its source in a page.
+watch the selection** take the selected text. While the program is stopped, the mouse at rest on a name shows its value
+in the same card; a key or a press closes the card. A frame whose code is no file opens its source in a page.
 
 ## Keys
 

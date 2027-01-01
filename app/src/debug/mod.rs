@@ -3,8 +3,6 @@
 //! writer ([`App::debug_told`]), and makes the rows of it. It asks again when the hub's event says that a session or
 //! a file's breakpoints changed.
 
-mod breakpoints;
-mod control;
 mod follow;
 mod inline;
 mod marks;
@@ -65,7 +63,10 @@ macro_rules! ask {
 }
 
 // after `ask!`, which they use
+mod breakpoints;
 pub(crate) mod code;
+mod control;
+mod hover;
 mod stop;
 mod value;
 
@@ -176,6 +177,8 @@ pub(crate) struct Debugger {
     new_at: Option<(String, u32)>,
     /// The next start runs without debugging.
     quiet: bool,
+    /// The name under the pointer that waits to be looked at (`hover.rs`).
+    rest: Option<hover::Rest>,
     values: value::Panel,
     configs: Configs,
 }
@@ -309,6 +312,7 @@ impl App {
             followed: std::collections::HashMap::new(),
             new_at: None,
             quiet: false,
+            rest: None,
             values: value::Panel::new(set_head, set),
             configs: Configs::Unread,
         });
