@@ -380,6 +380,10 @@ impl BlockRef<'_> {
     pub fn unseen(&mut self) -> &mut Self {
         self.mods(|m| m.unseen = true)
     }
+    /// The block lies over others and takes no pointer: a press and a drop reach what is under it.
+    pub fn through(&mut self) -> &mut Self {
+        self.mods(|m| m.through = true)
+    }
     /// The block's ring takes the focus colour while the focus is in it, with a soft line outside it.
     pub fn focus_within(&mut self) -> &mut Self {
         self.mods(|m| m.focus_within = true)
