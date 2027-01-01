@@ -36,15 +36,22 @@ required-features = ["fleet"]
 name = "fleet_link"
 required-features = ["fleet"]
 
+# reads a thread's CPU time (`RUSAGE_THREAD`), which only Linux counts
+[[bench]]
+name = "past_scan"
+path = "benches/linux/past_scan.rs"
+
 # the link drills (test/runners/drills.sh): the link broken mid-job, the hub restarted, the runner's guards; sets HOME
 [[test]]
 name = "fleet_drills"
+path = "tests/linux/fleet_drills.rs"
 required-features = ["fleet"]
 
 # cloud machines' SSH: a mock cloud's machine (a fake runner) reached by certificate, its pinned host keys; sets
 # SSH_AUTH_SOCK, as fleet_link does
 [[test]]
 name = "fleet_cloud"
+path = "tests/linux/fleet_cloud.rs"
 required-features = ["fleet", "test-hooks"]
 
 # what the binary and the files of `tests`, `benches` and `examples` name

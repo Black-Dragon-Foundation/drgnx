@@ -12,7 +12,6 @@
 //! machine's figures there (`test-machine.json`), so admission reads the fake runner, not the desktop's load and
 //! disk. Every row is [C]: a real `serve`, and the jobs it starts, announce their state in frames or files, and the
 //! row waits on that state; a job that must stay running parks on a FIFO in its container until the row writes to it.
-#![cfg(target_os = "linux")]
 
 use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
 use hofr::{AttemptState, Frame, JobRef, Nonce, PROTO_VERSION};

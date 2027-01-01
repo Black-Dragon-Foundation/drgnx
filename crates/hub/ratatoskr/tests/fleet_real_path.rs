@@ -12,7 +12,6 @@
 //!
 //! The hub binary is the build's `ratatoskr`, beside the test's `deps/` (where the stage copies it), else the one this
 //! build made. A missing share, hub binary or image fails the row: never a skip.
-#![cfg(target_os = "linux")]
 
 use crate::support::{BIN, Hub, Root, ask};
 use holl::runners::job::{Kind, Phase, Site, Store};

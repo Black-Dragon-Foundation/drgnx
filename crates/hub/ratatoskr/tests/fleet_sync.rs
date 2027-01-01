@@ -14,7 +14,6 @@
 //! into a runner root of its own and writes the quiet machine's figures there. The origin is git's own `http-backend`
 //! served by the row from the harness. Every row is [C]: a real `serve` announces its state in frames, the queue's
 //! rows say where each job is and why, and the row waits on that.
-#![cfg(target_os = "linux")]
 
 use forseti::{Expect, JobSpec, Kind, Lane, Priority, Range, RunnerTrust, Weight};
 use holl::proc::{Command, Io};

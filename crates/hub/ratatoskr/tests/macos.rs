@@ -9,7 +9,6 @@
 //!
 //! Every row says its pattern: [D] pure (real git or ssh in a temp dir where it names them), [C] a real child whose
 //! announced end the row waits on. No sleeps, no widened deadlines.
-#![cfg(all(unix, not(target_os = "android")))]
 
 use forseti::place::{
     Accept, Candidate, Pick, PlaceCtx, RunnerState, Send, filter, pick, trust_ok, why_here,

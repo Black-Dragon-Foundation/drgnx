@@ -9,7 +9,9 @@
 mod agent_tools;
 mod agents_hook;
 mod agents_setup;
+#[cfg(all(target_os = "linux", feature = "test-hooks"))]
 mod browser_real;
+#[path = "linux/browser_sandboxed.rs"]
 mod browser_sandboxed;
 mod control;
 mod debug_lsp_command;
@@ -23,12 +25,14 @@ mod gated;
 mod gated_exit;
 mod history_eval;
 mod hrafn_parse;
+#[path = "linux/hrafn_parse_sandbox.rs"]
 mod hrafn_parse_sandbox;
 mod hub_reads_its_clock;
 mod idle_minute;
 mod idle_restart;
 mod jobs_service;
 mod language_server_stand_in;
+#[cfg(target_os = "linux")]
 mod launch_sandboxed;
 mod mac_runner;
 mod macos;
@@ -36,13 +40,17 @@ mod memory_cli;
 mod memory_hook;
 mod no_old_history;
 mod pair_timing;
+mod platform;
 mod private_doors;
 mod proc_record;
 mod question_time;
 mod record_folders;
 mod runners_orders;
+#[cfg(target_os = "linux")]
 mod sandbox_check;
+#[path = "linux/sandbox_inner.rs"]
 mod sandbox_inner;
+#[cfg(all(target_os = "linux", feature = "test-hooks"))]
 mod sandbox_run;
 mod search_deny;
 mod search_download;

@@ -11,7 +11,6 @@
 //!
 //! Race-proof pattern C (handshake): every wait is for an answer (the host's ready line, a CDP reply or event, a
 //! broker event, a process's end), each under a deadline that only fails the test.
-#![cfg(all(target_os = "linux", feature = "test-hooks"))]
 
 use holl::proc::{Command, Io};
 use std::io::{Read, Write};

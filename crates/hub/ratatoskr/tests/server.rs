@@ -138,17 +138,19 @@ fn the_path_is_statted_not_proc_self_exe() {
         let (mut child, exec) = support::ExecHandshake::spawn(b, &mut cmd).unwrap();
         exec.wait(b);
         let by_path = ExeWatch::new(b, &live).unwrap();
-        #[cfg(target_os = "linux")]
-        let by_link = ExeWatch::new(b, Path::new(&format!("/proc/{}/exe", child.id()))).unwrap();
+        let by_link = crate::platform::LINUX.then(|| {
+            ExeWatch::new(b, &support::platform::proc(format!("{}/exe", child.id()))).unwrap()
+        });
         assert!(!by_path.changed(b));
         // the update: a rename-replace of the file at the path
         eitri::fs::rename(b, &other, &live).unwrap();
         assert!(by_path.changed(b), "the path now holds another file");
-        #[cfg(target_os = "linux")]
-        assert!(
-            !by_link.changed(b),
-            "/proc/PID/exe follows the running inode, which a rename leaves alone"
-        );
+        if let Some(by_link) = &by_link {
+            assert!(
+                !by_link.changed(b),
+                "the link to a process's image follows the running inode, which a rename leaves alone"
+            );
+        }
         // a missing file has not changed (it is looked at again later)
         eitri::fs::remove_file(b, &live).unwrap();
         assert!(!by_path.changed(b));
@@ -321,8 +323,9 @@ fn the_lock_file_holds_pid_and_start_time() {
         assert_eq!(fields[0], hub.pid().to_string());
         let start: u64 = fields[1].parse().expect("a number");
         assert!(start > 0);
-        if cfg!(target_os = "linux") {
-            let stat = eitri::fs::read_to_string(b, format!("/proc/{}/stat", hub.pid())).unwrap();
+        if crate::platform::LINUX {
+            let stat = support::platform::proc(format!("{}/stat", hub.pid()));
+            let stat = eitri::fs::read_to_string(b, stat).unwrap();
             let field_22 = stat
                 .rsplit_once(')')
                 .unwrap()
@@ -1347,28 +1350,6 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
     .unwrap();
 }
 
-/// The image PID runs: `/proc/PID/exe` on Linux; macOS has no `/proc`, so `proc_pidpath`.
-#[cfg(target_os = "linux")]
-fn image_of(b: &saman::Blocking, pid: u32) -> std::path::PathBuf {
-    eitri::fs::read_link(b, format!("/proc/{pid}/exe")).unwrap()
-}
-
-#[cfg(target_os = "macos")]
-fn image_of(_b: &saman::Blocking, pid: u32) -> std::path::PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: the buffer is valid for the length passed.
-    let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    assert!(
-        n > 0,
-        "proc_pidpath({pid}): {}",
-        std::io::Error::last_os_error()
-    );
-    buf.truncate(n as usize);
-    std::ffi::OsString::from_vec(buf).into()
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_child_is_its_image_once_the_exec_handshake_ends() {
     saman::entry(|b2| {
@@ -1383,7 +1364,7 @@ fn a_child_is_its_image_once_the_exec_handshake_ends() {
                         cmd.arg("60");
                         let (mut child, exec) = ExecHandshake::spawn(b, &mut cmd).unwrap();
                         exec.wait(b);
-                        let exe = image_of(b, child.id());
+                        let exe = crate::platform::image_of(b, child.id());
                         early += usize::from(exe.file_name().unwrap() != "sleep");
                         annall::done(child.kill(), "server");
                         annall::done(child.wait(), "server");

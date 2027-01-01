@@ -2,13 +2,10 @@
 //! (`DRGNX_TEST_PROBE`), is killed, and is started again. The row needs the test hooks.
 #![cfg(feature = "test-hooks")]
 
+use crate::support::platform::proc;
 use crate::support::{Client, Hub, Root};
 use runstav::paths::{self, Env};
-#[cfg(target_os = "linux")]
-use runstav::service::{HELLO, Service};
 use serde_json::{Value, json};
-#[cfg(target_os = "linux")]
-use std::time::Duration;
 
 /// The entry of the service NAME in `services/list`; null when the hub keeps none.
 fn entry(c: &mut Client, id: u64, name: &str) -> Value {
@@ -253,15 +250,13 @@ fn asked(c: &mut Client, id: u64, method: &str, params: Value) -> Value {
 
 /// The `oom_score_adj` of the process PID.
 fn oom(b: &saman::Blocking, pid: &str) -> String {
-    let path = format!("/proc/{pid}/oom_score_adj");
-    let text = eitri::read_file(b, std::path::Path::new(&path), 32).unwrap_or_default();
+    let text = eitri::read_file(b, &proc(format!("{pid}/oom_score_adj")), 32).unwrap_or_default();
     String::from_utf8_lossy(&text).trim().to_string()
 }
 
 /// Whether the process PID runs (one that ended and was not waited for does not).
 fn runs(b: &saman::Blocking, pid: u64) -> bool {
-    let path = format!("/proc/{pid}/stat");
-    let text = eitri::read_file(b, std::path::Path::new(&path), 4096).unwrap_or_default();
+    let text = eitri::read_file(b, &proc(format!("{pid}/stat")), 4096).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     text.rsplit_once(')')
         .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
@@ -274,7 +269,7 @@ fn the_children_of_a_killed_service_end_and_a_jobs_process_stays() {
         // a low value for the hub to inherit, where this machine lets a process lower its own (nextest runs each test
         // in its own process)
         let me = std::process::id().to_string();
-        if let Err(e) = eitri::fs::write(b, format!("/proc/{me}/oom_score_adj"), "100") {
+        if let Err(e) = eitri::fs::write(b, proc(format!("{me}/oom_score_adj")), "100") {
             tracing::info!("oom_score_adj stays: {e}");
         }
         let hub: i32 = oom(b, &me).parse().expect("a value");
@@ -347,69 +342,5 @@ fn a_proxy_with_a_password_reaches_only_the_link_of_a_service_that_declares_it()
     .unwrap();
 }
 
-/// A service holds keys (`link/secrets`), so its process is as closed as the hub's: no other process of the user reads
-/// its memory or its environment (`server::harden`). This holds for each service of the registry, from its hello on.
 #[cfg(target_os = "linux")]
-#[test]
-fn each_service_of_the_registry_is_closed_to_other_processes() {
-    use std::io::BufRead;
-    use std::sync::Arc;
-    saman::entry(|b| {
-        let root = Root::new(b);
-        for service in Service::ALL {
-            // a new service does not compile here until it is named: it goes into `Service::ALL` too. One that is no
-            // process yet is the probe: each service comes through the same start
-            let probe = match service {
-                Service::Runners => true,
-                Service::Index => false,
-            };
-            let name = service.name();
-            let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
-            ours.set_read_timeout(Some(Duration::from_secs(60)))
-                .unwrap();
-            let spec = draugr::Spec {
-                program: env!("CARGO_BIN_EXE_drgnx").into(),
-                args: vec![
-                    "service".into(),
-                    name.into(),
-                    root.dir.path().join("d").join(name).into(),
-                    root.dir.path().join("r").join(name).into(),
-                    "without-state-file".into(),
-                ],
-                env: root
-                    .vars()
-                    .into_iter()
-                    .map(|(k, v)| (k.into(), v.into()))
-                    .chain(probe.then(|| ("DRGNX_TEST_PROBE".into(), name.into())))
-                    .collect(),
-                cwd: None,
-                stdin_null: true,
-                pass_fds: vec![draugr::spawn::PassFd {
-                    fd: Arc::new(theirs.into()),
-                    target: 3,
-                }],
-                new_session: false,
-            };
-            saman::block_on_current(async {
-                let opts = draugr::spawn::Opts::default();
-                let mut child = draugr::spawn::spawn_with(spec, &opts).await.unwrap();
-                let mut link = std::io::BufReader::new(ours);
-                let mut hello = String::new();
-                link.read_line(&mut hello).unwrap();
-                assert!(hello.contains(HELLO), "{name}: {hello:?}");
-                let pid = child.id();
-                let read = eitri::fs::read_to_string(b, format!("/proc/{pid}/environ"));
-                assert_eq!(
-                    read.map(|_| "it reads").map_err(|e| e.kind()),
-                    Err(std::io::ErrorKind::PermissionDenied),
-                    "{name}"
-                );
-                // the end of its link ends it
-                drop(link);
-                let ended = child.wait_deadline(Duration::from_secs(60)).await.unwrap();
-                assert!(ended.is_some(), "{name} did not end with its link");
-            });
-        }
-    })
-    .unwrap();
-}
+mod linux;
