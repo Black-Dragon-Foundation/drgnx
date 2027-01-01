@@ -297,7 +297,7 @@ fn with_panel(
     b: &saman::Blocking,
     rt: &saman::Executor,
     d: &Path,
-    size: (u32, u32),
+    size: (i32, i32),
 ) -> (crate::explorer::Wire, App) {
     let root_is = crate::explorer::tree(&[], &["a.rs"]);
     let (stub, mut app, root) = crate::explorer::opened(b, rt, d, root_is);
@@ -356,7 +356,7 @@ fn f6_goes_from_part_to_part() {
         let d = tempfile::tempdir().unwrap();
         let ex = saman::Executor::new(1).unwrap();
         let (stub, mut app) = with_panel(b, &ex, d.path(), (1440, 900));
-        let mut at = |app: &mut App, chord: &str| {
+        let at = |app: &mut App, chord: &str| {
             crate::cursor::keys(app, b, &[chord]);
             draw(app, b, 1);
             (app.keys_in(1).is_some(), app.agents_have_keys(1))
