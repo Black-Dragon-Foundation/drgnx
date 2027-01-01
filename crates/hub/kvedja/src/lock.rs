@@ -503,7 +503,6 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn signal_target_takes_the_listener_not_the_lock() {
         saman::entry(|b| {

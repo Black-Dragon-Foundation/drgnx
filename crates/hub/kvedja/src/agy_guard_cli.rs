@@ -51,24 +51,14 @@ pub fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> villa::Result<Ag
     }
 }
 
-/// Run it.
-#[cfg(target_os = "linux")]
+/// Run it (Linux only: a system with no Secret Service refuses).
 pub fn run(b: &saman::Blocking, command: AgyGuardCommand) -> villa::Result<()> {
-    match command {
-        AgyGuardCommand::Check => {
-            annall::out_line(skyggna::agyguard::process::check());
-            Ok(())
-        }
+    match &command {
+        AgyGuardCommand::Check => crate::platform::agy_guard(b, None),
         AgyGuardCommand::Serve {
             socket,
             program,
             wrappers,
-        } => skyggna::agyguard::process::run(b, &socket, &program, &wrappers),
+        } => crate::platform::agy_guard(b, Some((socket, program, wrappers))),
     }
-}
-
-/// No Secret Service here.
-#[cfg(not(target_os = "linux"))]
-pub fn run(_: &saman::Blocking, _: AgyGuardCommand) -> villa::Result<()> {
-    Err(villa::Error::invalid("agy-guard is Linux only"))
 }

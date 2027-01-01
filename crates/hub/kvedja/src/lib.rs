@@ -32,6 +32,9 @@ pub mod machines_cli;
 pub mod mcp;
 pub mod outside_cli;
 pub mod packs_cli;
+mod platform;
+#[cfg(target_os = "linux")]
+pub use platform::unit_end;
 pub mod plugins_cli;
 pub mod private_view_cli;
 pub mod recording_cli;
@@ -50,8 +53,6 @@ pub mod store_cli;
 pub mod supervise;
 pub mod transcripts_cli;
 pub mod trust_cli;
-#[cfg(target_os = "linux")]
-pub mod unit_end;
 pub mod update;
 pub mod version;
 pub mod workbench_cli;

@@ -36,50 +36,7 @@ fn dumps_in(b: &saman::Blocking, dir: &Path) -> BTreeSet<PathBuf> {
 fn send(b: &saman::Blocking, pid: u32, start: u64) -> villa::Result<()> {
     let p = libc::pid_t::try_from(pid)
         .map_err(|_| villa::Error::invalid(format!("pid {pid} is not a process id")))?;
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::{FromRawFd, OwnedFd};
-        // SAFETY: pidfd_open(2) takes a pid and flags and returns a descriptor or -1.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, p, 0) };
-        if fd < 0 {
-            return Err(villa::Error::unavailable(format!(
-                "pid {pid}: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        // SAFETY: the descriptor was just made here and is owned by no one else.
-        let fd = unsafe { OwnedFd::from_raw_fd(i32::try_from(fd).unwrap_or(-1)) };
-        check_start(b, p, pid, start)?;
-        // SAFETY: pidfd_send_signal(2) with a live pidfd, a signal number, no siginfo and no flags.
-        let sent = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                std::os::fd::AsRawFd::as_raw_fd(&fd),
-                SIGNAL,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-        if sent != 0 {
-            return Err(villa::Error::unavailable(format!(
-                "signal to pid {pid}: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        Ok(())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        check_start(b, p, pid, start)?;
-        // SAFETY: kill(2) of a process whose start time was just compared (the residual window `stop` states too).
-        if unsafe { libc::kill(p, SIGNAL) } != 0 {
-            return Err(villa::Error::unavailable(format!(
-                "signal to pid {pid}: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        Ok(())
-    }
+    crate::platform::signal(p, SIGNAL, || check_start(b, p, pid, start))
 }
 
 fn check_start(b: &saman::Blocking, p: libc::pid_t, pid: u32, start: u64) -> villa::Result<()> {

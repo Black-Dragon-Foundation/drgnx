@@ -41,16 +41,9 @@ pub fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> villa::Result<Pr
     }
 }
 
-/// Run it.
-#[cfg(target_os = "linux")]
+/// Run it (Linux only).
 pub fn run(b: &saman::Blocking, command: &PrivateViewCommand) -> villa::Result<()> {
-    skyggna::private_view::run(b, &command.root, &command.at)
-}
-
-/// No mount here: a chat on a Mac hides private files by its sandbox profile.
-#[cfg(not(target_os = "linux"))]
-pub fn run(_: &saman::Blocking, _: &PrivateViewCommand) -> villa::Result<()> {
-    Err(villa::Error::invalid("private-view is Linux only"))
+    crate::platform::private_view(b, &command.root, &command.at)
 }
 
 #[cfg(test)]

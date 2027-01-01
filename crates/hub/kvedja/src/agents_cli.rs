@@ -1907,9 +1907,11 @@ mod tests {
 
     /// A hub that accepts nothing and whose queue is full holds a plain connect for ever. Linux: macOS refuses such a
     /// connect at once.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_mark_to_a_hub_that_takes_no_connection_is_late() {
+        if !crate::platform::A_FULL_QUEUE_HOLDS {
+            return;
+        }
         saman::entry(|b| {
             let (_d, socket) = hub_dir(b);
             let listener = eitri::socket::listen_unix(b, &socket).unwrap();
