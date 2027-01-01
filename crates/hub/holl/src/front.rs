@@ -1024,6 +1024,7 @@ impl Front {
             ignored,
         } = call;
         let caller = s.caller();
+        let reader = crate::agent_core::reader(self, s, &caller, &params);
         let mut stop = false;
         let mut restart = false;
         // a new subscriber hears which keys kept registrations need, and the settings' problems, after its answer
@@ -1635,7 +1636,7 @@ impl Front {
             | Params::WorkHunks(_)
             | Params::WorkFileAt(_)
             | Params::AgentsResume(_)) => arm!(
-                crate::agent_core::serve(self, &caller, p)
+                crate::agent_core::serve_for(self, &caller, &reader, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),
@@ -1848,7 +1849,7 @@ impl Front {
             | Params::TxStatus(_)
             | Params::TxHolds(_)
             | Params::AgentsCanAnswer(_)) => arm!(
-                crate::agent_core::serve(self, &caller, p)
+                crate::agent_core::serve_for(self, &caller, &reader, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),

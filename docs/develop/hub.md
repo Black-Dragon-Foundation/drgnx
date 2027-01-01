@@ -3015,17 +3015,23 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
   out of `search` while its file has that length; when the terminal wrote more, or the copy is gone, it is listed.
 - All five methods are class `user` only, and `search`, `open` and `agents/conversation/list` are never for a program
   that an agent started (they give titles and text). Such a program also gets no row of a session that went on from a
-  terminal (`agents/list`, `agents/rows`) and is refused `agents/get`, `slice`, `entries/subscribe`, `tool-input`,
-  `tool-output`, `background-output` and `history/fork` of it.
+  terminal (`agents/list`, `agents/rows`) and is refused `agents/get`, `slice`, `entries/subscribe`, `talk/*`,
+  `tool-input`, `tool-output`, `background-output`, `explain`, `compact-preview`, `grants` and `history/fork` of it,
+  and `huddle/get` of a huddle it is in. A fork of such a session is read by the same rule (`meta.saved`). A
+  connection of the user's class from a program of an agent counts as that program (`gate.rs`, `agent_core::reader`).
+  A resume asks first unless the profile is known to change nothing: a shipped profile's command, with no variable but
+  that profile's own and the one that names the program's folder.
 - **The copy** (`dromi::keep_past`) is made one time, by the hub at `resume`, in `<state>/hub/agent-files/SID`: first in
   `SID.part`, each file written to the disk, then renamed. No later launch looks at the original; each one binds this
   folder where the CLI looks (`bind_kept`), also after a restart of the hub, and needs the full sandbox tier. It is
-  removed by a start that fails and by "Delete" of the conversation, and by nothing else: the hub's start removes only
+  removed by a start that fails and by "Delete" of the conversation (the copy holds the conversation's file, its
+  subagents' files and its `tool-results`, not the project's `memory` folder), and by nothing else: the hub's start removes only
   `.part` folders, so a folder with no row of the store stays. The session's `meta.copy` is the copy's file; when that
   file is gone, a resume ends in `LaunchFail::CopyGone` with no retry and no new conversation, and `search` lists the
   original again.
 - **The files of the temporary folder** (`dromi::keep_scratch`): what a session's program wrote in its scratch stand-ins
-  (`claude-project`, `login/sessions`), also a copy that an older release made there, is copied into its
+  (`claude-project`, `login/sessions`: the transcripts, the subagents' files and `tool-results`; not Claude's `memory`
+  folder, which is the program's own), also a copy that an older release made there, is copied into its
   `agent-files/SID` the same way, for every session with a row: at the hub's start, beside the restore of the rows,
   and before each launch of that session. No link is followed and nothing else of `login/` is taken. A session whose
   sandbox still runs is left to its next launch. A copy that fails stops nothing: it leaves `agent-files/SID.failed`,

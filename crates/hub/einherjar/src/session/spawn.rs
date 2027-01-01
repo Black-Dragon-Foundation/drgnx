@@ -7,9 +7,14 @@ pub fn find_profile(front: &dyn Host, name: &str) -> Option<AgentProfile> {
     front.settings().find_profile(name)
 }
 
-/// REC kept before the launch ([`store::record_first`]); true when this start made the row (none was there), so a start
+/// REC kept before the launch ([`store::record_noted`]); true when this start made the row (none was there), so a start
 /// that fails takes it away again.
-async fn record_first(db: &urdr::Handle, rec: store::Record, naming: store::Naming) -> bool {
+async fn record_first(
+    db: &urdr::Handle,
+    rec: store::Record,
+    naming: store::Naming,
+    notes: Option<Value>,
+) -> Result<bool, urdr::Error> {
     let sid = rec.sid.clone();
     let had = match store::recorded_who(db, &sid).await {
         Ok(row) => row.is_some(),
@@ -18,14 +23,8 @@ async fn record_first(db: &urdr::Handle, rec: store::Record, naming: store::Nami
             true
         }
     };
-    if let Err(e) = store::record_first(db, rec, Some(naming)).await {
-        tracing::warn!(
-            sid,
-            "cannot record a session in runtime.db before its launch: {e}"
-        );
-        return false;
-    }
-    !had
+    store::record_noted(db, rec, Some(naming), notes).await?;
+    Ok(!had)
 }
 
 /// A launch ready to spawn: the process, the sandbox helper's status pipe, and whether the lock is enforced.
@@ -956,12 +955,14 @@ pub async fn open_as(
     parent: Option<String>,
     sid: Option<String>,
 ) -> Result<Started, Error> {
-    open_with(hub, front, p, caller, parent, sid, &Attach::New)
+    open_with(hub, front, p, caller, parent, sid, &Attach::New, None)
         .await
         .map(|(started, _)| started)
 }
 
 /// [`open_as`] on the conversation ATTACH names (a fork from a step): the session, and the level a fork landed at.
+/// NOTES go into the session's row before its agent starts: a start that cannot write them does not start.
+#[allow(clippy::too_many_arguments)]
 pub async fn open_with(
     hub: &super::super::Hub,
     front: &dyn Host,
@@ -970,6 +971,7 @@ pub async fn open_with(
     parent: Option<String>,
     sid: Option<String>,
     attach: &Attach,
+    notes: Option<Value>,
 ) -> Result<(Started, Option<RestoreLevel>), Error> {
     if caller.class != Class::User {
         return Err(refuse("only the user starts a session"));
@@ -1050,7 +1052,25 @@ pub async fn open_with(
                 base: crate::agent_names::base_of(&profile),
                 request: p.request.as_ref().map(|r| r.0.clone()),
             };
-            record_first(db, rec, naming).await
+            let noted = notes.is_some();
+            match record_first(db, rec, naming, notes).await {
+                Ok(made) => made,
+                Err(e) if noted => {
+                    hub.drop_cell(&cell);
+                    return Err(internal(format!("the session's notes are not kept: {e}")));
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        sid,
+                        "cannot record a session in runtime.db before its launch: {e}"
+                    );
+                    false
+                }
+            }
+        }
+        None if notes.is_some() => {
+            hub.drop_cell(&cell);
+            return Err(internal("the store is not open"));
         }
         None => false,
     };

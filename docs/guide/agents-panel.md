@@ -261,11 +261,14 @@ When the program of an agent ends by itself, the panel shows the last lines that
 
 "Go on" copies a saved conversation one time and works in the copy. The original stays as it is. The copy is your data
 in drgnx's state folder (`hub/agent-files`). A restart of the computer keeps it, and only "Delete" of the conversation
-takes it away. When the copy is gone, the original is in this list again, and the session in the panel says so and
+takes it away. The copy has the conversation, the work of its subagents and the saved results of its tools. It does not
+have the program's memory notes of the project. When the copy is gone, the original is in this list again, and the session in the panel says so and
 starts nothing new in its place.
 
 Before another service reads a conversation, drgnx asks. This is so when the file names another service than the agent
-goes to now, for example OpenRouter or Ollama, and when the file names none. With "Cancel" nothing starts. When the
+goes to now, for example OpenRouter or Ollama, and when the file names none. It is also so when you changed the
+command or the variables of the agent's profile, because then drgnx cannot know who answers. With "Cancel" nothing
+starts. When the
 program wrote more into the original after the copy, the list has both: the one of drgnx and the original.
 
 The menu with the three dots at the top of the list has "Earlier conversations" (command `agent.earlier`). It shows the

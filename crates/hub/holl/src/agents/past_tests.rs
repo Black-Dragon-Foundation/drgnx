@@ -200,6 +200,89 @@ fn a_program_reads_no_session_that_came_from_a_terminal() {
     })
 }
 
+/// The answer to METHOD with PARAMS on the connection S, through the dispatcher as its line comes.
+#[cfg(feature = "test-hooks")]
+async fn ask(
+    fx: &Fx,
+    s: &mut crate::hello::Session,
+    method: &str,
+    params: &serde_json::Value,
+) -> serde_json::Value {
+    let out = std::sync::Arc::new(crate::conn::Outbox::new(s.conn));
+    let line = json!({"id": 1, "method": method, "params": params}).to_string();
+    fx.front.line(s, &out, &line).await;
+    let lines = out.take_lines();
+    let mut all = lines
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+    all.find(|v| v["id"] == 1)
+        .unwrap_or_else(|| panic!("{method}: no answer"))
+}
+
+// [I] A program of an agent on the user's own connection (it proved the key file) gets nothing of a conversation that
+// came from a terminal, also in a terminal that it only typed into; the editor keeps all of it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_programs_connection_gets_no_text_of_a_saved_conversation() {
+    use crate::hello::{Session, Socket};
+    use crate::origin::Origin;
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        past_session(&fx).await;
+        let sid = went_on(&fx).await;
+        let closed = [
+            ("agents/conversation/list", json!({})),
+            ("agents/ended", json!({})),
+            ("agents/history/search", json!({"query": "apples"})),
+            (
+                "agents/history/open",
+                json!({"program": "claude", "id": ID}),
+            ),
+            ("agents/get", json!({"id": sid})),
+            ("agents/talk/open", json!({"session": sid, "holder": "h"})),
+            ("agents/explain", json!({"id": sid, "item": "context"})),
+            ("agents/compact-preview", json!({"id": sid})),
+            ("agents/grants", json!({"id": sid})),
+        ];
+        let on = |origin: Origin| {
+            let mut s = Session::new(fx.front.next_conn(), Socket::Main);
+            s.class = runstav::registry::Class::User;
+            s.peer.said = Some(origin);
+            s
+        };
+        for origin in [
+            Origin::Program { agent: None },
+            Origin::TypedInto { agent: None },
+        ] {
+            let mut s = on(origin);
+            for (method, params) in &closed {
+                let answer = ask(&fx, &mut s, method, params).await;
+                let said = answer["error"]["message"].as_str().unwrap_or("");
+                assert!(
+                    said.contains("Only you can") || said.contains("for the user only"),
+                    "{method}: {answer}"
+                );
+            }
+            for method in ["agents/list", "agents/rows"] {
+                let answer = ask(&fx, &mut s, method, &json!({})).await;
+                assert!(answer.get("result").is_some(), "{method}: {answer}");
+                assert!(!answer.to_string().contains(&sid), "{method}: {answer}");
+            }
+        }
+        let mut editor = on(Origin::Editor);
+        for (method, params) in [
+            ("agents/get", json!({"id": sid})),
+            ("agents/history/search", json!({"query": "apples"})),
+        ] {
+            let answer = ask(&fx, &mut editor, method, &params).await;
+            assert!(answer.get("result").is_some(), "{method}: {answer}");
+        }
+        let rows = ask(&fx, &mut editor, "agents/rows", &json!({})).await;
+        assert!(rows.to_string().contains(&sid), "{rows}");
+        fx.front.end_now().await;
+    })
+}
+
 /// The copy that the session SID goes on in, of the past session [`ID`].
 fn copy_of(fx: &Fx, sid: &str) -> PathBuf {
     kept_of(fx, sid)

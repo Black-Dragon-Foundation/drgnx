@@ -42,7 +42,11 @@ answer has left the list.
 `id`, `name` ("Claude", "Claude 2"), `sign` (one or two letters), `number`, `project`, `folder`, `branch?`, `task?`,
 `life`, `holds`, `turn`, `working`, `since`, `doing?`, `waiting_on?`, `files`, `requests`, `queue`, `parent?`, `title?`,
 `program?`, `needs_you`. The `life` of another program's agent is `outside {at: terminal | background, now: works | waits
-| ready | unknown}`. A program that an agent started gets no row that names its `program`.
+| ready | unknown}`. A program that an agent started (also one that typed into a terminal, and also on a connection that proved the hub's
+key) gets no row that names its `program` and no row of a session that went on from a terminal; it reads nothing of
+such a session (`agents/get`, `slice`, `talk/*`, the tool's input and output, `explain`, `compact-preview`, `grants`,
+a huddle it is in), and `agents/conversation/list`, `agents/ended` and `agents/history/search|open` are closed to it,
+whatever `agents.programs` says.
 
 - `life.state`: `starting`, `live`, `changes {swap}`, `starts-again {attempt, of}`, `closed {why}`,
   `program-ended {code, last}`, `did-not-start {why}`, `ended {reason}`.

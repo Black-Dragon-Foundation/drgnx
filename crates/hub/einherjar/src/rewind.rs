@@ -478,7 +478,17 @@ pub async fn fork_conversation(
     let p: StartParams =
         serde_json::from_value(serde_json::json!({"profile": name, "cwd": cwd, "role": role}))
             .map_err(|e| session::invalid("cwd", e.to_string()))?;
-    let (started, landed) = session::open_with(hub, front, p, caller, None, sid, &attach).await?;
+    // the fork of a session that holds a conversation of a terminal holds its text too: the same read rule
+    let saved = match hub.db() {
+        Some(db) => crate::session::store::saved_ids(db)
+            .await
+            .map_err(|e| session::internal(format!("the session's notes: {e}")))?
+            .contains(&t.sid),
+        None => false,
+    };
+    let notes = saved.then(|| serde_json::json!({"saved": true}));
+    let (started, landed) =
+        session::open_with(hub, front, p, caller, None, sid, &attach, notes).await?;
     stages.at("the session opened (agent started, conversation forked)");
     let level = landed.unwrap_or(RestoreLevel::Summary);
     let (text, records) = if level == point.level {

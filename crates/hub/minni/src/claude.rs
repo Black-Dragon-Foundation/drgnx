@@ -100,6 +100,10 @@ impl Program for Claude {
         "Anthropic"
     }
 
+    fn folder_variable(&self) -> &'static str {
+        "CLAUDE_CONFIG_DIR"
+    }
+
     fn line(&self, rd: &mut Reader, v: &Value) {
         rd.claude(v);
     }

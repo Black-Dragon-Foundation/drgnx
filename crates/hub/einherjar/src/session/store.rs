@@ -240,6 +240,16 @@ pub async fn record_first(
     rec: Record,
     naming: Option<Naming>,
 ) -> Result<(), urdr::Error> {
+    record_noted(db, rec, naming, None).await
+}
+
+/// [`record_first`], with NOTES ([`write_meta`]) in the same write: nothing reads the row without them.
+pub(crate) async fn record_noted(
+    db: &urdr::Handle,
+    rec: Record,
+    naming: Option<Naming>,
+    notes: Option<Value>,
+) -> Result<(), urdr::Error> {
     db.write(move |c| {
         let sid = rec.sid.clone();
         c.execute(
@@ -262,6 +272,12 @@ pub async fn record_first(
         )?;
         if let Some(naming) = naming {
             label_row(c, &sid, naming)?;
+        }
+        if let Some(notes) = notes {
+            c.execute(
+                "update asession set meta = json_patch(coalesce(meta, '{}'), ?2) where sid = ?1",
+                (&sid, notes.to_string()),
+            )?;
         }
         Ok(())
     })
@@ -585,11 +601,14 @@ pub async fn own_ids(db: &urdr::Handle) -> Result<Vec<Own>, urdr::Error> {
     .await
 }
 
-/// The sessions that went on from a conversation of a terminal: each holds a copy of its text.
+/// The sessions that hold the text of a conversation of a terminal: one that went on in a copy of it (`copy`), and a fork
+/// of such a session (`saved`).
 pub async fn saved_ids(db: &urdr::Handle) -> Result<Vec<String>, urdr::Error> {
     db.read(|c| {
-        let mut q =
-            c.prepare("select sid from asession where json_extract(meta, '$.copy') is not null")?;
+        let mut q = c.prepare(
+            "select sid from asession where json_extract(meta, '$.copy') is not null \
+             or json_extract(meta, '$.saved') is not null",
+        )?;
         let ids = q.query_map([], |r| r.get(0))?;
         Ok(ids.collect::<Result<_, _>>()?)
     })

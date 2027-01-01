@@ -436,22 +436,6 @@ async fn make_copy(kept: PathBuf, g: Grant) -> Result<dromi::Copied, Error> {
     .map_err(err)
 }
 
-/// Session SID's notes say which COPY it goes on in, and FROM which conversation and how far.
-async fn note_copy(f: &dyn Host, sid: &str, copy: &std::path::Path, from: Value) {
-    let Some(db) = f.agent_hub().db() else {
-        return;
-    };
-    let kept = async {
-        let mut meta = crate::session::store::read_meta(db, sid).await?;
-        meta["copy"] = json!(copy.to_string_lossy());
-        meta["from"] = from;
-        crate::session::store::write_meta(db, sid, &meta).await
-    };
-    if let Err(e) = kept.await {
-        tracing::warn!(sid, "the session's copy is not noted: {e}");
-    }
-}
-
 /// The session of REF and its file, read from the index on a blocking thread.
 async fn found(f: &dyn Host, p: Provider, id: String) -> Result<(PastSession, PathBuf), Error> {
     let me = f.past().clone();
@@ -477,14 +461,19 @@ pub async fn open(f: &dyn Host, c: &Caller, p: PastRef) -> Result<PastOpened, Er
     })
 }
 
+/// P as the settings name it.
+fn settings_provider(p: Provider) -> crate::settings::profiles::Provider {
+    use crate::settings::profiles::Provider as P;
+    match p {
+        Provider::Claude => P::Claude,
+        Provider::Codex => P::Codex,
+    }
+}
+
 /// The agent profile a provider's sessions resume on: the first (the user's, then the built-in ones) whose provider
 /// it is.
 pub fn profile_for(f: &dyn Host, p: Provider) -> Option<String> {
-    use crate::settings::profiles::Provider as P;
-    let want = match p {
-        Provider::Claude => P::Claude,
-        Provider::Codex => P::Codex,
-    };
+    let want = settings_provider(p);
     let cur = f.settings().current();
     cur.loaded
         .values
@@ -748,7 +737,7 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
             .ok_or_else(|| err("no agent profile for that CLI: Resume in terminal"))?,
     };
     // nothing starts on another service than the file names, or on one that nothing names, without the user's yes
-    let to = service_of(f, provider, &profile)?;
+    let to = service_of(f, provider, &profile, &root)?;
     let at = file.clone();
     let from = crate::clock::blocking(move |b| services_at(b, provider, &at))
         .await
@@ -788,6 +777,11 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
     let kept = dromi::kept_dir(&dirs.hub, &sid);
     let copy = make_copy(kept.clone(), grant.clone()).await?;
     f.agent_hub().put_grant(&sid, grant);
+    // in the session's first row: whoever reads the row, or hears of it, knows that it holds your conversation
+    let notes = json!({
+        "copy": copy.at.to_string_lossy(),
+        "from": {"program": provider.name(), "id": session.id, "mark": copy.mark},
+    });
     let started = crate::session::open_with(
         f.agent_hub(),
         f,
@@ -796,6 +790,7 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
         None,
         Some(sid.clone()),
         &crate::session::Attach::Copy(session.id.clone()),
+        Some(notes),
     )
     .await;
     let started = match started {
@@ -810,8 +805,6 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
             return Err(e);
         }
     };
-    let from = json!({"program": provider.name(), "id": session.id, "mark": copy.mark});
-    note_copy(f, &sid, &copy.at, from).await;
     // the text stays here when the program deletes its own file
     match talk_entries(f, provider, original.0, original.1).await {
         Ok(entries) => {
@@ -828,9 +821,33 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
     })
 }
 
-/// Who would read a conversation that goes on with the agent profile NAME of the program P. Its own service only when
-/// the profile uses the program's own sign-in.
-fn service_of(f: &dyn Host, p: Provider, name: &str) -> Result<String, Error> {
+/// Whether the scripted agent of a test stands for the program P.
+#[cfg(feature = "test-hooks")]
+fn scripted(command: &[String], p: Provider) -> bool {
+    let name = command
+        .first()
+        .and_then(|c| std::path::Path::new(c).file_name());
+    name.is_some_and(|n| n == "ratatoskr-mock")
+        && command
+            .get(1..4)
+            .is_some_and(|a| a == ["acp", "--as", p.program().word()])
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn scripted(_: &[String], _: Provider) -> bool {
+    false
+}
+
+/// Who would read a conversation that goes on with the agent profile NAME of the program P, whose files are under ROOT.
+/// The program's own service only when the profile is known to change nothing: the command of a shipped profile of that
+/// program, with no variable but that profile's own and the one that names ROOT. Any other command or variable can choose
+/// who answers, so it is another service.
+fn service_of(
+    f: &dyn Host,
+    p: Provider,
+    name: &str,
+    root: &std::path::Path,
+) -> Result<String, Error> {
     let cur = f.settings().current();
     let profile = cur
         .loaded
@@ -840,11 +857,23 @@ fn service_of(f: &dyn Host, p: Provider, name: &str) -> Result<String, Error> {
         .chain(&crate::settings::defaults().profiles)
         .find(|pr| pr.name == name)
         .ok_or_else(|| err(format!("no agent profile {name}")))?;
-    let moved = profile.env.iter().any(|e| {
-        e.split_once('=')
-            .is_some_and(|(k, _)| k.ends_with("_BASE_URL"))
-    });
-    if profile.ai.is_none() && !moved {
+    let its_own = profile.provider() == Some(settings_provider(p));
+    let shipped: Vec<_> = crate::settings::defaults()
+        .profiles
+        .iter()
+        .filter(|s| s.command == profile.command)
+        .collect();
+    let folder = format!("{}={}", p.program().folder_variable(), root.display());
+    let unchanged = its_own
+        && (!shipped.is_empty() || scripted(&profile.command, p))
+        && profile
+            .env
+            .iter()
+            .all(|e| *e == folder || shipped.iter().any(|s| s.env.contains(e)));
+    if !unchanged {
+        return Ok("another service".to_owned());
+    }
+    if profile.ai.is_none() {
         return Ok(p.program().own_service().to_owned());
     }
     let mut services: Vec<String> = Vec::new();
