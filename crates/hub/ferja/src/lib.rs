@@ -16,6 +16,7 @@ pub mod image;
 pub mod mux;
 pub mod owner;
 pub mod pending;
+mod platform;
 pub mod shell;
 pub mod sidecar;
 

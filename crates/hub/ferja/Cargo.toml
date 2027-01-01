@@ -34,5 +34,14 @@ stund = { workspace = true, features = ["test-hooks"] }  # `stop`'s deadline mov
 tempfile.workspace = true
 
 
+# Linux's tests: a platform folder (docs/develop/standards/platform.md)
+[[test]]
+name = "sidecar"
+path = "tests/linux/sidecar.rs"
+
+[[test]]
+name = "small_pipes"
+path = "tests/linux/small_pipes.rs"
+
 [lints]
 workspace = true

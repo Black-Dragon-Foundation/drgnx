@@ -539,7 +539,6 @@ fn a_closed_stream_fires_its_gone() {
 }
 
 /// The stand-in `podman` at PATH with the script TEXT, written on saman's `FS` class (never on the test's runtime).
-#[cfg(unix)]
 async fn script(path: &std::path::Path, text: &str) {
     let (path, text) = (path.to_path_buf(), text.to_string());
     saman::blocking::FS
@@ -551,7 +550,6 @@ async fn script(path: &std::path::Path, text: &str) {
 
 /// [C] A stand-in `podman` whose `run` floods stdout and stderr without end: `run` ends by a violation, and `stop`
 /// returns (the timeout only guards a hang).
-#[cfg(unix)]
 #[test]
 fn stop_finishes_while_the_sidecar_floods() {
     saman::block_on_current(async {
@@ -589,7 +587,6 @@ fn stop_finishes_while_the_sidecar_floods() {
 
 /// [C] The sidecar's environment is exactly the one it is given: a variable of the runner's own (a key's) never reaches
 /// podman.
-#[cfg(unix)]
 #[test]
 fn the_sidecar_gets_exactly_the_environment_it_is_given() {
     saman::block_on_current(async {
@@ -621,7 +618,6 @@ fn the_sidecar_gets_exactly_the_environment_it_is_given() {
 }
 
 /// [C] A sidecar dropped before `stop` takes everything podman started with it.
-#[cfg(unix)]
 #[test]
 fn a_dropped_sidecar_takes_its_whole_group_down() {
     saman::block_on_current(async {
@@ -652,7 +648,6 @@ fn a_dropped_sidecar_takes_its_whole_group_down() {
 }
 
 /// [C] A `podman rm` that never answers is given up at the stop deadline: its group is killed, and `stop` returns.
-#[cfg(unix)]
 #[test]
 fn a_podman_rm_that_hangs_is_killed_at_the_stop_deadline() {
     saman::block_on_current(async {
