@@ -24,7 +24,6 @@ use runstav::methods::runners::{
 use runstav::page::{Page, after_key, cursor_after, cursor_gone, page_vec};
 use runstav::wire::{Error, ErrorCode};
 use stofn::caller::Caller;
-#[cfg(all(unix, not(target_os = "android")))]
 fn error(code: ErrorCode, message: impl ToString) -> Error {
     Error::new(code, message.to_string())
 }
@@ -147,7 +146,6 @@ pub async fn project_remove<H: Host>(
     r.map(|()| true).map_err(|e| invalid_at(e, "id"))
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 mod map {
     use super::*;
     use crate::runners::registry::RegError;
@@ -161,7 +159,6 @@ mod map {
 }
 
 /// The runners now, given to the hub as one change.
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn changed<H: Host>(f: &H) {
     if let Some(reg) = f.registry()
         && let Ok(list) = reg.list().await
@@ -172,13 +169,11 @@ pub async fn changed<H: Host>(f: &H) {
 }
 
 /// The runners' registry, or why there is none.
-#[cfg(all(unix, not(target_os = "android")))]
 fn registry<H: Host>(f: &H) -> Result<std::sync::Arc<crate::runners::registry::Registry>, Error> {
     f.registry()
         .ok_or_else(|| Error::new(ErrorCode::Internal, "runners: the registry is not open yet"))
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn list<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<Runners, Error> {
     // the store's place first: a change after the rows are read comes to a client that follows from it
     let at = f.runners_cursor().await.map_err(unanswered)?;
@@ -200,7 +195,6 @@ pub async fn list<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<Runners, Error
     })
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn probe_host<H: Host>(f: &H, _: &Caller, p: ProbeParams) -> Result<Probed, Error> {
     let pin: Vec<String> = p.pin.iter().map(|s| s.as_str().to_string()).collect();
     registry(f)?
@@ -209,14 +203,12 @@ pub async fn probe_host<H: Host>(f: &H, _: &Caller, p: ProbeParams) -> Result<Pr
         .map_err(map::map)
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn add<H: Host>(f: &H, _: &Caller, p: AddParams) -> Result<Runner, Error> {
     let r = registry(f)?.add(p).await.map_err(map::map)?;
     changed(f).await;
     Ok(r)
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn check<H: Host>(f: &H, _: &Caller, p: ByName) -> Result<Runner, Error> {
     let r = registry(f)?
         .check(p.name.as_str())
@@ -226,7 +218,6 @@ pub async fn check<H: Host>(f: &H, _: &Caller, p: ByName) -> Result<Runner, Erro
     Ok(r)
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn bench<H: Host>(f: &H, call: &H::Call, _: &Caller, p: ByName) -> Result<Runner, Error> {
     let by = super::controls::gate_control(f, call, norn::matrix::Action::RunnerBench).await?;
     tracing::warn!("runners: {} benched again by {by}", p.name.as_str());
@@ -238,7 +229,6 @@ pub async fn bench<H: Host>(f: &H, call: &H::Call, _: &Caller, p: ByName) -> Res
     Ok(r)
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn upgrade<H: Host>(f: &H, _: &Caller, p: ByName) -> Result<Runner, Error> {
     let r = registry(f)?
         .upgrade(p.name.as_str())
@@ -248,14 +238,12 @@ pub async fn upgrade<H: Host>(f: &H, _: &Caller, p: ByName) -> Result<Runner, Er
     Ok(r)
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn set<H: Host>(f: &H, _: &Caller, p: SetParams) -> Result<Runner, Error> {
     let r = registry(f)?.set(p).await.map_err(map::map)?;
     changed(f).await;
     Ok(r)
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn unbench<H: Host>(
     f: &H,
     call: &H::Call,
@@ -274,7 +262,6 @@ pub async fn unbench<H: Host>(
 
 /// `runners/pause`: the user's connection, or an agent's session the matrix's `runner.switch` lets through (never, by
 /// default). The runner's record keeps who paused it; one WARN line names them.
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn pause<H: Host>(f: &H, call: &H::Call, _: &Caller, p: ByName) -> Result<Runner, Error> {
     let by = super::controls::gate_control(f, call, norn::matrix::Action::RunnerSwitch).await?;
     tracing::warn!("runners: {} paused by {by}", p.name.as_str());
@@ -288,7 +275,6 @@ pub async fn pause<H: Host>(f: &H, call: &H::Call, _: &Caller, p: ByName) -> Res
 
 /// This machine's switches (`runners/switch`, its caller already checked): the ones P gives kept by the registry in this
 /// machine's record (BY at NOW), then all of them as they stand.
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn switch_local<H: Host>(
     f: &H,
     p: runstav::methods::runners::SwitchParams,
@@ -301,7 +287,6 @@ pub async fn switch_local<H: Host>(
 }
 
 /// `runners/resume`: as [`pause`].
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn resume<H: Host>(
     f: &H,
     call: &H::Call,
@@ -318,7 +303,6 @@ pub async fn resume<H: Host>(
     Ok(r)
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn feature<H: Host>(f: &H, _: &Caller, mut p: FeatureParams) -> Result<Runner, Error> {
     // a job carries its project's id, and the placer and the runner match the opt-in against it: the name the user knows
     // is turned into the id here, as `jobs/allow` does, and a text no project has is refused
@@ -333,7 +317,6 @@ pub async fn feature<H: Host>(f: &H, _: &Caller, mut p: FeatureParams) -> Result
     Ok(r)
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn remove<H: Host>(f: &H, _: &Caller, p: RemoveParams) -> Result<Removed, Error> {
     registry(f)?
         .remove(p.name.as_str())
@@ -787,66 +770,6 @@ pub async fn audit<H: Host>(f: &H, _: &Caller, p: AuditParams) -> Result<Audit, 
         remaining: info.remaining,
     })
 }
-
-#[cfg(not(all(unix, not(target_os = "android"))))]
-mod off {
-    use super::*;
-
-    fn no() -> Error {
-        error(
-            ErrorCode::Internal,
-            "runners are reached over OpenSSH, which this platform doesn't have",
-        )
-    }
-
-    pub async fn list<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<Runners, Error> {
-        Err(no())
-    }
-    pub async fn probe_host<H: Host>(f: &H, _: &Caller, _: ProbeParams) -> Result<Probed, Error> {
-        Err(no())
-    }
-    pub async fn add<H: Host>(f: &H, _: &Caller, _: AddParams) -> Result<Runner, Error> {
-        Err(no())
-    }
-    pub async fn check<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no())
-    }
-    pub async fn bench<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no())
-    }
-    pub async fn upgrade<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no())
-    }
-    pub async fn set<H: Host>(f: &H, _: &Caller, _: SetParams) -> Result<Runner, Error> {
-        Err(no())
-    }
-    pub async fn unbench<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no())
-    }
-    pub async fn pause<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no())
-    }
-    pub async fn switch_local<H: Host>(
-        f: &H,
-        _: runstav::methods::runners::SwitchParams,
-        _: &str,
-        _: u64,
-    ) -> Result<runstav::methods::runners::Switches, Error> {
-        Err(no())
-    }
-    pub async fn resume<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no())
-    }
-    pub async fn feature<H: Host>(f: &H, _: &Caller, _: FeatureParams) -> Result<Runner, Error> {
-        Err(no())
-    }
-    pub async fn remove<H: Host>(f: &H, _: &Caller, _: RemoveParams) -> Result<Removed, Error> {
-        Err(no())
-    }
-}
-
-#[cfg(not(all(unix, not(target_os = "android"))))]
-pub use off::*;
 
 /// Project ID's send mode as the settings say it now (`runners.send`, its project-local value first), as a word.
 async fn send_of<H: Host>(f: &H, id: &str) -> Result<String, Error> {

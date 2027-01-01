@@ -5780,7 +5780,8 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   and rows are kept as that attempt's, never applied, and never replace the current attempt's verdict.
   A late attempt gets a `cancel` after each `hello-ok` that lists it while its job has not ended; after the job's end, one
   whose rows another attempt reran gets it, and one of a job without rows runs on. Only the state
-  `requeued` in the attempt's own record says that it is late: a refused offer was no start, so the next offer has the same
+  `requeued` in the attempt's own record says that it is late: a refused offer was no start, so it goes back to the queue at once,
+  with no read of a log for its rows (a refusal for a lost result then finds the job in the queue), and the next offer has the same
   attempt number, and a mark by number would stop the attempt that runs. An end by a `cancelled` verdict with no stop in
   the store reads as `stopped` by the runner that said it, never as a failed step. The rule reads the job's record, so it
   holds after the job has ended, also by the user's stop. The log route and the redactor read the same record: the log of a

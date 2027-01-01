@@ -25,14 +25,10 @@ pub fn ensure_open(b: &saman::Blocking, f: &Front, local: LocalRecord) {
 }
 
 /// This machine's runner record (its pause and switches), read before the runner opens ([`local_record`]).
-#[cfg(all(unix, not(target_os = "android")))]
 pub type LocalRecord = Option<leidangr::runners::registry::Record>;
-#[cfg(not(all(unix, not(target_os = "android"))))]
-pub type LocalRecord = ();
 
 /// This machine's runner record as the registry keeps it (none: the user set nothing on it, or it can't be read, which
 /// is logged): what the runner's local machine is given before its queue opens.
-#[cfg(all(unix, not(target_os = "android")))]
 pub async fn local_record(f: &Front) -> LocalRecord {
     let store = leidangr::runners::registry::UrdrStore(f.writer.db.clone());
     match leidangr::runners::registry::local_record_in(&store).await {
@@ -43,9 +39,6 @@ pub async fn local_record(f: &Front) -> LocalRecord {
         }
     }
 }
-
-#[cfg(not(all(unix, not(target_os = "android"))))]
-pub async fn local_record(_: &Front) -> LocalRecord {}
 
 /// Where a runner's returned changes are recorded ([`Hooks::history`]): an applied patch is one take of the streams.
 pub(crate) struct Histories {
@@ -289,12 +282,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             settings.current().loaded.values.jobs_sizing.clone()
         }));
         // this machine's pause and switches are its runner record's: its runner hears them before the queue opens
-        #[cfg(all(unix, not(target_os = "android")))]
-        {
-            hooks.local = local;
-        }
-        #[cfg(not(all(unix, not(target_os = "android"))))]
-        let () = local;
+        hooks.local = local;
         hooks.history = Some(Arc::new(Histories {
             tools: f.tool_hub.clone(),
         }));

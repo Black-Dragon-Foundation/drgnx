@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
+#[path = "platform.rs"]
+pub mod platform;
+
 pub const BIN: &str = env!("CARGO_BIN_EXE_drgnx");
 
 /// How long a wait for the hub may take before it is called failed. Never what makes anything pass.
@@ -223,7 +226,7 @@ pub(super) fn machine_evidence(b: &saman::Blocking, pid: u32) -> Vec<String> {
     let mut lines: Vec<String> = ["cpu", "io", "memory"]
         .iter()
         .map(|of| {
-            let said = read(Path::new("/proc/pressure").join(of));
+            let said = read(platform::proc("pressure").join(of));
             format!("pressure {of}: {}", said.replace('\n', " | "))
         })
         .collect();
@@ -232,7 +235,7 @@ pub(super) fn machine_evidence(b: &saman::Blocking, pid: u32) -> Vec<String> {
     let mut at = 0;
     while let Some((what, pid)) = processes.get(at).cloned() {
         at += 1;
-        let tasks = PathBuf::from(format!("/proc/{pid}/task"));
+        let tasks = platform::proc(format!("{pid}/task"));
         for task in eitri::fs::read_dir(b, &tasks)
             .into_iter()
             .flatten()
@@ -251,7 +254,7 @@ pub(super) fn machine_evidence(b: &saman::Blocking, pid: u32) -> Vec<String> {
             // the hub's children that are its services; the program of a job is none of them
             if pid == processes[0].1 {
                 for child in read(task.join("children")).split_whitespace() {
-                    let command = read(PathBuf::from(format!("/proc/{child}/cmdline")));
+                    let command = read(platform::proc(format!("{child}/cmdline")));
                     let mut args = command.split('\0').skip(1);
                     if let (Some("service"), Some(name), Ok(child)) =
                         (args.next(), args.next(), child.parse())

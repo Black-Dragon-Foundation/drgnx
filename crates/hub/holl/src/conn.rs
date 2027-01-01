@@ -1083,7 +1083,8 @@ mod nofile {
             json!({"exhausted": taken})
         } else {
             let spare = params["spare"].as_u64().unwrap_or(8);
-            let open = eitri::fs::read_dir(b, "/proc/self/fd").map_or(0, |d| d.count()) as u64;
+            let open = eitri::fs::read_dir(b, crate::platform::OWN_DESCRIPTORS)
+                .map_or(0, |d| d.count()) as u64;
             let now = getrlimit(Resource::Nofile);
             let limit = open + spare;
             match setrlimit(

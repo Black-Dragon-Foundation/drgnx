@@ -14,6 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
 use crate::Links;
+use crate::platform::make_openable;
 
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, Stat, fchmod, open, openat, statat, unlinkat,
@@ -253,29 +254,6 @@ pub(crate) fn entries(dir: &OwnedFd) -> io::Result<Vec<std::ffi::OsString>> {
     // one unit of the control plane's work meter per entry (prevention D, the scale check)
     saman::plane::spend(names.len() as u64);
     Ok(names)
-}
-
-/// MODE set on the folder NAME in DIR, never through a link. An `O_PATH` handle names the folder itself (a link there
-/// fails the open), and the mode is set through it: `fchmodat(AT_SYMLINK_NOFOLLOW)` needs the `fchmodat2` call, which a
-/// container's seccomp list may lack (the 2026-12-13 proof: `Unsupported`, os 95).
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn make_openable(dir: &OwnedFd, name: &OsStr, mode: Mode) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let held = openat(
-        dir,
-        name,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    rustix::fs::chmod(format!("/proc/self/fd/{}", held.as_raw_fd()), mode)?;
-    Ok(())
-}
-
-/// [`make_openable`] where the system has `fchmodat` with `AT_SYMLINK_NOFOLLOW` of its own (macOS).
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn make_openable(dir: &OwnedFd, name: &OsStr, mode: Mode) -> io::Result<()> {
-    rustix::fs::chmodat(dir, name, mode, AtFlags::SYMLINK_NOFOLLOW)?;
-    Ok(())
 }
 
 /// NAME in DIR removed, whole, or until CUT is full and an entry is left: false then, and the next call goes on. True when NAME

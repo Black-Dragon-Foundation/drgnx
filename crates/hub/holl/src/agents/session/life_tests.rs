@@ -315,7 +315,7 @@ async fn until_resuming(s: &std::sync::Arc<Session>) {
 /// The processes of a fixture's mock agent that still run (their command line names the fixture's folder DIR).
 pub(super) fn mocks_in(b: &saman::Blocking, dir: &std::path::Path) -> Vec<i32> {
     let mark = dir.to_string_lossy().into_owned();
-    eitri::fs::read_dir(b, "/proc")
+    eitri::fs::read_dir(b, crate::platform::PROC)
         .unwrap()
         .filter_map(Result::ok)
         .filter_map(|e| Some((e.file_name().to_string_lossy().parse().ok()?, e.path())))

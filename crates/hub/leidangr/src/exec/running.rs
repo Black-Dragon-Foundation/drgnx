@@ -9,13 +9,8 @@ impl Inner {
         if let Some(f) = &self.hooks.guard_slice {
             return f(id);
         }
-        #[cfg(target_os = "linux")]
         if self.hooks.systemd {
-            let job = id.to_owned();
-            return crate::clock::blocking(move |b| crate::runners::local::job_slice_dir(b, &job))
-                .await
-                .inspect_err(|e| tracing::warn!("exec: job {id}: its slice was not found: {e}"))
-                .ok();
+            return crate::platform::guard_slice_dir(id.to_owned()).await;
         }
         None
     }
@@ -495,20 +490,8 @@ impl Inner {
         };
         // the job's slice holds its scope and its containers: its limit is the job's, whatever runs in it
         let slice = unit::job_slice_name(id);
-        #[cfg(target_os = "linux")]
         if name.is_some() {
-            let (s, m) = (slice.clone(), memory.to_string());
-            let set = crate::clock::blocking(move |b| {
-                jord::linux::slices::set(b, &s, &[("MemoryMax", m)])
-            })
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.map_err(|e| e.to_string()));
-            if let Err(e) = set {
-                tracing::warn!(
-                    "job {id}: its slice's memory limit not set ({e}); its scope's holds"
-                );
-            }
+            crate::platform::limit_slice(id, &slice, memory.to_string()).await;
         }
         let wrapped = wrap(
             inner,

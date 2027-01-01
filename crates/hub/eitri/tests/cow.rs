@@ -3,33 +3,17 @@
 //! the desktop's check container, whatever the file system there is on another machine); the oracle reads the flag with
 //! rustix directly, never through eitri, and says which file system it found.
 
-use std::path::Path;
-
 use eitri::{create_new, create_new_nocow, nocow_of};
 
 fn dir() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
 }
 
-/// What the file system says of FILE: `Some(flag)` on btrfs, `None` on any other file system.
-#[cfg(target_os = "linux")]
-fn oracle(file: &Path) -> Option<bool> {
-    use rustix::fs::{IFlags, ioctl_getflags, statfs};
-    use std::os::fd::AsFd;
-    const BTRFS_SUPER_MAGIC: i128 = 0x9123_683e;
-    let magic = i128::from(statfs(file.parent().unwrap()).unwrap().f_type);
-    if magic != BTRFS_SUPER_MAGIC {
-        return None;
-    }
-    let f = std::fs::File::open(file).unwrap();
-    Some(ioctl_getflags(f.as_fd()).unwrap().contains(IFlags::NOCOW))
-}
-
-/// No file system of another system has the flag.
-#[cfg(not(target_os = "linux"))]
-fn oracle(_file: &Path) -> Option<bool> {
-    None
-}
+// what the file system says of FILE, by the system's own calls: `Some(flag)` on btrfs, `None` on any other file system
+#[cfg_attr(target_os = "linux", path = "linux/cow.rs")]
+#[cfg_attr(not(target_os = "linux"), path = "darwin/cow.rs")]
+mod flag;
+use flag::oracle;
 
 #[test]
 fn a_nocow_file_is_made_empty_with_the_flag_where_the_file_system_has_it() {

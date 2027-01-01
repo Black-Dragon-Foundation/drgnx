@@ -206,6 +206,7 @@ pub use dromi::sandbox_settings;
 pub use kvedja::store_cli;
 pub use leidangr::jobs_db;
 pub use vitni::runtime_db;
+mod platform;
 pub mod proc_record;
 pub mod projects;
 mod repo_watch;

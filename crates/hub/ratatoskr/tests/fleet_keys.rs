@@ -13,7 +13,6 @@
 //! Every key is a throwaway value made by the row. Every row is [C]: a real `serve` and the jobs it starts announce
 //! their state in frames and in the log, the queue's rows and audit say where each key went, and the row waits on
 //! that; a job that must stay running parks on a FIFO in its container until the row writes to it.
-#![cfg(target_os = "linux")]
 
 use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, RunnerTrust, Weight};
 use holl::runners::link::{LinkEvent, Session};

@@ -1002,9 +1002,9 @@ impl Inner {
                 }
             }
         });
-        // the use of the jobs that run here has no event (`memory.current` does not notify): it is read on an interval
-        // while one runs, and never else. The scanner counts this loop (the plan's batch 8: a PSI trigger and the cgroup's
-        // memory events take its place).
+        // the use of the jobs that run here has no event (`memory.current` does not notify, `memory.events` tells only a
+        // limit that was met, and a PSI trigger tells a stall, not a use): it is read on an interval while one runs, and
+        // never else.
         let sampler = inner.clone();
         owner.tasks.spawn("exec:queue-sample", async move {
             let Some(mut rx) = sampler.upgrade().map(|i| i.queue.clock_rx()) else {
@@ -1018,6 +1018,7 @@ impl Inner {
                 }
                 let mut every = crate::clock::interval(queue::SAMPLE);
                 while rx.borrow().sampling {
+                    // timer: deadline — the next reading of a job's memory is due; the kernel has no event for its use
                     every.tick().await;
                     let Some(q) = sampler.upgrade().map(|i| i.queue.clone()) else {
                         return;

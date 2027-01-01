@@ -62,7 +62,7 @@ impl Kinds {
 
     /// Whether this system tells the close of a written file ([`Kinds::CLOSE_WRITE`]). Where it does not, no event says
     /// that a program is done with a file.
-    pub const CLOSE_IS_TOLD: bool = cfg!(any(target_os = "linux", target_os = "android"));
+    pub const CLOSE_IS_TOLD: bool = crate::platform::CLOSE_IS_TOLD;
 
     /// The kinds of both sets (`|`, for a constant).
     pub const fn union(self, other: Kinds) -> Kinds {
@@ -298,12 +298,6 @@ fn owner() -> villa::Result<Arc<Owner>> {
     let o = Arc::new(Owner::start()?);
     *slot = Some(o.clone());
     Ok(o)
-}
-
-/// The owner is gone (its reader failed): the next watch makes a new one. Only the inotify reader can fail so.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn forget() {
-    saman::lock(&door().owner).take();
 }
 
 /// Watch SPEC; the events come on the receiver.

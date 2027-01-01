@@ -119,7 +119,6 @@ pub trait Host: Reader + 'static {
     fn job_keys(&self) -> &Arc<crate::runners::keys::Keys>;
 
     /// The runners' registry, once the hub has made it.
-    #[cfg(all(unix, not(target_os = "android")))]
     fn registry(&self) -> Option<Arc<crate::runners::registry::Registry>>;
 
     /// The calendar day of SECS (seconds since the epoch) in this machine's local time, as a number no other day has.

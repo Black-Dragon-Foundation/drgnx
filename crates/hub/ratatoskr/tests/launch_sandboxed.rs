@@ -3,7 +3,6 @@
 //! (a skip would be a pass nobody checked): a host with no usable tier fails these tests with the reason.  So they are
 //! the sandbox lane's (`#[ignore]`, run with `-- --ignored` on a host with bwrap and user namespaces: CI's runner
 //! job, the desktop), never a container's, which has neither.  Fixtures live under /tmp/glp-XXXXXX; HOME points there.
-#![cfg(target_os = "linux")]
 
 use gleipnir::{Sandbox, Tier};
 use holl::agents::launch::{NetCell, agent_home, chat_launch, launch_on, scratch_dir, with_stdin};

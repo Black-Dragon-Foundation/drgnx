@@ -47,7 +47,7 @@ sattr = { clean = true, state = true }
 kvardi = { clean = true, state = true }
 styri = { clean = true, state = true }
 mot = { clean = true, state = true }
-hrafn = { clean = true, state = true, lean = true, state_later = ["no-sqlite-dep", "no-raw-connection", "no-pragma"] }
+hrafn = { platform = true, clean = true, state = true, lean = true, state_later = ["no-sqlite-dep", "no-raw-connection", "no-pragma"] }
 bifrost = { clean = true, state = true, lean = true }
 urdr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
@@ -58,7 +58,7 @@ jord = { clean = true, state = true, platform = true }
 gleipnir = { clean = true, platform = true, state = true, lean = true }
 njosn = { clean = true, platform = true, state = true }
 gleipnir-escape = { clean = true, platform = true, state = true, state_later = ["no-poll"] }
-norn = { clean = true, state = true }
+norn = { platform = true, clean = true, state = true }
 verk = { clean = true, state = true }
 glugg = { clean = true, platform = true, state = true, lean = true }
 ferja = { clean = true, platform = true, state = true, lean = true }
@@ -72,11 +72,11 @@ forseti = { clean = true, state = true }
 vordr = { clean = true, state = true }
 hlaup = { clean = true, platform = true, state = true }
 stund = { clean = true, state = true }
-eitri = { clean = true, state = true }
-draugr = { clean = true, state = true, state_later = ["no-poll"] }
-ratatoskr = { clean = true, state = true, lean = true }
-holl = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
-stofn = { clean = true, state = true }
+eitri = { platform = true, clean = true, state = true }
+draugr = { platform = true, clean = true, state = true, state_later = ["no-poll"] }
+ratatoskr = { platform = true, clean = true, state = true, lean = true }
+holl = { platform = true, clean = true, state = true, lean = true, state_later = ["no-poll"] }
+stofn = { platform = true, clean = true, state = true }
 kvedja = { clean = true, platform = true, state = true, lean = true }
 vaka = { clean = true, platform = true, state = true, lean = true }
 eykt = { clean = true, platform = true, state = true, lean = true }
@@ -86,21 +86,21 @@ kall = { clean = true, state = true }
 safn = { clean = true, state = true }
 spegill = { clean = true, state = true }
 las = { clean = true, state = true }
-kanna = { clean = true, state = true, lean = true }
-dromi = { clean = true, state = true }
+kanna = { platform = true, clean = true, state = true, lean = true }
+dromi = { platform = true, clean = true, state = true }
 bok = { clean = true, state = true }
-muninn = { clean = true, state = true }
+muninn = { platform = true, clean = true, state = true }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, platform = true, state = true }
 tulkr = { clean = true, state = true }
-leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+leidangr = { platform = true, clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stjorn = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
-starf = { clean = true, state = true }
+starf = { platform = true, clean = true, state = true }
 fylgja = { clean = true, state = true }
 hefill = { clean = true, state = true }
-einherjar = { clean = true, state = true, lean = true }
+einherjar = { platform = true, clean = true, state = true, lean = true }
 laekr = { clean = true, state = true }
-hlid = { clean = true, state = true }
+hlid = { platform = true, clean = true, state = true }
 vegvisir = { clean = true, state = true }
 hrafn-embed = { clean = true, state = true }
 hermod = { clean = true, state = true }

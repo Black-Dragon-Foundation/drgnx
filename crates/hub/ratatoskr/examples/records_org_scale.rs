@@ -12,6 +12,9 @@ use norn::store::CoordDb;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
+#[path = "platform/status.rs"]
+mod status;
+
 const PLANS: usize = 900;
 const LEDGERS: usize = 199;
 const SPECS: usize = 600;
@@ -140,7 +143,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 
 /// The process's peak resident set, KiB (`VmHWM`).
 fn peak_rss_kib(b: &saman::Blocking) -> f64 {
-    eitri::fs::read_to_string(b, "/proc/self/status")
+    eitri::fs::read_to_string(b, status::OWN_STATUS)
         .ok()
         .and_then(|s| {
             s.lines()

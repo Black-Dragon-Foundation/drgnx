@@ -70,7 +70,6 @@ impl Host for Inner {
         &self.keys
     }
 
-    #[cfg(all(unix, not(target_os = "android")))]
     fn registry(&self) -> Option<Arc<leidangr::runners::registry::Registry>> {
         self.registry.get().cloned()
     }

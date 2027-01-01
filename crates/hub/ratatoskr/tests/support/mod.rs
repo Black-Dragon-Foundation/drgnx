@@ -2,6 +2,14 @@
 //! this binary asks of it, and a line client.
 
 mod hub;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod os;
+#[cfg(not(target_os = "linux"))]
+#[path = "darwin.rs"]
+mod os;
+
+pub use hub::platform;
 
 pub use hub::{BIN, FAILED_AFTER, Hub, Root, ask, ping, send};
 
@@ -138,12 +146,6 @@ impl Hub {
     #[cfg(feature = "test-hooks")]
     pub fn say_evidence(&self, b: &saman::Blocking, root: &Root) {
         hub::hung_evidence(b, root.dir.path(), &self.stderr, &self.stalls, self.pid());
-    }
-
-    /// How long the machine's work waits now, and what each thread of this hub and of its services does.
-    #[cfg(all(feature = "test-hooks", target_os = "linux"))]
-    pub fn machine_evidence(&self, b: &saman::Blocking) -> Vec<String> {
-        hub::machine_evidence(b, self.pid())
     }
 
     /// What RUN gives. When it is not there after WITHIN, the evidence of this hub, of ROOT, is taken at that moment: after
@@ -303,8 +305,7 @@ pub fn mock_binary(b: &saman::Blocking) -> PathBuf {
 /// new image (seen on 1 child in 6000-8000 when 8 threads spawn at once), so the wait then also waits for that.
 pub struct ExecHandshake {
     pipe: std::io::PipeReader,
-    /// The child's pid: Linux's wait reads its `/proc/PID/exe`.
-    #[cfg(target_os = "linux")]
+    /// The child's pid: Linux's wait reads its image by it.
     pid: u32,
 }
 
@@ -319,7 +320,6 @@ impl ExecHandshake {
         drop(writer);
         let handshake = ExecHandshake {
             pipe: reader,
-            #[cfg(target_os = "linux")]
             pid: child.id(),
         };
         Ok((child, handshake))
@@ -327,19 +327,9 @@ impl ExecHandshake {
 
     /// Block until the child has exec'd and `/proc/PID/exe` names its new image.
     pub fn wait(mut self, b: &saman::Blocking) {
-        // Linux reads `/proc` with it; macOS has nothing to read
-        _ = b;
         let mut sink = Vec::new();
         std::io::Read::read_to_end(&mut self.pipe, &mut sink).unwrap();
-        // past the exec's point of no return: the image change follows (the deadline only bounds a failure)
-        #[cfg(target_os = "linux")]
-        {
-            let me = eitri::fs::read_link(b, "/proc/self/exe").unwrap();
-            skuld::wait_until("the child's /proc/PID/exe naming its new image", 10, || {
-                (!eitri::fs::read_link(b, format!("/proc/{}/exe", self.pid))
-                    .is_ok_and(|exe| exe == me))
-                .then_some(())
-            });
-        }
+        // past the exec's point of no return: the image change follows
+        os::wait_for_new_image(b, self.pid);
     }
 }

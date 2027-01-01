@@ -307,6 +307,30 @@ fn a_result_lost_too_often_ends_its_job_as_infra() {
     });
 }
 
+// [D] the same loss for a job of listed rows: its refused offer never ran, so it is in the queue when the loss is read,
+// it waits for the new build and it is not offered over the lost result again
+#[test]
+fn a_job_of_rows_refused_for_a_lost_result_waits_for_the_new_build() {
+    with_runners(&["r1"], |b, q| {
+        q.submit_on_owner(build("b1"), 100);
+        let mut x1 = dependent("x1", "b1", None);
+        x1.spec.command = vec!["run".into(), ROWS.into()];
+        x1.place.suite = Some(Suite {
+            parser: "tap".into(),
+            dialect: Some("args:{name}".into()),
+            listed: vec!["t1".into()],
+            classes: Default::default(),
+        });
+        q.submit_on_owner(x1, 100);
+        built_on(q, "r1", "b1", 101);
+        place_on(q, "r1", "x1", 103);
+        refused(q, "r1", "x1", gone("b1"), 104);
+        q.settle(b);
+        assert_eq!(starts_from(q, "x1"), "b1b");
+        assert_eq!(waits_for(q, "x1"), ["b1b"]);
+    });
+}
+
 // [D] a result of other files is no loss: no other build of the same files helps, so the job ends as infra at once
 #[test]
 fn a_result_of_other_files_ends_the_job_without_a_build() {

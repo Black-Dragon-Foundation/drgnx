@@ -25,7 +25,7 @@
 //! to the runner's byte for byte, and at most 3 sessions on any one connection to the runner.
 #![cfg(target_os = "linux")]
 
-#[path = "support/fleet_root.rs"]
+#[path = "../support/fleet_root.rs"]
 mod fleet_root;
 
 use forseti::{

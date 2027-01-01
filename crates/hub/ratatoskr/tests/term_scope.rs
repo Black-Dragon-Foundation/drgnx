@@ -12,7 +12,6 @@
 //! The first hub is this binary again (`a_hub_that_opens_one_terminal`, a no-op unless `TERM_SCOPE_DIR` is set), run
 //! by `systemd-run --user -p KillMode=mixed`; the test stops that unit, then adopts the terminal itself, as the
 //! restarted hub does at its start.
-#![cfg(target_os = "linux")]
 
 use glugg::proto::{In, Out};
 use glugg::registry::{self, Record};

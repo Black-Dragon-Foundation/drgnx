@@ -11,7 +11,6 @@
 //!
 //! Every row is [C]: a real `sleipnir serve` over the user's real ssh, and the rows wait with `skuld::wait_until_async`
 //! on the state the hub announces (the queue's runner row), never on time.
-#![cfg(target_os = "linux")]
 
 use holl::runners::link::LinkEvent;
 use holl::runners::local::{Admission, LocalRunner};

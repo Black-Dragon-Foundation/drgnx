@@ -24,6 +24,19 @@ pub(super) struct RowRead {
     pub(super) why: jb::Requeue,
 }
 
+impl RowRead {
+    /// The read of an attempt that never ran: it has no log, so nothing is waited for.
+    pub(super) fn of_no_log(attempt: u32, suite: Suite, why: jb::Requeue) -> RowRead {
+        RowRead {
+            no: 0,
+            until: 0,
+            attempt,
+            suite,
+            why,
+        }
+    }
+}
+
 /// The reads that a job waits for, by job.
 #[derive(Default)]
 pub(super) struct RowReads {

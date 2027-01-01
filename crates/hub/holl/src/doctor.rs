@@ -1139,7 +1139,8 @@ fn packs_section(b2: &saman::Blocking, env: &Env) -> Value {
 
 /// `/proc/meminfo`'s total and available memory, in MiB; none where it cannot be read.
 fn meminfo(b: &saman::Blocking) -> Option<(u64, u64)> {
-    let text = eitri::read_string(b, Path::new("/proc/meminfo"), eitri::SMALL_FILE).ok()?;
+    let text =
+        eitri::read_string(b, Path::new(crate::platform::MEMINFO), eitri::SMALL_FILE).ok()?;
     let mem = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key))?

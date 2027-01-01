@@ -16,7 +16,12 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask, Watches};
 
-use super::{Event, Kinds, Sub, Tell, refused};
+use super::{Event, Kinds, Sub, Tell, door, refused};
+
+/// The owner is gone (its reader failed): the next watch makes a new one. Only the inotify reader can fail so.
+fn forget() {
+    saman::lock(&door().owner).take();
+}
 
 /// A watched file or folder: the kernel's watch, and who listens to it. The kernel has one watch for each file or folder,
 /// whatever path named it, so each listener keeps the path that it gave (a recursive one: the path that it joined).
@@ -449,7 +454,7 @@ fn read_loop(fd: i32, state: &Mutex<State>) {
                 st.subs.values().for_each(|l| l.sub.lost(&mut out));
                 st.pending.extend(out);
             }
-            super::forget();
+            forget();
             deliver(state);
             return;
         }

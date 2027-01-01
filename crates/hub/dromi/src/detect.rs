@@ -28,14 +28,7 @@ pub async fn detect() -> Result<Sandbox, Refusal> {
         })
         .await
         .map_err(|e| refusal(&format!("the sandbox's detect: {e}")))??;
-    #[cfg(target_os = "macos")]
-    let sb = sb.with_mac(
-        saman::blocking::FS
-            .run("dromi-mac-context", crate::mac_context)
-            .await
-            .unwrap_or_default(),
-    );
-    Ok(sb)
+    Ok(crate::platform::with_facts(sb).await)
 }
 
 /// The tier [`detect`] takes, given the check of a tier: the full one, else the reduced one, else the refusal (the

@@ -36,11 +36,7 @@ fn spec(program: PathBuf, args: Vec<OsString>, env: Vec<(OsString, OsString)>) -
 
 /// Why a profile that `las::no_sign_in` names cannot sign in.
 pub(crate) fn no_sign_in_why() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "on a Mac, Antigravity CLI needs GEMINI_API_KEY in the env of this profile."
-    } else {
-        "its key has a name that Antigravity CLI does not sign in with. Set GEMINI_API_KEY in the env of this profile."
-    }
+    crate::platform::AGY_NO_SIGN_IN
 }
 
 /// What the user can do when the entry cannot be served (the word of `agy-guard check`); none when it can.

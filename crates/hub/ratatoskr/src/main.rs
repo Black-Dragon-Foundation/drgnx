@@ -6,6 +6,8 @@
 //! The command line and every command that needs no hub code are `kvedja`'s (`kvedja::run_client`); what is left here
 //! needs the hub's own crates: `serve`, `status`, `doctor`, `restart`, the sandbox helpers and Hrafn's workers.
 
+mod platform;
+
 use holl::cli::{self, Command, Supervisor};
 use holl::route::Route;
 use holl::{doctor, idle, server, version};
@@ -245,14 +247,11 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
             &sha256,
             &mut std::io::stdin().lock(),
             &mut annall::raw_out(),
-            // before the stranger's library: the process starts no other, so it is the only one that holds it. Elsewhere
-            // there is no sandbox, and no fetched grammar runs
+            // before the stranger's library
             &|| {
-                #[cfg(target_os = "linux")]
-                gleipnir::seccomp::refuse_new_processes().map_err(|e| {
+                platform::refuse_new_processes().map_err(|e| {
                     format!("it cannot refuse new processes, so it does not load the library: {e}")
-                })?;
-                Ok(())
+                })
             },
         )),
         Command::EmbedWorker(args) => code(muninn::search::worker::run(b, args)),

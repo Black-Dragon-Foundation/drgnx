@@ -3,7 +3,7 @@
 //! test-pattern: D (a temp folder; the events are the OS's, each wait has a bound that fails it in seconds).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -42,14 +42,9 @@ fn until_path(rx: &Receiver<Event>, path: &Path) -> Event {
     }
 }
 
-/// How many inotify instances this process holds: the links of `/proc/self/fd` that name one.
-fn inotify_fds() -> usize {
-    fs::read_dir("/proc/self/fd")
-        .unwrap()
-        .filter_map(|e| fs::read_link(e.unwrap().path()).ok())
-        .filter(|l| l == &PathBuf::from("anon_inode:inotify"))
-        .count()
-}
+#[path = "linux/watch.rs"]
+mod instances;
+use instances::held_instances;
 
 fn gone(rx: &Receiver<Event>) -> bool {
     matches!(
@@ -67,7 +62,7 @@ fn one_process_n_watchers_one_inotify_fd() {
         fs::create_dir(&dir).unwrap();
         held.push(watch(spec(&dir, Kinds::CREATE, false)).unwrap());
     }
-    assert_eq!(inotify_fds(), 1, "eight watches share one instance");
+    assert_eq!(held_instances(), 1, "eight watches share one instance");
     assert_eq!(eitri::watch::instances(), 1);
     // every one of them still hears its own folder
     for (i, (_w, rx)) in held.iter().enumerate() {
@@ -96,7 +91,7 @@ fn two_watchers_one_path_both_get_the_event() {
     put(&d.path().join("a"), b"x");
     assert_eq!(next(&rx1).path, d.path().join("a"));
     assert_eq!(next(&rx2).path, d.path().join("a"));
-    assert_eq!(inotify_fds(), 1);
+    assert_eq!(held_instances(), 1);
 }
 
 #[test]
@@ -130,7 +125,7 @@ fn the_last_drop_removes_the_watch_and_a_new_one_works() {
     let (_again, rx) = watch(spec(d.path(), Kinds::CREATE, false)).unwrap();
     put(&d.path().join("a"), b"x");
     assert_eq!(next(&rx).path, d.path().join("a"));
-    assert_eq!(inotify_fds(), 1, "the instance stays one");
+    assert_eq!(held_instances(), 1, "the instance stays one");
 }
 
 #[test]

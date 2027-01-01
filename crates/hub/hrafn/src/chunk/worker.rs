@@ -359,15 +359,7 @@ fn serve_inner(
         return Err(format!("the library's hash is {got}, not {sha256}"));
     }
     between()?;
-    // the descriptor, where there is a /proc to name it by (Linux); elsewhere the path (macOS has no replaced-file race
-    // the sandbox's read-only grant of the one file leaves open)
-    #[cfg(target_os = "linux")]
-    let load_path = PathBuf::from(format!(
-        "/proc/self/fd/{}",
-        std::os::fd::AsRawFd::as_raw_fd(&file)
-    ));
-    #[cfg(not(target_os = "linux"))]
-    let load_path = lib.to_path_buf();
+    let load_path = crate::platform::load_path(&file, lib);
     // the library stays loaded for the life of the process: the language, the queries and every tree point into it
     let (_library, language) =
         skald::job::load_for_worker(&load_path, grammar).map_err(|e| e.to_string())?;

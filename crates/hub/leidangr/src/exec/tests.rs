@@ -652,7 +652,7 @@ fn agent_cannot_set_memory_max() {
         assert!(e.message.contains("only the user"), "{}", e.message);
         // the user may, but macOS has nothing to cap a job's memory with: refused there, saying so
         let user = user_job(&None, CheckKind::Other, &p);
-        if cfg!(target_os = "macos") && p.memory_max.is_some() {
+        if !crate::platform::CAPS_JOB_MEMORY && p.memory_max.is_some() {
             let e = user.unwrap_err();
             assert_eq!(e.code, ErrorCode::InvalidParams);
             assert!(
@@ -2078,7 +2078,7 @@ fn a_refused_check_names_the_fix() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let mut cases = vec![(info_net("4.9.3", true), "podman 5.0 or newer")];
-            if cfg!(not(target_os = "macos")) {
+            if crate::platform::PODMAN_IS_NATIVE {
                 cases.push((info_net("5.4.2", false), "this podman is rootful"));
             }
             for (info, want) in cases {

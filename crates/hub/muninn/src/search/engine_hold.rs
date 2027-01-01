@@ -177,7 +177,9 @@ pub fn free_native(b: &saman::Blocking, device: &str) -> Option<u64> {
     if device.starts_with("CUDA") {
         return nvml()?.free_mib(index as usize);
     }
-    let dir = std::path::Path::new("/sys/bus/pci/devices").join(drm_pdev(b, index)?);
+    let dir = std::path::Path::new(crate::platform::SYS)
+        .join("bus/pci/devices")
+        .join(drm_pdev(b, index)?);
     let read = |f: &str| -> Option<u64> {
         eitri::fs::read_to_string(b, dir.join(f))
             .ok()?
@@ -379,17 +381,20 @@ impl Probe {
 
 /// The PCI address of the INDEXth DRM GPU (by address), the order llama.cpp's AMD and Vulkan devices follow.
 fn drm_pdev(b: &saman::Blocking, index: u32) -> Option<String> {
-    let mut v: Vec<String> = eitri::fs::read_dir(b, "/sys/class/drm")
-        .ok()?
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            n.starts_with("card") && !n.contains('-')
-        })
-        .filter_map(|e| eitri::fs::read_link(b, e.path().join("device")).ok())
-        .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
-        .collect();
+    let mut v: Vec<String> = eitri::fs::read_dir(
+        b,
+        std::path::Path::new(crate::platform::SYS).join("class/drm"),
+    )
+    .ok()?
+    .flatten()
+    .filter(|e| {
+        let n = e.file_name();
+        let n = n.to_string_lossy();
+        n.starts_with("card") && !n.contains('-')
+    })
+    .filter_map(|e| eitri::fs::read_link(b, e.path().join("device")).ok())
+    .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+    .collect();
     v.sort();
     v.into_iter().nth(index as usize)
 }
@@ -397,7 +402,7 @@ fn drm_pdev(b: &saman::Blocking, index: u32) -> Option<String> {
 /// Every DRM client of every process this user may read.
 fn read_clients(b: &saman::Blocking) -> Vec<Client> {
     let mut out = Vec::new();
-    let Ok(procs) = eitri::fs::read_dir(b, "/proc") else {
+    let Ok(procs) = eitri::fs::read_dir(b, crate::platform::PROC) else {
         return out;
     };
     for p in procs.flatten() {

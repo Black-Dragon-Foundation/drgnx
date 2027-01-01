@@ -5,6 +5,7 @@
 //! drgnx jobs check WORKTREE 'fleet=hub:fleet::fleet_hub::'
 //! ```
 
+use crate::support::platform::proc;
 use crate::support::{Hub, Root, ask};
 use holl::exec::unit;
 use serde_json::json;
@@ -92,7 +93,6 @@ fn a_start_comes_at_the_end_of_the_last_hubs_unit() {
 
 /// The user's bus in the runtime folder tells of a unit's end (real systemd), after a session address that is dead, as an
 /// old shell has one. The unit is this row's own.
-#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "fleet"]
 fn the_users_bus_tells_of_a_units_end_after_a_dead_address() {
@@ -193,16 +193,16 @@ pub(crate) fn jobs_service(b: &saman::Blocking, socket: &Path, not: u64) -> u64 
 /// The process whose command line is `sleep SECONDS`.
 fn sleeper(b: &saman::Blocking, seconds: &str) -> Option<i32> {
     let wanted = format!("sleep\0{seconds}\0").into_bytes();
-    eitri::fs::read_dir(b, "/proc")
+    eitri::fs::read_dir(b, proc(""))
         .ok()?
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
         .find(|pid| {
-            eitri::fs::read(b, format!("/proc/{pid}/cmdline")).is_ok_and(|line| line == wanted)
+            eitri::fs::read(b, proc(format!("{pid}/cmdline"))).is_ok_and(|line| line == wanted)
         })
 }
 
 pub(crate) fn read_of(b: &saman::Blocking, pid: i32, file: &str) -> String {
-    eitri::fs::read_to_string(b, format!("/proc/{pid}/{file}")).unwrap_or_default()
+    eitri::fs::read_to_string(b, proc(format!("{pid}/{file}"))).unwrap_or_default()
 }
 
 /// With systemd a job is a child in a scope of its own: the jobs service is killed two times, the job stays the same

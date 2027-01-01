@@ -42,7 +42,8 @@ fn group_exists(pgid: i32) -> bool {
 /// Whether process PID is dead and only waits for its parent to collect it (a group that has only such a leader is gone
 /// for the reaper: `draugr`'s `group_left`).
 fn dead_and_not_collected(b: &saman::Blocking, pid: i32) -> bool {
-    eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+    let stat = crate::support::platform::proc(format!("{pid}/stat"));
+    eitri::fs::read_to_string(b, stat).is_ok_and(|stat| {
         // after the last `)`: the state
         stat.rsplit_once(')')
             .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
@@ -517,7 +518,8 @@ fn proc_pids(b: &saman::Blocking, dir: &Path) -> Vec<i32> {
 /// The parent of process PID, from `/proc` (none when it is gone).
 #[cfg(feature = "test-hooks")]
 fn parent_of(b: &saman::Blocking, pid: i32) -> Option<i32> {
-    let stat = eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).ok()?;
+    let stat = crate::support::platform::proc(format!("{pid}/stat"));
+    let stat = eitri::fs::read_to_string(b, stat).ok()?;
     // after the last `)`: the state, then the parent
     stat.rsplit_once(')')?
         .1

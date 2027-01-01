@@ -42,7 +42,6 @@ fn an_ended_job_is_busy_in_its_tree_until_its_end_is_taken() {
 /// A tree named through a link is the tree its jobs ran in: a job's folder is recorded by its true name, and a tree
 /// asked about by another (macOS's temporary folders are under `/var`, a link to `/private/var`: the test above was
 /// red there) is the same tree.
-#[cfg(unix)]
 #[test]
 fn a_tree_named_through_a_link_is_busy_with_its_jobs() {
     saman::entry(|b| {

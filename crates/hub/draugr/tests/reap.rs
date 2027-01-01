@@ -113,7 +113,7 @@ impl Group {
         let pgid = self.pgid;
         saman::blocking::FS
             .run("reap-test-members", move |b| {
-                let dir = eitri::fs::read_dir(b, "/proc").unwrap();
+                let dir = eitri::fs::read_dir(b, crate::platform::proc()).unwrap();
                 for entry in dir.flatten() {
                     if !entry
                         .file_name()
@@ -382,37 +382,8 @@ fn pgid_one_and_own_group_are_refused() {
     })
 }
 
-/// GL-T12-5: a group whose only member left is its leader, unreaped (a zombie), is gone: `kill(-pgid, 0)` still
-/// succeeds for it, and waiting for the group to vanish would wait out the grace and the kill period for nothing.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_group_with_only_an_unreaped_zombie_leader_is_gone() {
-    saman::block_on_current(async {
-        let mut g = Group::start("exit 0").await;
-        let stat = std::path::PathBuf::from(format!("/proc/{}/stat", g.pgid));
-        let stat = &stat;
-        skuld::wait_until_async("the leader is a zombie", 10, move || async move {
-            eitri::read_string_async(stat, 1 << 16)
-                .await
-                .ok()
-                .filter(|s| {
-                    s.rsplit(')')
-                        .next()
-                        .is_some_and(|r| r.trim_start().starts_with('Z'))
-                })
-        })
-        .await;
-        assert!(g.exists(), "the zombie still answers kill(-pgid, 0)");
-        let out = timeout(
-            LIMIT,
-            kill_group(g.pgid, Duration::from_millis(100), &Spy::real()),
-        )
-        .await
-        .unwrap();
-        assert_eq!(out, ReapOutcome::Killed);
-        assert!(g.child.wait().await.unwrap().is_some());
-    })
-}
+mod linux;
 
 #[test]
 fn a_dead_leaders_live_group_is_killed() {

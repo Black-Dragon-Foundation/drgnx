@@ -10,7 +10,6 @@
 //! Every row is [C]: a real `serve` and its jobs announce their state in frames, the queue's rows say where each job
 //! is, and the row waits on that. No sleeps in the rows, no widened deadlines. The rows build on any unix (so Linux
 //! type-checks them); only the macOS lane runs them.
-#![cfg(all(unix, not(target_os = "android")))]
 
 use crate::support::{self, BIN, Root};
 use forseti::{Expect, JobSpec, Kind, Lane, Priority, Range, Weight};

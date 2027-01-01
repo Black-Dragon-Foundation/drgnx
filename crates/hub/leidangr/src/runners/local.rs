@@ -18,6 +18,8 @@ use forseti::control::StateFrame;
 use forseti::estimate::KeyEstimate;
 use forseti::{Grant, JobSpec, WaitReason};
 use std::path::Path;
+
+use crate::platform::LocalProbe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The slots of a hub that admits by count.
@@ -114,8 +116,7 @@ pub fn by_count(spec: &JobSpec, running: usize, slots: u32) -> Result<Grant, Wai
 pub struct LocalRunner {
     admission: Admission,
     /// The slot count reads it.
-    #[cfg(target_os = "linux")]
-    probe: Option<jord::linux::probe::Probe>,
+    probe: LocalProbe,
     /// The reader of the `jobs.sizing` table, read at every use (never kept): this machine's reserve for the user is the
     /// keys of the machine `local`.
     sizing_read: std::sync::Mutex<Option<super::queue::SizingRead>>,
@@ -258,25 +259,9 @@ impl LocalRunner {
 
     /// This machine, admitting in-place jobs by ADMISSION; its probe reads for FOLDER (the hub's job folder).
     pub fn new(b: &saman::Blocking, admission: Admission, folder: &Path) -> LocalRunner {
-        #[cfg(target_os = "linux")]
-        let probe = match admission {
-            Admission::Live => {
-                match jord::linux::probe::Probe::system(b, "local", "drgnx-hub", folder) {
-                    Ok(p) => Some(p),
-                    Err(e) => {
-                        tracing::warn!("runners: this machine's probe (its slot count): {e}");
-                        None
-                    }
-                }
-            }
-            Admission::Fixed(_) => None,
-        };
-        #[cfg(not(target_os = "linux"))]
-        let _only_when_used_elsewhere = (b, folder);
         LocalRunner {
             admission,
-            #[cfg(target_os = "linux")]
-            probe,
+            probe: LocalProbe::new(b, admission, folder),
             sizing_read: std::sync::Mutex::new(None),
             battery_ok: AtomicBool::new(true),
             jobs_on: AtomicBool::new(true),
@@ -297,52 +282,13 @@ impl LocalRunner {
         if let Admission::Fixed(n) = self.admission {
             return n as usize;
         }
-        #[cfg(target_os = "linux")]
-        if let Some(Ok(cpus)) = self.probe.as_ref().map(|p| p.cpus_usable(b)) {
+        if let Some(cpus) = self.probe.cpus(b) {
             let read = saman::lock(&self.sizing_read).clone();
             let (_, threads) = super::here::reserve_of(read.as_ref());
-            return cpus
-                .len()
-                .saturating_sub(threads.unwrap_or(0) as usize)
-                .max(1);
+            return cpus.saturating_sub(threads.unwrap_or(0) as usize).max(1);
         }
-        let _only_when_used_elsewhere = &b;
         FIXED_SLOTS as usize
     }
-}
-
-/// What a job here uses, in MiB: its SLICE's non-reclaimable memory (`anon + kernel + shmem`, never the page cache: the
-/// one definition, [`jord::linux::probe::CgroupStat::need_bytes`]), under the user manager's cgroup MANAGER; none
-/// when the slice can't be read (design §0.3 R2).
-#[cfg(target_os = "linux")]
-pub fn slice_used_mib(b: &saman::Blocking, manager: &Path, slice: &str) -> Option<u64> {
-    let dir = manager.join(jord::linux::probe::slice_path(slice));
-    let s = jord::linux::probe::CgroupStat::read(b, &dir).ok()?;
-    Some(s.need_mib())
-}
-
-/// The reader of the hub's own jobs' use the queue counts ([`crate::runners::queue::Queue::read_local_use`]): each
-/// job's slice under this process's user manager.
-#[cfg(target_os = "linux")]
-pub fn local_use(b: &saman::Blocking) -> crate::runners::queue::LocalUse {
-    let manager = own_manager(b);
-    Box::new(move |b, id| slice_used_mib(b, &manager, &crate::exec::unit::job_slice_name(id)))
-}
-
-/// The cgroup folder of this process's user manager.
-#[cfg(target_os = "linux")]
-fn own_manager(b: &saman::Blocking) -> std::path::PathBuf {
-    let uid = rustix::process::getuid().as_raw();
-    let own = eitri::fs::read_to_string(b, "/proc/self/cgroup").unwrap_or_default();
-    Path::new("/sys/fs/cgroup").join(jord::linux::probe::manager_cgroup(&own, uid))
-}
-
-/// The cgroup folder of local job ID's slice (`drgnx-job-<id>.slice`) under this process's user manager.
-#[cfg(target_os = "linux")]
-pub fn job_slice_dir(b: &saman::Blocking, id: &str) -> std::path::PathBuf {
-    own_manager(b).join(jord::linux::probe::slice_path(
-        &crate::exec::unit::job_slice_name(id),
-    ))
 }
 
 #[cfg(test)]

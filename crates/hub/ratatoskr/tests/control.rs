@@ -52,7 +52,7 @@ fn stale_status(b2: &saman::Blocking, ctl: &Path) -> Value {
 fn still_blocked(b: &saman::Blocking, ctl: &Path) {
     let asked = ask(b, ctl, "stacks", FAILED_AFTER).unwrap();
     let text = dump_text(b, asked["path"].as_str().expect("a path"));
-    if cfg!(target_os = "linux") {
+    if crate::platform::LINUX {
         let held = text.matches(": task `test:block`, ").count();
         assert_eq!(held, 2, "{text}");
     }
@@ -79,63 +79,8 @@ fn status_answers_while_every_worker_is_blocked() {
     .unwrap();
 }
 
-/// Whether the process PID is gone: no such process, or a zombie its parent never waited for.
 #[cfg(target_os = "linux")]
-fn gone(b: &saman::Blocking, pid: u32) -> bool {
-    match eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")) {
-        Err(_) => true,
-        Ok(stat) => stat
-            .rsplit(')')
-            .next()
-            .is_some_and(|rest| rest.trim_start().starts_with('Z')),
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn forced_restart_drains_stores_and_reaps_groups() {
-    saman::entry(|b| {
-        let root = Root::new(b);
-        let socket = root.socket(b);
-        // the orderly stop never ends (`--test-hold-stop`, no SIGUSR2 comes): it cannot end in the 10 s a stop gets
-        let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-stop"]);
-        hub.wait_ready(b, &socket);
-        let ctl = ctl_of(&socket);
-        let mut c = Client::open(b, &socket);
-        c.send(json!({"id": 1, "method": "__test_group"}));
-        let (answer, _) = c.answer(1);
-        let group = answer["result"]["pid"].as_u64().expect("a pid") as u32;
-        assert!(!gone(b, group), "the group runs");
-        let asked = stund::real::instant();
-        ask(b, &ctl, "restart", Duration::from_secs(5)).unwrap();
-        let status = hub.wait_exit(b);
-        // 10 s for the orderly stop, 5 s for the drains, and the process groups
-        assert_eq!(status.code(), Some(75), "{status:?}");
-        assert!(
-            asked.elapsed() < Duration::from_secs(25),
-            "ended after {:?}",
-            asked.elapsed()
-        );
-        // the hub's log says what the forced end did to each group
-        let logs: String = eitri::fs::read_dir(b, root.log_dir())
-            .unwrap()
-            .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap_or_default())
-            .collect();
-        assert!(
-            logs.contains("the forced end ended the process group"),
-            "the forced end found no group to end: {logs}"
-        );
-        skuld::wait_until("the process group is gone", 30, || {
-            gone(b, group).then_some(())
-        });
-        // the stores' files are whole: the hub that ends starts again on them
-        let mut again = Hub::start(b, &root, 2);
-        again.wait_ready(b, &root.socket(b));
-        again.end(b);
-        hub.end(b);
-    })
-    .unwrap();
-}
+mod linux;
 
 #[test]
 fn control_socket_accepts_at_the_fd_limit() {
@@ -517,7 +462,7 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
         );
         // the answer names the file; the dump thread writes it a moment later
         assert!(!dump_text(b, path).is_empty(), "{text}");
-        if cfg!(target_os = "linux") {
+        if crate::platform::LINUX {
             assert!(text.contains("ratatoskr stacks dump"), "{text}");
         }
         hub.end(b);
@@ -586,7 +531,7 @@ fn status_and_the_dump_say_how_the_queue_of_the_jobs_service_is() {
         assert!(service_dump.contains("ratatoskr stacks dump"));
         // the hub and its services are hardened: each still knows the system call that its workers are in, and lists its
         // named tasks
-        if cfg!(target_os = "linux") {
+        if crate::platform::LINUX {
             for dump in [&said, &service_dump] {
                 let known = dump
                     .lines()
@@ -675,7 +620,7 @@ fn a_dump_during_a_real_stall_names_the_task_that_gives_no_answer() {
         let status = stale_status(b, &ctl);
         let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
         let text = dump_text(b, asked["path"].as_str().expect("a path"));
-        if cfg!(target_os = "linux") {
+        if crate::platform::LINUX {
             assert!(text.contains("task `test:block`: gave no answer"), "{text}");
             assert!(text.contains("task `test:block`, "), "{text}");
         }

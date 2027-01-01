@@ -23,6 +23,7 @@ mod detect;
 mod kept;
 pub mod launch;
 mod net_cell;
+mod platform;
 mod resumed;
 pub mod sandbox_settings;
 mod scratch;
@@ -33,6 +34,8 @@ pub use args::SandboxRunArgs;
 pub use detect::{detect, pick, refusal, setup_at};
 pub use kept::{keep_scratch, not_kept, running_commands};
 pub use net_cell::NetCell;
+#[cfg(target_os = "macos")]
+pub use platform::mac_context;
 pub use resumed::{Grant, checked_file};
 pub use scratch::{scratch_dir, scratch_path};
 
@@ -278,19 +281,6 @@ pub fn to_draugr(inv: Invocation) -> draugr::Spec {
     }
 }
 
-/// The macOS facts for the Seatbelt profile: the active developer dir behind xcode-select's root-owned link, by true
-/// name (an Xcode under `/Applications` too, though draugr refuses its git), or none.
-#[cfg(target_os = "macos")]
-pub fn mac_context(b: &saman::Blocking) -> gleipnir::sbpl::MacContext {
-    let developer_dir = draugr::git::developer_dir(b)
-        .ok()
-        .and_then(|d| eitri::fs::canonicalize(b, d).ok());
-    gleipnir::sbpl::MacContext {
-        developer_dir,
-        ..Default::default()
-    }
-}
-
 /// A start that failed before the program ran, as a refusal.
 fn setup(message: String) -> Refusal {
     Refusal {
@@ -480,13 +470,7 @@ mod run {
     async fn run_in(a: &SandboxRunArgs) -> Outcome {
         // `_hub`: the hub's end of a `--browser-probe` run's socketpair, held until the run is over.
         // the developer dir is read from files: on the FS class, never this task's thread
-        #[cfg(target_os = "macos")]
-        let mac = saman::blocking::FS
-            .run("dromi-mac-context", mac_context)
-            .await
-            .unwrap_or_default();
-        #[cfg(not(target_os = "macos"))]
-        let mac = gleipnir::sbpl::MacContext::default();
+        let mac = crate::platform::mac_facts().await;
         // the spec is read and the sandbox prepared (files) on the FS class, never this task's thread
         let args = a.clone();
         let prepared = saman::blocking::FS
@@ -1446,10 +1430,7 @@ fn copy_private(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<bo
     }
     let mut dst = eitri::create_exclusive(b, to, 0o600)
         .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
-    #[cfg(target_os = "linux")]
-    let cloned = rustix::fs::ioctl_ficlone(&dst, &src).is_ok();
-    #[cfg(not(target_os = "linux"))]
-    let cloned = false;
+    let cloned = platform::clone_file(b, &dst, &src);
     if cloned {
         dst.set_len(len).map_err(|e| failed(to, e))?;
     } else {

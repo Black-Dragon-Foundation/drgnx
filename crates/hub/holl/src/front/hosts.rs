@@ -18,6 +18,8 @@ use runstav::methods::search::ChainEntry;
 use runstav::wire::Error;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+
+use crate::platform::machine_memory;
 use std::sync::{Arc, OnceLock, Weak};
 use stjorn::host::{
     AgentSession, Agents, BaseCommit, EndsGap, HeldBy, History, Host, JobEnds, Jobs, Projects,
@@ -743,28 +745,6 @@ fn unwritable(b: &saman::Blocking, root: &Path, path: &Path) -> Option<String> {
     }
 }
 
-/// The memory of this machine. Where the hub cannot read it, no server is refused for it.
-async fn machine_memory() -> tulkr::host::Memory {
-    #[cfg(target_os = "linux")]
-    {
-        let read = crate::clock::blocking(|b| {
-            eitri::read_string(b, Path::new("/proc/meminfo"), eitri::SMALL_FILE)
-        })
-        .await;
-        if let Ok(Ok(text)) = read {
-            let mem = jord::linux::probe::parse_meminfo(&text);
-            return tulkr::host::Memory {
-                total: mem.total_mib,
-                free: mem.available_mib,
-            };
-        }
-    }
-    tulkr::host::Memory {
-        total: 0,
-        free: u64::MAX,
-    }
-}
-
 /// The edit history's port ([`laekr::host::Host`]).
 impl laekr::host::Shown for Front {
     fn privacy_below<'a>(
@@ -1471,7 +1451,6 @@ impl leidangr::host::Host for Front {
         Arc::new(EditorTell(self.editors.clone()))
     }
 
-    #[cfg(all(unix, not(target_os = "android")))]
     fn registry(&self) -> Option<Arc<leidangr::runners::registry::Registry>> {
         self.core.runners.get()
     }

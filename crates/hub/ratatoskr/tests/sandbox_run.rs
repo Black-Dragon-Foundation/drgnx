@@ -3,7 +3,6 @@
 //! the status line, the exit and the result file. The full tier's real run is the row `linux/works` (Task 14): the
 //! container has no bwrap that works. Fixtures live under /tmp/glp-*, and HOME points there.
 // Linux only: the reduced tier is Linux's (Android: no backend; fails closed). The command exists only with test-hooks.
-#![cfg(all(target_os = "linux", feature = "test-hooks"))]
 
 use holl::proc::{Command, Io, Output};
 use std::path::{Path, PathBuf};

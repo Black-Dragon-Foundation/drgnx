@@ -63,7 +63,7 @@ fn pid_of(line: &str) -> i32 {
 /// This process's thread names.
 fn threads(b2: &saman::Blocking) -> Vec<String> {
     crate::blocking(b2, |b| {
-        eitri::fs::read_dir(b, "/proc/self/task")
+        eitri::fs::read_dir(b, Path::new(crate::platform::PROC).join("self/task"))
             .unwrap()
             .flatten()
             .filter_map(|t| eitri::read_string(b, &t.path().join("comm"), eitri::SMALL_FILE).ok())
@@ -192,7 +192,9 @@ fn runs(b2: &saman::Blocking, pid: i32) -> bool {
     crate::blocking(b2, move |b| {
         eitri::read_string(
             b,
-            Path::new(&format!("/proc/{pid}/stat")),
+            &Path::new(crate::platform::PROC)
+                .join(pid.to_string())
+                .join("stat"),
             eitri::SMALL_FILE,
         )
     })

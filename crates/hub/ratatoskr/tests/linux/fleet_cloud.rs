@@ -20,7 +20,7 @@
 //! time, and a power-off command that tells the mock the machine powered itself off (it ends, as it was started to).
 #![cfg(target_os = "linux")]
 
-#[path = "support/fleet_root.rs"]
+#[path = "../support/fleet_root.rs"]
 mod fleet_root;
 
 use holl::runners::cloud::aws::{Aws, AwsCfg};

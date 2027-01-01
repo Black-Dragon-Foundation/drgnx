@@ -40,6 +40,7 @@ mod idle {
 pub mod exec;
 pub mod host;
 pub mod jobs_db;
+mod platform;
 pub mod port;
 pub mod port_serve;
 pub mod rows;

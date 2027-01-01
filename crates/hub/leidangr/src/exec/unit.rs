@@ -278,23 +278,7 @@ pub fn session_scope(b: &saman::Blocking, spec: Spec, sid: &str, memory: &str) -
     }
 }
 
-/// The process that leads job ID's scope, found by the scope's fixed name ([`unit_name`]) in the job's slice, with its
-/// start time; none when the scope does not live (its cgroup goes with its last process) or no user systemd runs here.
-#[cfg(target_os = "linux")]
-pub fn scope_leader(b: &saman::Blocking, id: &str) -> Option<(i32, u64)> {
-    if !systemd_user(b) {
-        return None;
-    }
-    let scope =
-        crate::runners::local::job_slice_dir(b, id).join(format!("{}.scope", unit_name(id)));
-    leader_in(b, &scope)
-}
-
-/// See the Linux one: no scope elsewhere.
-#[cfg(not(target_os = "linux"))]
-pub fn scope_leader(_b: &saman::Blocking, _id: &str) -> Option<(i32, u64)> {
-    None
-}
+pub use crate::platform::scope_leader;
 
 /// The process of the cgroup folder DIR (its `cgroup.procs`) that started first, with its start time: a scope's
 /// wrapper shell, which starts before everything it runs. None: no folder, or no process in it.

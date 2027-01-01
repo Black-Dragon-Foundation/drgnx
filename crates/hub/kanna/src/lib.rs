@@ -15,10 +15,13 @@
 //! download.
 
 pub mod broker;
-#[cfg(target_os = "linux")]
-pub mod host;
 pub mod install;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::host;
 pub mod nevers;
+mod platform;
 pub mod recipe;
 pub mod resolve;
 
@@ -152,7 +155,7 @@ pub async fn memory_watch(unit: String, cap: u64, high: u32, stop: impl Fn() -> 
         tracing::info!(unit = %unit, "no memory watch: the scope's memory mark was not set");
         return;
     }
-    let file = std::path::Path::new("/sys/fs/cgroup")
+    let file = std::path::Path::new(platform::CGROUP_ROOT)
         .join(cg.trim_start_matches('/'))
         .join("memory.events");
     watch_memory_events(&file, |_| stop()).await;
@@ -214,16 +217,7 @@ use std::ffi::OsString;
 
 /// `ratatoskr browser-host …` ([`host::main`]); its exit code. Not Linux: 1, as there is no browser host there.
 pub fn host_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
-    #[cfg(target_os = "linux")]
-    {
-        host::main(b, args)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _only_when_used_elsewhere = (b, &args);
-        annall::err_line("drgnx browser-host: the browser host is Linux only");
-        1
-    }
+    platform::host_main(b, args)
 }
 
 use runstav::paths::{Env, config_dir, data_dir};

@@ -29,6 +29,7 @@ pub mod matrix;
 pub mod options;
 pub mod parsed;
 pub mod plan;
+mod platform;
 pub mod privacy;
 pub mod project;
 pub mod read;

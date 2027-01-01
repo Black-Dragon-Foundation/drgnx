@@ -20,7 +20,7 @@ pub fn not_kept(hub: &Path, sid: &str) -> PathBuf {
 /// The command lines of the programs that run (Linux; none where they cannot be read): a sandbox names the folders it
 /// binds there.
 pub fn running_commands(b: &saman::Blocking) -> Vec<Vec<u8>> {
-    let Ok(rd) = eitri::fs::read_dir(b, "/proc") else {
+    let Ok(rd) = eitri::fs::read_dir(b, crate::platform::PROC) else {
         return Vec::new();
     };
     rd.flatten()
