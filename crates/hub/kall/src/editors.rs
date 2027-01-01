@@ -71,6 +71,12 @@ pub struct Editors {
     next: AtomicU64,
     /// What waits on the user across the sessions, derived from their snapshots (`agents-attention`).
     attention: Mutex<Attention>,
+    /// The same of the sessions that a program of an agent may read.
+    attention_open: Mutex<Attention>,
+    /// The sessions that hold the text of a conversation of a terminal: their events are the user's.
+    users_sessions: Mutex<BTreeSet<String>>,
+    /// The connections that read as an agent does.
+    agent_readers: Mutex<BTreeSet<u64>>,
     /// The views of the sessions' conversations, and each session's editor for UI calls.
     holders: crate::holders::Holders,
 }
@@ -86,18 +92,50 @@ impl Editors {
     /// Connection CONN gets the events from now on.
     pub fn subscribe(&self, conn: u64, out: Arc<Outbox>) {
         // what waits on the user now, when anything does: the editor starts from it
-        if let Some(line) = lock(&self.attention)
-            .current()
-            .and_then(|d| event_line("agents-attention", d))
-        {
+        let waits = if lock(&self.agent_readers).contains(&conn) {
+            lock(&self.attention_open).current()
+        } else {
+            lock(&self.attention).current()
+        };
+        if let Some(line) = waits.and_then(|d| event_line("agents-attention", d)) {
             out.push(line);
         }
         lock(&self.subscribers).insert(conn, out);
     }
 
+    /// Connection CONN reads as an agent does: said before it subscribes.
+    pub fn reads_as_agent(&self, conn: u64) {
+        lock(&self.agent_readers).insert(conn);
+    }
+
+    /// Session SID's events are the user's from now on: said at its start, before its first event.
+    pub fn keep_for_user(&self, sid: &str) {
+        lock(&self.users_sessions).insert(sid.to_owned());
+    }
+
+    /// EVENT of session SID: to every subscriber that may read the session.
+    pub fn broadcast_of(&self, sid: &str, event: &str, data: Value) {
+        if lock(&self.users_sessions).contains(sid) {
+            self.broadcast_readers(event, data, false);
+        } else {
+            self.broadcast(event, data);
+        }
+    }
+
+    /// EVENT to the subscribers that read as an agent does (AGENTS), or to the others.
+    fn broadcast_readers(&self, event: &str, data: Value, agents: bool) {
+        let Some(line) = event_line(event, data) else {
+            return;
+        };
+        let readers = lock(&self.agent_readers).clone();
+        lock(&self.subscribers)
+            .retain(|c, out| readers.contains(c) != agents || out.push(line.clone()));
+    }
+
     /// Connection CONN is gone.
     pub fn gone(&self, conn: u64) {
         lock(&self.subscribers).remove(&conn);
+        lock(&self.agent_readers).remove(&conn);
         lock(&self.pacers).remove(&conn);
         lock(&self.entry_subs).retain(|_, set| {
             set.remove(&conn);
@@ -189,16 +227,25 @@ impl Editors {
     /// not show, the latest state of each when the window opens (on the hub's clock).
     pub fn broadcast_agent(self: &Arc<Self>, sid: &str, data: Value) {
         // the derived list, told whenever it changes (not paced: it changes with a permission, not a chunk)
+        let users = lock(&self.users_sessions).contains(sid);
         let changed = lock(&self.attention).note(sid, &data["session"]);
         if let Some(d) = changed {
-            self.broadcast("agents-attention", d);
+            self.broadcast_readers("agents-attention", d, false);
+        }
+        if !users {
+            let changed = lock(&self.attention_open).note(sid, &data["session"]);
+            if let Some(d) = changed {
+                self.broadcast_readers("agents-attention", d, true);
+            }
         }
         let Some(line) = event_line("agent", data) else {
             return;
         };
         let shown = lock(&self.entry_subs).get(sid).cloned().unwrap_or_default();
+        let readers = lock(&self.agent_readers).clone();
         let conns: Vec<(u64, Arc<Outbox>)> = lock(&self.subscribers)
             .iter()
+            .filter(|(c, _)| !(users && readers.contains(c)))
             .map(|(c, o)| (*c, o.clone()))
             .collect();
         let now = crate::clock::now();

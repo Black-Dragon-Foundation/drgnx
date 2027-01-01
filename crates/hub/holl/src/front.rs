@@ -1053,6 +1053,10 @@ impl Front {
             Params::Status(_) => Ok(json!(self.status_async().await)),
             Params::StallsList(_) => Ok(json!(self.stalls.list())),
             Params::Subscribe(_) => {
+                // who reads is decided here, once: a program of an agent gets no event of a saved conversation
+                if s.class != Class::User || self.origin(s).agent_behind().is_some() {
+                    self.editors.reads_as_agent(s.conn);
+                }
                 self.editors.subscribe(s.conn, out.clone());
                 // the events reach this connection now: its session's terminals draw here, from a reset each
                 if let Some(session) = self.core.terms.session_of(s.conn) {

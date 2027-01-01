@@ -174,6 +174,7 @@ async fn list_kept(
         parent: None,
         at: at as f64 / 1000.0,
     };
+    front.editors().keep_for_user(sid);
     store::record(db, record).await?;
     let row = life::Row {
         life: life::Life::Ended {
@@ -218,6 +219,17 @@ pub async fn load_cell(
     }
     if rec.8.is_some() {
         crate::manager::restore_delegation(front, &rec.0).await;
+    }
+    // whose the session's events are, before the cell says its first; notes that cannot be read keep them the user's
+    let users = match store::read_meta(hub.db()?, &rec.0).await {
+        Ok(meta) => !meta["copy"].is_null() || !meta["saved"].is_null(),
+        Err(e) => {
+            tracing::warn!(sid = rec.0, "the session's notes not read: {e}");
+            true
+        }
+    };
+    if users {
+        front.editors().keep_for_user(&rec.0);
     }
     let made = SessionCell::new(&rec.0, r, front.hub_cell().clone());
     made.record(rec.clone());
