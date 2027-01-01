@@ -190,6 +190,8 @@ pub struct MenuRow {
     pub why: String,
     /// It deletes something for good.
     pub danger: bool,
+    /// Its words are there to be read: a row that is off and has this is drawn as text, not as unavailable.
+    pub read: bool,
     /// It is a switch that is on.
     pub on: bool,
     /// The letters of an agent and its colour, before the words of a row that is about one.
@@ -350,7 +352,7 @@ fn menu_row_of(
             .round(Token::RChip)
             .tag(MENU_ROW)
             .press(cmd, Some(arg));
-        if row.off {
+        if row.off && !row.read {
             b.disabled();
         }
         if let Some(state) = lit {

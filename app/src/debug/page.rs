@@ -515,13 +515,13 @@ fn editing(ui: &mut mynd::Ui, h: Obj<Head>, fields: Fields) {
             field(
                 ui,
                 fields.hit,
-                "Hit count: stop only after, as the adapter reads it (> 5)",
+                "Hit count: stop only after, e.g. > 5",
                 "debug-hit",
             );
             field(
                 ui,
                 fields.log,
-                "Log message: print this and do not stop",
+                "Log message: print, do not stop",
                 "debug-log",
             );
         },
@@ -568,12 +568,7 @@ pub(super) fn install(
                 move |ui| editing(ui, h, fields),
             );
             super::value::editing(ui, fields.set_head, fields.set);
-            field(
-                ui,
-                fields.function,
-                "Break on a function: type its name",
-                "debug-function",
-            );
+            field(ui, fields.function, "Break on a function", "debug-function");
             field(ui, fields.watch, "Add a watch expression", "debug-watch");
             ui.when(
                 move |r| h.get(r).state == "stopped",

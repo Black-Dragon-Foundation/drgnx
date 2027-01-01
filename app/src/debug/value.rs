@@ -301,7 +301,7 @@ impl App {
                     reference,
                     name: row.name,
                 };
-                Ok(self.value_field(&root, Some(to), words, row.value))
+                Ok(self.value_opens(os, &root, to, words, row.value))
             }
             ("debug.write-row", Some(row)) if !row.memory.is_empty() => {
                 let session = self.debug_session(os)?;
@@ -310,12 +310,12 @@ impl App {
                     session,
                     reference: row.memory,
                 };
-                Ok(self.value_field(&root, Some(to), words, String::new()))
+                Ok(self.value_opens(os, &root, to, words, String::new()))
             }
             ("debug.edit-watch-row", Some(row)) if row.kind == "watch" => {
                 let words = format!("Change the watch {}", row.name);
                 let to = To::Watch { index: row.num };
-                Ok(self.value_field(&root, Some(to), words, row.name))
+                Ok(self.value_opens(os, &root, to, words, row.name))
             }
             ("debug.watch-up-row" | "debug.watch-down-row", Some(row)) if row.kind == "watch" => {
                 let to = match id {
@@ -329,6 +329,18 @@ impl App {
         }
     }
 
+    /// The field of a new value opens for the variable NAME of window OS (a scene has no click).
+    pub(crate) fn debug_edit_named(&mut self, os: u64, name: &str) -> villa::Result<()> {
+        let d = self.debug_root(os).and_then(|r| self.debugger.get(&r));
+        let row = d.and_then(|d| {
+            let mut rows = rows::plan(&d.data).into_iter();
+            rows.find(|r| r.kind == "var" && r.name == name)
+        });
+        let row = row.ok_or_else(|| villa::Error::invalid("No such variable shows."))?;
+        self.value_command(os, "debug.set-row", Some(row))?;
+        Ok(())
+    }
+
     /// The field of a change shows with WORDS over it and TEXT in it; none of TO: it goes.
     fn value_field(&mut self, root: &Path, to: Option<To>, words: String, text: String) -> Changed {
         let Some(d) = self.debugger.get_mut(root) else {
@@ -340,6 +352,20 @@ impl App {
         self.engine.write(Origin::Model, |w| field.set(w, text));
         self.sync_debugger(root);
         self.all_dirty()
+    }
+
+    /// The field of a change of TO opens in window OS, and has the keys.
+    fn value_opens(
+        &mut self,
+        os: u64,
+        root: &Path,
+        to: To,
+        words: String,
+        text: String,
+    ) -> Changed {
+        let changed = self.value_field(root, Some(to), words, text);
+        self.docs.documents().focus_field(os, "debug-set");
+        changed
     }
 
     /// The typed text goes where the field was opened for.

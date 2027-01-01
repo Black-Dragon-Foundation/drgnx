@@ -672,6 +672,8 @@ impl App {
                 words: l.words.clone(),
                 key: l.key.clone(),
                 off: p.mark.is_none(),
+                // a card with no row to pick is there to be read
+                read: p.mark.is_none(),
                 ..MenuRow::default()
             })
             .collect();

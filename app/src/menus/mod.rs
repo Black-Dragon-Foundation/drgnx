@@ -219,6 +219,7 @@ fn drawn(rows: &[Row], key: impl Fn(&str) -> String) -> Vec<MenuRow> {
             (crate::agents::mark(sign, *number), colour)
         }),
         icon: r.icon.clone(),
+        read: false,
     });
     rows.collect()
 }

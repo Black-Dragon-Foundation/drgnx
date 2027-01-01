@@ -280,6 +280,21 @@ impl App {
         Ok(())
     }
 
+    /// The page with the text of frame ID that is no file, with LINES as the adapter's answer (a scene has no hub).
+    pub(crate) fn debug_source_shown(
+        &mut self,
+        os: u64,
+        root: &std::path::Path,
+        id: i64,
+        lines: Vec<String>,
+    ) -> villa::Result<()> {
+        self.debug_source_of(os, root, id)?;
+        if let Some(place) = self.debug_code.place.clone() {
+            self.code_told(&place, &Ok(lines));
+        }
+        Ok(())
+    }
+
     /// Tab TAB of window OS has the page, in the document NAME.
     pub(crate) fn bind_code(&mut self, tab: u64, os: u64, name: &str) {
         if self.debug_code.open.insert(tab, os).is_some() {

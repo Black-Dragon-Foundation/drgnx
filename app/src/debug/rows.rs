@@ -440,7 +440,11 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             r.num = f.id;
             r.path = f.path.clone().unwrap_or_default();
             r.line = f.line;
-            r.value = format!("{}:{}", file_name(&r.path), f.line);
+            // a frame whose code is no file has only its line
+            r.value = match &f.path {
+                Some(_) => format!("{}:{}", file_name(&r.path), f.line),
+                None => format!("line {}", f.line),
+            };
             r.current = f.id == stop.frame;
             r.memory = f.instruction.clone().unwrap_or_default();
             frames.push(r);
