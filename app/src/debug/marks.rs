@@ -30,7 +30,8 @@ pub(super) fn note_bound(
         let at = point["bound_line"]
             .as_u64()
             .filter(|at| Some(*at) != point["line"].as_u64());
-        let why = if point["verified"] == false {
+        let waits = point["waiting"] == true;
+        let why = if point["verified"] == false && !waits {
             unbound.insert(id);
             Some(
                 point["message"]
@@ -52,6 +53,9 @@ pub(super) fn note_bound(
 fn dot(point: &Point, unbound: bool) -> MarkDot {
     if !point.enabled {
         MarkDot::Disabled
+    } else if point.waiting && point.after.is_some() {
+        // it was not sent to the program yet: that is not a failure to bind
+        MarkDot::Waiting
     } else if unbound {
         MarkDot::Unbound
     } else if !point.log.is_empty() {
@@ -272,6 +276,8 @@ mod tests {
             condition: String::new(),
             log: String::new(),
             hit: String::new(),
+            after: None,
+            waiting: false,
         }
     }
 

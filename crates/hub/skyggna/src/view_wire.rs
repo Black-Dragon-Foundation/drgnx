@@ -44,6 +44,8 @@ fn point(v: &Value) -> w::DebugPoint {
         condition: v["condition"].as_str().map(str::to_owned),
         log: v["log"].as_str().map(str::to_owned),
         hit: v["hit"].as_str().map(str::to_owned),
+        triggered_by: v["triggered_by"].as_u64(),
+        waiting: v["waiting"].as_bool() == Some(true),
     }
 }
 

@@ -491,6 +491,11 @@ fn a_triggered_breakpoint_waits_for_its_trigger_in_each_session() {
             })
             .is_none()
         );
+        // nor in a ring over others: B waits for A, so A cannot wait for B, nor for one that waits for B
+        assert!(s.apply(Op::Trigger { id: a, by: Some(b) }).is_none());
+        assert!(s.apply(Op::Trigger { id: c, by: Some(b) }).is_some());
+        assert!(s.apply(Op::Trigger { id: a, by: Some(c) }).is_none());
+        assert!(s.apply(Op::Trigger { id: c, by: Some(a) }).is_some());
         assert_eq!(s.send_list("d1", "/p/a.py"), vec![json!({"line": 2})]);
         assert!(s.send_list("d1", "/p/b.py").is_empty());
         assert_eq!(bp(&s, "/p/a.py", b)["triggered_by"], a);

@@ -166,6 +166,8 @@ mod tests {
             condition: String::new(),
             log: String::new(),
             hit: String::new(),
+            after: None,
+            waiting: false,
         }
     }
 

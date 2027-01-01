@@ -165,9 +165,15 @@ impl App {
         point: Option<Point>,
         field: &str,
     ) -> villa::Result<()> {
+        let after = point.as_ref().and_then(|p| p.after);
+        let choices = point
+            .as_ref()
+            .map(|p| self.waits_choices(root, p.id))
+            .unwrap_or_default();
         let Some(d) = self.debugger.get_mut(root) else {
             return Ok(());
         };
+        (d.after, d.after_choices) = (after, choices);
         let id = point
             .as_ref()
             .and_then(|p| i64::try_from(p.id).ok())

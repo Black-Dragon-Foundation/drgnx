@@ -678,6 +678,9 @@ impl Emit<'_> {
             .get(&view.doc)
             .filter(|_| numbers && gutter_of == Gutter::File)
             .cloned();
+        // the lines of this view whose column the pointer is on, in each window that shows it
+        let pointed = hover_mark.values().filter(|h| h.0 == pane);
+        let pointed: Vec<usize> = pointed.map(|h| h.1).collect();
         let column = if debug_marks.is_some() {
             super::marks::COLUMN
         } else {
@@ -1682,7 +1685,7 @@ impl Emit<'_> {
                         marks.dots.get(&line_no).copied(),
                         marks.stops.get(&line_no).copied(),
                     );
-                    if of == (None, None) && hover_mark.values().any(|h| *h == (pane, line_no)) {
+                    if of == (None, None) && pointed.contains(&line_no) {
                         of.0 = Some(super::marks::Dot::Pale);
                     }
                     let cell = Rect::new(Px(whole.x), Px(row_r.y), Px(column_px), Px(lh));

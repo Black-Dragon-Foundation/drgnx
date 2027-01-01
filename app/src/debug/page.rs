@@ -266,10 +266,11 @@ impl mynd::Present for DebugRow {
                         action(ui, "x", "Remove the watch", "debug.remove-row", row);
                     }
                     "bp" => {
-                        let (dot, turn) = if current {
-                            ("circle-dot", "Disable the breakpoint")
-                        } else {
-                            ("circle", "Enable the breakpoint")
+                        // one that waits for another has the clock
+                        let (dot, turn) = match (current, more) {
+                            (true, true) => ("clock", "Disable the breakpoint"),
+                            (true, false) => ("circle-dot", "Disable the breakpoint"),
+                            (false, _) => ("circle", "Enable the breakpoint"),
                         };
                         ui.row(move |ui| {
                             ui.icon(move |_| mynd::Icon(dot))
@@ -524,6 +525,24 @@ fn editing(ui: &mut mynd::Ui, h: Obj<Head>, fields: Fields) {
                 "Log message: print, do not stop",
                 "debug-log",
             );
+        },
+    );
+    ui.switch(
+        move |r| h.get(r).after_choices.clone(),
+        move |ui, lines| {
+            if lines.is_empty() {
+                return;
+            }
+            let lines = lines.clone();
+            ui.column(move |ui| {
+                ui.label("Waits for").style(mynd::Style::Small);
+                let choices: Vec<(&str, &str)> =
+                    lines.lines().filter_map(|l| l.split_once('\t')).collect();
+                let after = move |r: &tafl::Rd| h.get(r).after.clone();
+                ui.drop_down("Waits for", &choices, after, super::waits::COMMAND, None);
+            })
+            .gap(Lp(size::S1))
+            .pad(Pad::xy(size::S2, size::S1));
         },
     );
     ui.row(|ui| {

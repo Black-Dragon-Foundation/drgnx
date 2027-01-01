@@ -50,6 +50,10 @@ pub struct Point {
     pub condition: String,
     pub log: String,
     pub hit: String,
+    /// The breakpoint that it waits for.
+    pub after: Option<u64>,
+    /// No session stopped on that one yet.
+    pub waiting: bool,
 }
 
 /// Something a start asks before it runs.
@@ -266,7 +270,19 @@ fn variables(data: &Data, out: &mut Vec<DebugRow>, under: u64, list: &[DebugChil
     }
 }
 
-fn file_name(path: &str) -> &str {
+/// "after main.rs 12" for a breakpoint that waits for one there, and that it is ready once the program stopped there.
+fn waits_words(data: &Data, p: &Point) -> Option<String> {
+    let on = p.after?;
+    let mut all = data.breakpoints.iter();
+    let (path, line) = all.find_map(|(path, list)| {
+        let found = list.iter().find(|x| x.id == on)?;
+        Some((path, found.line))
+    })?;
+    let ready = if p.waiting { "" } else { ", ready" };
+    Some(format!("after {} {line}{ready}", file_name(path)))
+}
+
+pub(super) fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, n)| n)
 }
 
@@ -481,17 +497,17 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
                 r.num = i64::try_from(p.id).unwrap_or(0);
                 r.path = path.clone();
                 r.line = p.line;
-                r.value = said(p);
-                if session.is_some()
-                    && let Some(why) = data.said.get(&p.id)
-                {
-                    r.value = [r.value.as_str(), why]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" \u{b7} ");
-                }
+                let after = waits_words(data, p).unwrap_or_default();
+                let why = data.said.get(&p.id).filter(|_| session.is_some());
+                let why = why.map_or("", String::as_str);
+                r.value = [after.as_str(), &said(p), why]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" \u{b7} ");
                 r.current = p.enabled;
+                // the row's glyph is the clock
+                r.more = p.waiting && p.after.is_some();
                 out.push(r);
             }
         }
@@ -567,6 +583,8 @@ mod tests {
             condition: condition.to_owned(),
             log: log.to_owned(),
             hit: String::new(),
+            after: None,
+            waiting: false,
         };
         assert_eq!(said(&point("", "")), "");
         assert_eq!(said(&point("x > 1", "")), "if x > 1");

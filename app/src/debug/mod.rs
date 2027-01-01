@@ -69,6 +69,7 @@ mod control;
 mod hover;
 mod stop;
 mod value;
+mod waits;
 
 /// What the hub answered, and its events.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +143,10 @@ tafl::model! {
         pub editing: String,
         /// The fields are of a function breakpoint: only the condition.
         pub condition_only: bool,
+        /// The choices of "Waits for", a line each: the value, a tab, the words. Empty: the fields have no such list.
+        pub after_choices: String,
+        /// The value that is picked there; empty: no other breakpoint.
+        pub after: String,
         /// What a start asks now: `trust`, `text`, `pick`, `process` or `secret`; empty: nothing.
         pub ask: String,
         pub ask_title: String,
@@ -175,6 +180,9 @@ pub(crate) struct Debugger {
     followed: std::collections::HashMap<String, follow::File>,
     /// Where the breakpoint that is typed goes, when it is not set yet (`breakpoints.rs`).
     new_at: Option<(String, u32)>,
+    /// What the fields hold for "Waits for", and its choices (`waits.rs`).
+    after: Option<u64>,
+    after_choices: Vec<(String, String)>,
     /// The next start runs without debugging.
     quiet: bool,
     /// The name under the pointer that waits to be looked at (`hover.rs`).
@@ -242,6 +250,12 @@ impl Debugger {
                 .as_ref()
                 .map(|(_, words)| words.clone())
                 .unwrap_or_default(),
+            // a function and an exception filter wait for nothing, nor does one that is not set yet
+            after_choices: match self.editing {
+                Some((id, _)) if id >= 0 => waits::lines(&self.after_choices),
+                _ => String::new(),
+            },
+            after: self.after.map(|id| id.to_string()).unwrap_or_default(),
         }
     }
 }
@@ -257,6 +271,8 @@ fn points(list: &Value) -> Vec<Point> {
                 condition: b["condition"].as_str().unwrap_or_default().to_owned(),
                 log: b["log"].as_str().unwrap_or_default().to_owned(),
                 hit: b["hit"].as_str().unwrap_or_default().to_owned(),
+                after: b["triggered_by"].as_u64(),
+                waiting: b["waiting"].as_bool() == Some(true),
             })
         })
         .collect()
@@ -311,6 +327,8 @@ impl App {
             unbound: std::collections::HashSet::new(),
             followed: std::collections::HashMap::new(),
             new_at: None,
+            after: None,
+            after_choices: Vec::new(),
             quiet: false,
             rest: None,
             values: value::Panel::new(set_head, set),
@@ -542,6 +560,8 @@ impl App {
                             condition: p.condition.clone().unwrap_or_default(),
                             log: p.log.clone().unwrap_or_default(),
                             hit: p.hit.clone().unwrap_or_default(),
+                            after: p.triggered_by,
+                            waiting: p.waiting,
                         });
                         (f.path.clone(), points.collect())
                     })
@@ -1106,6 +1126,10 @@ impl App {
                 let Some((id, _)) = d.editing.take() else {
                     return Ok(Changed::Nothing);
                 };
+                let mut points = d.data.breakpoints.values().flatten();
+                let held = points.find(|p| i64::try_from(p.id) == Ok(id));
+                let after = d.after;
+                let waits_anew = held.is_some_and(|p| p.after != after);
                 let (condition, hit, log) = (d.condition, d.hit, d.log);
                 let op = json!({
                     "op": "edit",
@@ -1115,6 +1139,10 @@ impl App {
                     "log": self.engine.peek(log),
                 });
                 self.debug_breakpoint(&root, op);
+                if waits_anew {
+                    let op = json!({ "op": "trigger", "id": id, "triggered_by": after });
+                    self.debug_breakpoint(&root, op);
+                }
                 // the list comes back with the new words
                 self.debug_state(&root);
             }
@@ -1325,6 +1353,12 @@ impl App {
         };
         let (condition, log) = (point.condition.clone(), point.log.clone());
         let hit = point.hit.clone();
+        let (id, after) = (point.id, point.after);
+        let choices = self.waits_choices(&root, id);
+        let Some(d) = self.debugger.get_mut(&root) else {
+            return Ok(Changed::Nothing);
+        };
+        (d.after, d.after_choices) = (after, choices);
         d.editing = Some((row.num, format!("{}, line {}", row.name, row.line)));
         let (held_condition, held_log, held_hit) = (d.condition, d.log, d.hit);
         self.engine.write(Origin::Model, |w| {

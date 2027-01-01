@@ -290,6 +290,16 @@ impl Documents {
         mine.into_iter().map(|(_, g)| g).collect()
     }
 
+    /// [`Documents::take_given`] for the controls of COMMAND alone; the rest stays.
+    pub fn take_given_for(&mut self, window: u64, command: &str) -> Vec<Given> {
+        let command = bod::CommandId::from(command);
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.inp.given)
+            .into_iter()
+            .partition(|(w, g)| *w == window && g.command == command);
+        self.inp.given = rest;
+        mine.into_iter().map(|(_, g)| g).collect()
+    }
+
     fn part(&self, b: BlockId) -> Option<Part> {
         self.tree.get(b)?.mods.part_of.clone()
     }

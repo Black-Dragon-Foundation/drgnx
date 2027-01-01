@@ -125,8 +125,13 @@ impl App {
         // the Clipboard and the History show what all of this left, and where a paste goes in
         self.note_targets();
         self.sync_debug_reads();
-        let settings =
-            self.take_settings(b) | self.sync_settings() | self.sync_readings() | self.sync_work();
+        // the debugger takes its own choices first: the settings take all that is left in their windows
+        let picked = self.take_debug_given();
+        let settings = picked
+            | self.take_settings(b)
+            | self.sync_settings()
+            | self.sync_readings()
+            | self.sync_work();
         if settings {
             self.closed_colours.recheck();
         }

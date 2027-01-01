@@ -646,7 +646,7 @@ impl Store {
             }
             Op::Trigger { id, by } => {
                 if let Some(t) = by
-                    && (t == id || self.find(t).is_none())
+                    && (t == id || self.find(t).is_none() || self.waits_for(t, id))
                 {
                     return None;
                 }
@@ -673,6 +673,21 @@ impl Store {
                 })
             }
         }
+    }
+
+    /// Whether breakpoint FROM waits for ON, also over others. Two that wait for each other would never stop.
+    fn waits_for(&self, from: u64, on: u64) -> bool {
+        let all = || self.data.files.values().flat_map(|f| &f.bps);
+        let mut at = from;
+        for _ in 0..all().count() {
+            let held = all().find(|b| b.id == at).and_then(|b| b.triggered_by);
+            let Some(next) = held else { break };
+            if next == on {
+                return true;
+            }
+            at = next;
+        }
+        false
     }
 
     /// SESSION stopped on its adapter's breakpoints HIT (`hitBreakpointIds`): the breakpoints they trigger are armed

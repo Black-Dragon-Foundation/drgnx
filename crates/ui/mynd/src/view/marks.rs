@@ -41,6 +41,8 @@ pub enum Dot {
     Condition,
     /// It prints and does not stop.
     Log,
+    /// It waits for another breakpoint: the hands of a clock.
+    Waiting,
     /// No breakpoint: the pointer is there, and a press sets one.
     Pale,
 }
@@ -200,6 +202,21 @@ impl Emit<'_> {
             None => {}
             Some(Dot::Bound) => out.push(disc(red)),
             Some(Dot::Pale) => out.push(disc(red & 0x00ff_ffff | PALE << 24)),
+            Some(Dot::Waiting) => {
+                out.push(disc(red));
+                let hands = [
+                    square(-0.75, -r + 1.5, 1.5, r - 0.75),
+                    square(-0.75, -0.75, r - 0.75, 1.5),
+                ];
+                for (sub, rect) in (1..).zip(hands) {
+                    out.push(Prim::Quad {
+                        id: piece_id(name, row, DOT, sub),
+                        rect,
+                        radius: 0.0,
+                        fill: ground,
+                    });
+                }
+            }
             Some(Dot::Unbound) => out.push(disc(grey)),
             Some(Dot::Disabled) => out.push(Prim::Ring {
                 id: piece_id(name, row, DOT, 0),

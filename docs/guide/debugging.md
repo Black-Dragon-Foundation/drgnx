@@ -88,6 +88,13 @@ what they refer to. A `+` marks a new object and a `*` a changed one since the l
 With no session, "Recorded Runs" lists the runs of the project. A press shows the stops of a run; a press on a stop
 shows its call stack and variables as they were. The pin keeps a run.
 
+## Wait for another breakpoint
+
+The pencil of a breakpoint has "Waits for" as its last field. A breakpoint that waits stops only after the program
+stopped at the other one. Its glyph is a red dot with the hands of a clock, and its row says "after main.rs 12", then
+"after main.rs 12, ready". The list leaves out each breakpoint that waits for this one, also over others, so no ring
+comes. When the other one is removed, it is a plain breakpoint again.
+
 ## The gutter
 
 A file whose language has a debugger has a column left of the line numbers, also before its first breakpoint. The

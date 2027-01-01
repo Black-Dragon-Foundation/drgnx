@@ -618,6 +618,12 @@ pub struct DebugPoint {
     /// Stops only after this many passes, as the adapter reads it (`> 5`, `% 3`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hit: Option<String>,
+    /// The breakpoint that this one waits for: it stops only after the program stopped there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered_by: Option<u64>,
+    /// No session stopped there yet.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 /// A function the program stops at.
