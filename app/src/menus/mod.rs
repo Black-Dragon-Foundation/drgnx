@@ -261,6 +261,11 @@ impl App {
         if what != LayerKind::Projects {
             self.close_projects(os);
         }
+        // something else takes the place of the question: that is a "no"
+        if what != LayerKind::Folder && self.folders.at == Some(os) {
+            self.folder_press("window.folder-cancel");
+            self.close_folder_ask();
+        }
         if what != LayerKind::Drawer && self.docs.drawer_root(os).is_some() {
             self.close_agents_drawer(os);
         }

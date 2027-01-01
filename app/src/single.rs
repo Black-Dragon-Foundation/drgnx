@@ -19,6 +19,7 @@ use runstav::{path_text, paths};
 use smidja::{How, TabId};
 
 use crate::args::Args;
+use crate::folder_ask::Answer;
 use crate::frame::{App, Changed, WindowAct};
 use crate::inbox::Post;
 use crate::link::Msg;
@@ -318,7 +319,24 @@ pub(crate) struct Calls {
     /// The ones that wait for the open of the one before.
     next: VecDeque<Caller>,
     waits: Vec<(UnixStream, Until)>,
+    /// The folder that the user is asked about.
+    asked: Option<Asked>,
 }
+
+/// A folder that a start gave, while the question of it is open.
+struct Asked {
+    window: u64,
+    folder: PathBuf,
+    /// The window that shows the folder already, when one does.
+    shows: Option<u64>,
+    /// The start, when it waits for the end of what it opened.
+    wait: Option<UnixStream>,
+}
+
+/// The setting of what a folder does while the window shows another project, and its values.
+const OPEN_FOLDER: &str = "window.open-folder";
+const THIS_WINDOW: &str = "this-window";
+const NEW_WINDOW: &str = "new-window";
 
 impl App {
     /// Take the calls of the other starts that FIRST hears.
@@ -340,13 +358,17 @@ impl App {
     }
 
     /// Do what the other starts asked, in their order, and tell the ones whose tab is closed. A path that needs a project
-    /// waits for the open before it.
-    pub(crate) fn run_calls(&mut self) -> Changed {
+    /// waits for the open before it, and for the answer to the question of a folder. Each start hears at once that the
+    /// editor has its call.
+    pub(crate) fn run_calls(&mut self, b: &saman::Blocking) -> Changed {
         if let Some(rx) = &self.calls.rx {
-            self.calls.next.extend(rx.try_iter());
+            for mut caller in rx.try_iter() {
+                say(&mut caller.line, TAKEN);
+                self.calls.next.push_back(caller);
+            }
         }
-        let mut out = Changed::Nothing;
-        while let Some(window) = self.front() {
+        let mut out = self.answer_folder(b);
+        while let Some(window) = self.front().filter(|_| self.calls.asked.is_none()) {
             let looks = |c: &Caller| {
                 c.call.path.is_some() && (c.call.folder || self.root_at(window).is_none())
             };
@@ -363,7 +385,7 @@ impl App {
         out
     }
 
-    fn run_call(&mut self, window: u64, mut caller: Caller) -> Changed {
+    fn run_call(&mut self, window: u64, caller: Caller) -> Changed {
         let Call {
             path,
             folder,
@@ -371,12 +393,14 @@ impl App {
             wait,
             ..
         } = caller.call;
-        say(&mut caller.line, TAKEN);
+        let path = path.map(|p| PathBuf::from(path_text::decode(&p)));
+        if folder && let Some(path) = path {
+            return self.call_folder(window, path, token, wait.then_some(caller.line));
+        }
         self.shell_act(window, WindowAct::Activate(token));
         let mut until = Until::End;
-        let changed = match path.map(|p| PathBuf::from(path_text::decode(&p))) {
+        let changed = match path {
             None => Changed::Shell,
-            Some(path) if folder => self.ask_open(window, "project.open", Wanted::Path(path)),
             Some(path) => {
                 until = Until::Opened(window, path.clone());
                 self.ask_file(window, &path)
@@ -384,6 +408,104 @@ impl App {
         };
         if wait {
             self.calls.waits.push((caller.line, until));
+        }
+        changed
+    }
+
+    /// A start gave the folder FOLDER, and WINDOW is the front one. A window with no project takes it, when no window
+    /// shows it; else the setting says where it opens, or the user is asked. With a window that shows it, "this window"
+    /// means that window.
+    fn call_folder(
+        &mut self,
+        window: u64,
+        folder: PathBuf,
+        token: Option<String>,
+        wait: Option<UnixStream>,
+    ) -> Changed {
+        let windows = self.window_ids();
+        let shows = windows
+            .iter()
+            .copied()
+            .find(|w| self.root_at(*w) == Some(folder.as_path()));
+        let empty = std::iter::once(window)
+            .chain(windows.iter().copied())
+            .find(|w| self.root_at(*w).is_none() && !self.opens.has(*w))
+            .filter(|_| shows.is_none());
+        let setting = self.settings.skipan().get::<String>(OPEN_FOLDER);
+        let choice = setting.unwrap_or_else(|e| {
+            tracing::warn!("{OPEN_FOLDER} does not read: {e}");
+            String::new()
+        });
+        // the window that comes to the front: the one that takes the folder, or that asks
+        let front = match (shows, empty) {
+            (Some(shows), _) if choice == THIS_WINDOW => shows,
+            (_, Some(empty)) => empty,
+            _ => window,
+        };
+        self.shell_act(front, WindowAct::Activate(token));
+        let changed = match (empty, choice.as_str()) {
+            (Some(empty), _) => self.ask_open(empty, "project.open", Wanted::Path(folder)),
+            (None, THIS_WINDOW) if shows.is_some() => self.all_dirty(),
+            (None, THIS_WINDOW) => self.ask_open(window, "project.open", Wanted::Path(folder)),
+            (None, NEW_WINDOW) => self.shell_act(window, WindowAct::NewWindowOn(folder)),
+            (None, _) => {
+                self.ask_folder(window, &folder, shows.is_some());
+                self.calls.asked = Some(Asked {
+                    window,
+                    folder,
+                    shows,
+                    wait,
+                });
+                return self.all_dirty();
+            }
+        };
+        if let Some(line) = wait {
+            self.calls.waits.push((line, Until::End));
+        }
+        changed
+    }
+
+    /// Do what the user answered to the question of a folder. A window that closed with its question is a "no".
+    fn answer_folder(&mut self, b: &saman::Blocking) -> Changed {
+        let Some(window) = self.calls.asked.as_ref().map(|a| a.window) else {
+            return Changed::Nothing;
+        };
+        let gone = !self.windows.contains_key(&window);
+        let answer = match self.folders.answer.take() {
+            Some(answer) => answer,
+            None if gone => Answer::Cancel,
+            None => return Changed::Nothing,
+        };
+        let remember = self.folders.remember;
+        self.close_folder_ask();
+        let Some(asked) = self.calls.asked.take() else {
+            return Changed::Nothing;
+        };
+        let (changed, keeps) = match answer {
+            Answer::Cancel => {
+                if let Some(mut line) = asked.wait {
+                    say(&mut line, CLOSED);
+                }
+                return self.all_dirty();
+            }
+            Answer::Here => {
+                let shown = asked.shows.filter(|w| self.windows.contains_key(w));
+                let changed = match shown {
+                    Some(shown) => self.shell_act(shown, WindowAct::Activate(None)),
+                    None => self.ask_open(window, "project.open", Wanted::Path(asked.folder)),
+                };
+                (changed, THIS_WINDOW)
+            }
+            Answer::New => {
+                let act = WindowAct::NewWindowOn(asked.folder);
+                (self.shell_act(window, act), NEW_WINDOW)
+            }
+        };
+        if let Some(line) = asked.wait {
+            self.calls.waits.push((line, Until::End));
+        }
+        if remember && let Err(e) = self.change_setting(b, OPEN_FOLDER, keeps.into()) {
+            return self.command_failed("window.folder-remember", &e);
         }
         changed
     }
@@ -435,7 +557,9 @@ impl App {
     /// its line ends, which is an error there.
     pub(crate) fn end_calls(&mut self) {
         let saves = self.saves_pending() > 0;
-        for (mut line, _) in std::mem::take(&mut self.calls.waits) {
+        let asked = self.calls.asked.take().and_then(|a| a.wait);
+        let waits = std::mem::take(&mut self.calls.waits);
+        for mut line in asked.into_iter().chain(waits.into_iter().map(|(l, _)| l)) {
             if !saves {
                 say(&mut line, CLOSED);
             }

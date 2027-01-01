@@ -265,6 +265,8 @@ pub struct App {
     pub(crate) palette: crate::palette::Models,
     /// The list of projects, and the window it is open over: [`crate::projects`] writes it.
     pub(crate) projects: crate::projects::Models,
+    /// The question of a folder that a terminal asked to open ([`crate::folder_ask`]).
+    pub(crate) folders: crate::folder_ask::Models,
     /// Quick open's request and answer: [`crate::quick`] writes it.
     pub(crate) quick: crate::quick::Quick,
     /// The window that has the pointer, and where it is there: a wheel step says no place of its own, and the shape of
@@ -398,6 +400,8 @@ pub enum WindowAct {
     Activate(Option<String>),
     /// A second window on the same project.
     NewWindow,
+    /// A second window, which then opens this folder.
+    NewWindowOn(PathBuf),
     /// The desktop carries the held tab: it left this window ([`crate::tiles::drag`]).
     DragTab,
     /// This window takes the tab that is carried over it.
@@ -566,12 +570,14 @@ impl App {
             .on_save_done(move || saved.send(Msg::Saved));
         let palette = crate::palette::Models::new(&mut engine);
         let projects = crate::projects::Models::new(&mut engine);
+        let folders = crate::folder_ask::Models::new(&mut engine);
         let menus = crate::menus::Menus::new(&mut engine);
         crate::workbench::install_documents(
             docs.documents(),
             &welcome,
             &palette,
             &projects,
+            &folders,
             &menus,
         );
         #[cfg(test)]
@@ -631,6 +637,7 @@ impl App {
             welcome,
             palette,
             projects,
+            folders,
             quick: Default::default(),
             pointer: None,
             mods: 0,

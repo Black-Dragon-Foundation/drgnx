@@ -16,6 +16,8 @@ pub(crate) const MIME: &str = "application/x-drgnx-tab";
 /// The tab that the desktop carries.
 pub(super) struct Dragged {
     drag: Drag,
+    /// The window that the tab left.
+    from: u64,
 }
 
 /// The tile that a drop on TARGET goes to, and what its mark says.
@@ -80,7 +82,7 @@ impl App {
 
     /// The tab of DRAG is given to the desktop to carry.
     pub(crate) fn carry_away(&mut self, os: u64, drag: Drag) -> Changed {
-        self.tiles.dragged = Some(Dragged { drag });
+        self.tiles.dragged = Some(Dragged { drag, from: os });
         self.set_drop_mark(None);
         self.shell_act(os, WindowAct::DragTab);
         self.all_dirty()
@@ -91,6 +93,11 @@ impl App {
         let Some(mut d) = self.tiles.dragged.take() else {
             return Changed::Nothing;
         };
+        // a window of another project gives no mark and does not accept the drag
+        if self.root_at(os) != self.root_at(d.from) {
+            self.tiles.dragged = Some(d);
+            return self.tab_away();
+        }
         if came {
             self.shell_act(os, WindowAct::DragAccept);
         }
@@ -119,7 +126,8 @@ impl App {
             return Changed::Nothing;
         };
         let at = self.scale_of(os).window_pos(at);
-        let (target, _) = self.aim(os, &mut d.drag, at);
+        let same = self.root_at(os) == self.root_at(d.from);
+        let target = same.then(|| self.aim(os, &mut d.drag, at).0).flatten();
         self.set_drop_mark(None);
         let tab = d.drag.tab();
         let cmd = match (tab, target) {

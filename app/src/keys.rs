@@ -537,6 +537,10 @@ impl App {
             if self.projects.at == Some(os) {
                 return self.close_projects(os);
             }
+            if self.folders.at == Some(os) {
+                self.folder_press("window.folder-cancel");
+                return self.all_dirty();
+            }
             if self.end_yank(os) || self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
             }
@@ -817,6 +821,10 @@ impl App {
             "palette.file-menu" => Ok(self.palette_file_menu(os)),
             "menu.open" => self.menu_by_keys(b, os),
             "project.list" => Ok(self.project_list(os)),
+            i if i.starts_with("window.folder-") => {
+                self.folder_press(i);
+                Ok(self.all_dirty())
+            }
             i if crate::tiles::is_tile(i) => self.tile_command(b, os, i),
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),

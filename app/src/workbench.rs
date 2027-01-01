@@ -365,12 +365,14 @@ pub(crate) fn install_documents(
     welcome: &crate::start::Welcome,
     palette: &crate::palette::Models,
     projects: &crate::projects::Models,
+    folders: &crate::folder_ask::Models,
     menus: &crate::menus::Menus,
 ) {
     welcome.install(docs);
     palette.install(docs);
     menus.install(docs);
     projects.install(docs, welcome);
+    folders.install(docs);
     docs.present::<crate::clipboard::PieceRow>();
     docs.present::<crate::forget::ForgetRow>();
     docs.present::<crate::history::page::HistoryRow>();
@@ -404,6 +406,7 @@ impl App {
             &self.welcome,
             &self.palette,
             &self.projects,
+            &self.folders,
             &self.menus,
         );
         self.agents_again();
@@ -1421,6 +1424,10 @@ impl App {
             "palette.open" => self.palette_open(os, crate::palette::Mode::Commands),
             "palette.quick-open" => self.palette_open(os, crate::palette::Mode::Files),
             "project.list" => self.project_list(os),
+            i if i.starts_with("window.folder-") => {
+                self.folder_press(i);
+                self.all_dirty()
+            }
             // with no project the Explorer is not made: the start page's own action takes it
             "file.open-folder" if self.project_at(os).is_none() => self.welcome_press(os, id, arg),
             "file.new" if self.project_at(os).is_none() => self.choose(os, Purpose::NewFile, None),

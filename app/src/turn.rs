@@ -6,6 +6,7 @@ use crate::chooser::Request;
 use crate::clipboard::owner::Act;
 use crate::frame::{App, Changed, WindowAct};
 use crate::paste::Pasted;
+use crate::project::Wanted;
 
 /// What a turn asks of the desktop: the shell in the editor, a record in a test.
 pub trait Desktop {
@@ -52,7 +53,7 @@ impl App {
                 self.run_keys(b)?,
                 self.run_palette(b),
                 self.run_start()?,
-                self.run_calls(),
+                self.run_calls(b),
             ];
             // a key, a row or a button asked: it is done in this turn, whatever ran the command
             for (window, act) in self.take_shell_acts() {
@@ -63,7 +64,7 @@ impl App {
                     did.push(self.all_dirty());
                     continue;
                 }
-                if act == WindowAct::NewWindow {
+                if matches!(act, WindowAct::NewWindow | WindowAct::NewWindowOn(_)) {
                     let size = self.next_window_size().unwrap_or_else(|| {
                         self.window(window)
                             .map_or(crate::run::DEFAULT_SIZE, |w| w.size)
@@ -73,6 +74,9 @@ impl App {
                         Ok((id, scale)) => {
                             self.add_window(id, size, scale);
                             self.window_came(window, id);
+                            if let WindowAct::NewWindowOn(folder) = &act {
+                                self.ask_open(id, "project.open", Wanted::Path(folder.clone()));
+                            }
                             self.all_dirty()
                         }
                         Err(e) => self.command_failed("window.new-for-project", &e),

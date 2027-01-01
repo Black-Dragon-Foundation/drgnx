@@ -9,7 +9,11 @@ use drgnx::settings::Files;
 use lykill::{KeyCode, KeyEvent, Named};
 use skel::event::{DndEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ShellEvent};
 
-use crate::common::{acts, configure, draw, key, middle, turn};
+use crate::common::{self, acts, configure, draw, key, middle, turn};
+use crate::cursor::start_of;
+use crate::explorer::{pool, until};
+use crate::moved::views_of;
+use crate::pane::{read_done, started, until_app};
 
 const A: u64 = 1;
 const B: u64 = 2;
@@ -121,6 +125,148 @@ fn a_tab_dropped_in_another_window_moves_there() {
         assert!(acts().contains(&(B, WindowAct::DragFinish(true))));
         assert!(app.window_text(B).contains("one.txt"));
         assert!(!app.window_text(A).contains("one.txt"));
+    })
+    .unwrap();
+}
+
+/// The held tab comes over window B, and is dropped there or not.
+fn over_b(app: &mut App, b: &saman::Blocking, events: &[ShellEvent]) {
+    for event in events {
+        app.step(Record::new(*event, B, 0)).expect("the drag");
+    }
+    turn(app, b, B);
+    draw(app, b, A);
+}
+
+fn at_the_middle() -> DndEv {
+    DndEv {
+        x: 700.0,
+        y: 450.0,
+        own: 1,
+        ..DndEv::default()
+    }
+}
+
+/// Proves: a tab with text that is not saved moves with its text, and its undo works in the new window; the window it
+/// left stays, with no tab.
+#[test]
+fn a_dragged_tab_keeps_its_unsaved_text_and_its_undo() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        open(&mut app, b, d.path(), A, "one.txt");
+        let file = d.path().join("one.txt");
+        until_app(b, &ex, &mut app, |app| {
+            app.pane_state(&file) == Some("ready")
+        });
+        draw(&mut app, b, A);
+        let view = views_of(&mut app, A)[0];
+        common::click(&mut app, b, A, start_of(view, 0));
+        common::type_keys(&mut app, b, A, "x");
+        assert_eq!(app.window_rows(A), ["xtext"]);
+        carry_out(&mut app, b, "one.txt");
+        let over = at_the_middle();
+        over_b(
+            &mut app,
+            b,
+            &[ShellEvent::DndEnter(over), ShellEvent::DndDrop(over)],
+        );
+        draw(&mut app, b, B);
+        assert_eq!(app.window_rows(B), ["xtext"]);
+        assert!(app.window_ids().contains(&A));
+        assert!(!app.window_text(A).contains("one.txt"));
+        command(&mut app, b, B, "edit.undo");
+        assert_eq!(app.window_rows(B), ["text"]);
+    })
+    .unwrap();
+}
+
+/// Proves: a drag that ends with no drop (Escape, or a release beside all windows) leaves the tab where it was.
+#[test]
+fn a_drag_that_ends_with_no_drop_leaves_the_tab() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        open(&mut app, b, d.path(), A, "one.txt");
+        carry_out(&mut app, b, "one.txt");
+        let over = at_the_middle();
+        over_b(
+            &mut app,
+            b,
+            &[ShellEvent::DndEnter(over), ShellEvent::DndLeave(over)],
+        );
+        app.step(Record::new(ShellEvent::DragDone(over), A, 0))
+            .expect("the drag");
+        turn(&mut app, b, A);
+        assert!(app.window_text(A).contains("one.txt"));
+        assert!(!app.window_text(B).contains("one.txt"));
+        assert_eq!(app.window_ids().len(), 2);
+    })
+    .unwrap();
+}
+
+/// Proves: a window of another project accepts no tab and shows no mark.
+#[test]
+fn a_window_of_another_project_takes_no_tab() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        open(&mut app, b, d.path(), A, "one.txt");
+        app.show_project_in_for_test(b, B, other.path())
+            .expect("the other project");
+        turn(&mut app, b, B);
+        carry_out(&mut app, b, "one.txt");
+        acts();
+        let over = at_the_middle();
+        over_b(&mut app, b, &[ShellEvent::DndEnter(over)]);
+        assert!(!acts().contains(&(B, WindowAct::DragAccept)));
+        assert!(!app.window_text(B).contains("Drop here"));
+        over_b(&mut app, b, &[ShellEvent::DndDrop(over)]);
+        assert!(acts().contains(&(B, WindowAct::DragFinish(false))));
+        assert!(app.window_text(A).contains("one.txt"));
+    })
+    .unwrap();
+}
+
+/// Proves: a terminal moves to another window of its project as a file does.
+#[test]
+fn a_terminal_is_dragged_to_another_window() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app, one) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+        stub.answer("term/open", serde_json::json!({ "id": "t1" }));
+        read_done(b, &rt, &mut app, &one);
+        app.add_window(B, (1440, 900), 120);
+        configure(&mut app, B, (1440, 900));
+        draw(&mut app, b, B);
+        app.open_path(B, one.parent().unwrap());
+        until_app(b, &rt, &mut app, |app| app.project_at(B).is_some());
+        command(&mut app, b, A, "term.new");
+        rt.block_on(until(&mut stub, "term/open"));
+        until_app(b, &rt, &mut app, |app| {
+            draw(app, b, A);
+            app.window_text(A).contains("Terminal")
+        });
+        let tab = middle(&mut app, A, "Terminal");
+        pointer(&mut app, b, A, tab, None);
+        pointer(&mut app, b, A, tab, Some(NHSHELL_BUTTON_PRESSED));
+        pointer(&mut app, b, A, (tab.0, tab.1 + 40.0), None);
+        pointer(&mut app, b, A, (tab.0, 2000.0), None);
+        let over = at_the_middle();
+        over_b(
+            &mut app,
+            b,
+            &[ShellEvent::DndEnter(over), ShellEvent::DndDrop(over)],
+        );
+        draw(&mut app, b, B);
+        assert!(app.window_text(B).contains("Terminal"));
+        assert!(!app.window_text(A).contains("Terminal"));
+        drop((stub, app, rt));
     })
     .unwrap();
 }

@@ -380,6 +380,43 @@ run!(each_way_to_end_brings_all_back, |b, rt, at| {
     drop(app);
 });
 
+run!(
+    a_start_in_the_folder_of_the_window_keeps_showing_it,
+    |b, rt, at| {
+        let two = at.root("two");
+        // work in `one`, then a start in `two`, which then has a tab with a file of `one`
+        let app = at.with(b, &rt, &["a.txt", "b.txt"]);
+        ends(b, app);
+        let mut app = at.app(b, &rt);
+        at.begin(b, &mut app, Some(&two));
+        shows(b, &rt, &mut app, &at.file("two", "c.txt"));
+        shows(b, &rt, &mut app, &at.file("one", "a.txt"));
+        ends(b, app);
+        // three starts in `two`, one of them with an editor that is killed
+        for kill in [false, true, false] {
+            let mut app = at.app(b, &rt);
+            common::titles();
+            at.begin(b, &mut app, Some(&two));
+            until(b, &rt, &mut app, |app| there(app, "agents"));
+            common::turn(&mut app, b, 1);
+            let root = |app: &App| app.project_at(1).map(|p| p.root().to_path_buf());
+            assert_eq!(root(&app), Some(two.clone()));
+            assert_eq!(open_root(&app.places_now()), Some(two.as_path()));
+            let listed = app.explorer().map(|x| x.root().to_path_buf());
+            assert_eq!(listed, Some(two.clone()));
+            let title = common::titles().pop().map(|(_, t)| t);
+            assert!(
+                title.as_deref().is_none_or(|t| t.contains("two")),
+                "{title:?}"
+            );
+            match kill {
+                true => killed(b, app),
+                false => ends(b, app),
+            }
+        }
+    }
+);
+
 run!(a_close_while_a_save_runs_brings_all_back, |b, rt, at| {
     let mut app = at.with(b, &rt, &["a.txt", "b.txt"]);
     types(&mut app, b, "x");

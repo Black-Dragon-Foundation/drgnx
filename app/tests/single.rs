@@ -298,75 +298,192 @@ fn root_of(app: &App, os: u64) -> Option<PathBuf> {
     app.project_at(os).map(|p| p.root().to_path_buf())
 }
 
-// Proves: a folder that a second start gives is what the window shows then: its title, its tabs and its Explorer.
-#[test]
-fn a_folder_given_to_the_editor_changes_all_of_its_window() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(b, d.path());
-        let one = folder_with(b, d.path(), "aaa_project", "AAA_ONLY.txt");
-        let two = folder_with(b, d.path(), "bbb_project", "BBB_ONLY.txt");
-        let mut first = first(b, &env);
-        let rt = saman::Executor::new(1).unwrap();
-        let mut app = app(b, &rt, d.path());
-        app.open_now(b, &one).unwrap();
-        app.pin_file_tab(1, &one.join("AAA_ONLY.txt")).unwrap();
-        common::turn(&mut app, b, 1);
-        assert!(app.window_text(1).contains("AAA_ONLY"));
-        app.take_calls_of(&mut first).unwrap();
-        common::titles();
-        let mut caller = call(b, &env, &folder_call(&two));
-        until_app(b, &rt, &mut app, |app| {
-            common::turn(app, b, 1);
-            root_of(app, 1).as_deref() == Some(&*two)
+/// An editor that hears starts, with one window on the project `aaa_project`, and the folder `bbb_project` beside it.
+struct Asks {
+    env: paths::Env,
+    one: PathBuf,
+    two: PathBuf,
+    app: App,
+    rt: saman::Executor,
+    _first: First,
+    _dir: tempfile::TempDir,
+}
+
+fn asks(b: &saman::Blocking) -> Asks {
+    let d = tempfile::tempdir().unwrap();
+    let env = env_in(b, d.path());
+    let one = folder_with(b, d.path(), "aaa_project", "AAA_ONLY.txt");
+    let two = folder_with(b, d.path(), "bbb_project", "BBB_ONLY.txt");
+    let mut first = first(b, &env);
+    let rt = saman::Executor::new(1).unwrap();
+    let mut app = app(b, &rt, d.path());
+    app.open_now(b, &one).unwrap();
+    app.pin_file_tab(1, &one.join("AAA_ONLY.txt")).unwrap();
+    common::turn(&mut app, b, 1);
+    app.take_calls_of(&mut first).unwrap();
+    Asks {
+        env,
+        one,
+        two,
+        app,
+        rt,
+        _first: first,
+        _dir: d,
+    }
+}
+
+impl Asks {
+    /// A start gives the folder, and stays for its end; window OS asks about it.
+    fn call(&mut self, b: &saman::Blocking, os: u64) -> BufReader<UnixStream> {
+        let call_ = Call {
+            call: CALL,
+            folder: true,
+            path: Some(runstav::path_text::encode(&self.two)),
+            wait: true,
+            ..Call::default()
+        };
+        let mut caller = call(b, &self.env, &serde_json::to_string(&call_).unwrap());
+        until_app(b, &self.rt, &mut self.app, |app| {
+            common::turn_only(app, b);
+            app.folder_text(os).contains("Open bbb_project?")
         });
         assert_eq!(line(&mut caller), TAKEN);
+        caller
+    }
+
+    /// The button ID of the question in window OS.
+    fn answer(&mut self, b: &saman::Blocking, os: u64, id: &str) {
+        self.app.run_id(b, os, id, serde_json::Value::Null);
+        common::turn_only(&mut self.app, b);
+    }
+
+    fn until_root(&mut self, b: &saman::Blocking, os: u64) {
+        let two = self.two.clone();
+        until_app(b, &self.rt, &mut self.app, |app| {
+            common::turn_only(app, b);
+            root_of(app, os).as_deref() == Some(&*two)
+        });
+    }
+}
+
+// Proves: a folder that a second start gives is asked about, and "Cancel" changes nothing and ends the wait.
+#[test]
+fn a_folder_of_another_project_is_asked_about_and_cancel_changes_nothing() {
+    saman::entry(|b| {
+        let mut t = asks(b);
+        let mut caller = t.call(b, 1);
+        let text = t.app.folder_text(1);
+        assert!(text.contains("This window shows aaa_project."), "{text}");
+        assert_eq!(root_of(&t.app, 1), Some(t.one.clone()));
+        t.answer(b, 1, "window.folder-cancel");
+        assert_eq!(line(&mut caller), CLOSED);
+        assert_eq!(root_of(&t.app, 1), Some(t.one.clone()));
+        assert!(!t.app.folder_text(1).contains("Open bbb_project?"));
+    })
+    .unwrap();
+}
+
+// Proves: "This window" changes all of the window: its title, its tabs and its Explorer.
+#[test]
+fn a_folder_opened_in_this_window_changes_all_of_it() {
+    saman::entry(|b| {
+        let mut t = asks(b);
+        let mut caller = t.call(b, 1);
+        common::titles();
+        t.answer(b, 1, "window.folder-here");
+        t.until_root(b, 1);
+        common::turn(&mut t.app, b, 1);
         // no hub lists the files here: the Explorer's own root says what it lists
-        assert_eq!(app.explorer().map(|x| x.root().to_path_buf()), Some(two));
-        let text = app.window_text(1);
+        let listed = t.app.explorer().map(|x| x.root().to_path_buf());
+        assert_eq!(listed, Some(t.two.clone()));
+        let text = t.app.window_text(1);
         assert!(text.contains("bbb_project"), "{text}");
         assert!(!text.contains("AAA_ONLY"), "{text}");
         assert!(!text.contains("aaa_project"), "{text}");
         let title = common::titles().pop().map(|(_, t)| t);
         assert_eq!(title.as_deref(), Some("bbb_project"));
-        drop(app);
+        assert!(silent(&mut caller), "a folder's wait ends with the editor");
     })
     .unwrap();
 }
 
-// Proves: with two windows and the keyboard in neither, a folder opens in the window that had the keyboard last.
+// Proves: with two windows and the keyboard in neither, the window that had it last asks, and "New window" leaves both as
+// they are.
 #[test]
-fn a_folder_goes_to_the_window_that_had_the_keyboard_last() {
+fn the_window_that_had_the_keyboard_last_asks_and_can_open_a_new_window() {
     saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(b, d.path());
-        let one = folder_with(b, d.path(), "aaa_project", "AAA_ONLY.txt");
-        let two = folder_with(b, d.path(), "bbb_project", "BBB_ONLY.txt");
-        let mut first = first(b, &env);
-        let rt = saman::Executor::new(1).unwrap();
-        let mut app = app(b, &rt, d.path());
-        app.open_now(b, &one).unwrap();
-        app.run_id(b, 1, "window.new-for-project", serde_json::Value::Null);
-        common::turn(&mut app, b, 1);
-        common::configure(&mut app, 100, (1440, 900));
-        common::draw(&mut app, b, 100);
+        let mut t = asks(b);
+        t.app
+            .run_id(b, 1, "window.new-for-project", serde_json::Value::Null);
+        common::turn(&mut t.app, b, 1);
+        common::configure(&mut t.app, 100, (1440, 900));
+        common::draw(&mut t.app, b, 100);
         // the keyboard goes to the first window, then to the new one, then to a terminal
-        states(&mut app, 1, NHSHELL_STATE_ACTIVATED);
-        states(&mut app, 1, 0);
-        states(&mut app, 100, NHSHELL_STATE_ACTIVATED);
-        states(&mut app, 100, 0);
-        app.take_calls_of(&mut first).unwrap();
-        let mut caller = call(b, &env, &folder_call(&two));
-        until_app(b, &rt, &mut app, |app| {
+        states(&mut t.app, 1, NHSHELL_STATE_ACTIVATED);
+        states(&mut t.app, 1, 0);
+        states(&mut t.app, 100, NHSHELL_STATE_ACTIVATED);
+        states(&mut t.app, 100, 0);
+        let before = [root_of(&t.app, 1), root_of(&t.app, 100)];
+        let _caller = t.call(b, 100);
+        assert!(!t.app.folder_text(1).contains("Open bbb_project?"));
+        t.answer(b, 100, "window.folder-new");
+        t.until_root(b, 101);
+        assert_eq!([root_of(&t.app, 1), root_of(&t.app, 100)], before);
+    })
+    .unwrap();
+}
+
+// Proves: the switch "Do not ask again" keeps the answer in the setting, which then answers with no question.
+#[test]
+fn the_kept_answer_asks_no_more() {
+    saman::entry(|b| {
+        let mut t = asks(b);
+        let _caller = t.call(b, 1);
+        t.answer(b, 1, "window.folder-remember");
+        t.answer(b, 1, "window.folder-here");
+        t.until_root(b, 1);
+        let kept = t.app.settings().get::<String>("window.open-folder");
+        assert_eq!(kept.unwrap(), "this-window");
+        // back to the first project, as the user does with the list of projects
+        t.app.open_now(b, &t.one.clone()).unwrap();
+        let _second = call(b, &t.env, &folder_call(&t.two));
+        t.until_root(b, 1);
+        assert!(!t.app.folder_text(1).contains("Open bbb_project?"));
+    })
+    .unwrap();
+}
+
+// Proves: a folder that a window shows is asked about too; "Go to the open window" brings it to the front, and "New
+// window" opens a second one on it.
+#[test]
+fn a_folder_that_a_window_shows_is_asked_about_too() {
+    saman::entry(|b| {
+        let mut t = asks(b);
+        let shown = folder_call(&t.one);
+        for answer in ["window.folder-here", "window.folder-new"] {
+            let mut caller = call(b, &t.env, &shown);
+            until_app(b, &t.rt, &mut t.app, |app| {
+                common::turn_only(app, b);
+                app.folder_text(1).contains("Open aaa_project?")
+            });
+            assert_eq!(line(&mut caller), TAKEN);
+            let text = t.app.folder_text(1);
+            assert!(text.contains("Go to the open window"), "{text}");
+            let windows = t.app.window_ids().len();
+            common::acts();
+            t.answer(b, 1, answer);
+            if answer == "window.folder-here" {
+                let front = (1, WindowAct::Activate(None));
+                assert!(common::acts().contains(&front));
+                assert_eq!(t.app.window_ids().len(), windows);
+            }
+        }
+        let one = t.one.clone();
+        until_app(b, &t.rt, &mut t.app, |app| {
             common::turn_only(app, b);
-            [1, 100]
-                .iter()
-                .any(|os| root_of(app, *os).as_deref() == Some(&*two))
+            root_of(app, 100).as_deref() == Some(&*one)
         });
-        assert_eq!(line(&mut caller), TAKEN);
-        assert_eq!(root_of(&app, 100), Some(two));
-        assert_eq!(root_of(&app, 1), Some(one));
-        drop(app);
+        assert_eq!(root_of(&t.app, 1), Some(one));
     })
     .unwrap();
 }
