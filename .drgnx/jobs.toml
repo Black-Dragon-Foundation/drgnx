@@ -592,7 +592,8 @@ git = "ro"
 preset = "cargo"
 deps = true
 lane = "timing"
-run = ["bash", "test/timing-rust.sh", "--inside", "--grammars", "{art:hub-grammars}"]
+run = ["bash", "test/timing-rust.sh", "--inside", "--grammars", "{art:hub-grammars}", "{rows}"]
+select = "args:--only={name}"
 parser = "exit"
 caches = ["sccache"]
 uses = [{ artifact = "hub-grammars", use = "ro" }]
