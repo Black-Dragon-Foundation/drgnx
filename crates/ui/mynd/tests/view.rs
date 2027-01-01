@@ -874,6 +874,19 @@ fn a_file_with_marks_has_a_column_that_gives_the_line_of_a_press() {
         assert_eq!(docs.mark_at(1, at(5.0, 0.0)), Some((v, 1)));
         assert_eq!(docs.mark_at(1, at(17.0, 1.0)), Some((v, 2)));
         assert!(docs.mark_at(1, at(18.0, 1.0)).is_none(), "the change bar");
+        // a column with no mark shows a pale dot where the pointer is, and none when it leaves
+        let none = mynd::Marks::default();
+        assert!(docs.set_marks([(doc, none)].into()));
+        let pale = red & 0x00ff_ffff | 97 << 24;
+        for (over, dots) in [(at(5.0, 1.0), 1), (at(18.0, 1.0), 0)] {
+            assert!(docs.hover(1, Some(over)), "nothing changed at {over:?}");
+            let frame = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let found = content_prims(&frame)
+                .iter()
+                .filter(|p| matches!(p, Prim::Quad { fill, .. } if *fill == pale))
+                .count();
+            assert_eq!(found, dots, "{over:?}");
+        }
         // and the column goes with the marks
         assert!(docs.set_marks(std::collections::HashMap::new()));
         frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);

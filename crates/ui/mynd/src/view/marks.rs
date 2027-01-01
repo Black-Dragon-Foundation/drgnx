@@ -22,6 +22,9 @@ use crate::items::Emit;
 /// How wide the column of the marks is, logical px (`debugging.html`, `.ln .bp`).
 pub(super) const COLUMN: f32 = 18.0;
 
+/// How much of its colour the dot under the pointer has (`debugging.html`, `.ln:hover .bp`: 38 %).
+const PALE: u32 = 97;
+
 /// The pieces of a row that are its marks: its glyph, the arrow of a stop, and the band.
 const DOT: u64 = 0xef;
 const ARROW: u64 = 0xee;
@@ -38,6 +41,8 @@ pub enum Dot {
     Condition,
     /// It prints and does not stop.
     Log,
+    /// No breakpoint: the pointer is there, and a press sets one.
+    Pale,
 }
 
 /// Where a program stands.
@@ -194,6 +199,7 @@ impl Emit<'_> {
         match dot {
             None => {}
             Some(Dot::Bound) => out.push(disc(red)),
+            Some(Dot::Pale) => out.push(disc(red & 0x00ff_ffff | PALE << 24)),
             Some(Dot::Unbound) => out.push(disc(grey)),
             Some(Dot::Disabled) => out.push(Prim::Ring {
                 id: piece_id(name, row, DOT, 0),

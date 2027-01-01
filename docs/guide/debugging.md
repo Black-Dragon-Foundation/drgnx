@@ -90,9 +90,9 @@ shows its call stack and variables as they were. The pin keeps a run.
 
 ## The gutter
 
-When the project has a breakpoint, or a program is in a debug session, each of its files has a column left of the line
-numbers. Click in the column to set a breakpoint on a line, and click again to remove it. `F9` does the same at the
-caret.
+A file whose language has a debugger has a column left of the line numbers, also before its first breakpoint. The
+mouse shows a pale dot where a click sets a breakpoint, and a second click removes it. `F9` does the same at the
+caret. Another file has the column only where a program stands in it.
 
 | Mark | What it says |
 |---|---|

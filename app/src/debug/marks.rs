@@ -63,19 +63,14 @@ fn dot(point: &Point, unbound: bool) -> MarkDot {
     }
 }
 
-/// The marks of FILES for the project in ROOT. A file of the project has the column while the project has a breakpoint
-/// or a session; a file elsewhere has it only where a program stands in it.
+/// The breakpoints and the stops of FILES. Which file has the column with none of them is [`App::sync_marks`]'s rule.
 fn marks_of<'a>(
     data: &Data,
-    root: &Path,
     unbound: &HashSet<u64>,
     files: impl Iterator<Item = (&'a Path, DocId)>,
 ) -> HashMap<DocId, Marks> {
     let session = data.session();
     let mut all = HashMap::new();
-    if session.is_none() && data.breakpoints.is_empty() {
-        return all;
-    }
     let stop = session.and_then(|s| s.stop.as_ref());
     let top = stop.and_then(|s| s.frames.first());
     let chosen = stop.and_then(|s| s.frames.iter().find(|f| f.id == s.frame));
@@ -102,7 +97,7 @@ fn marks_of<'a>(
                 .entry(chosen.line as usize)
                 .or_insert(MarkStop::Frame);
         }
-        if path.starts_with(root) || !marks.stops.is_empty() {
+        if !marks.dots.is_empty() || !marks.stops.is_empty() {
             all.insert(doc, marks);
         }
     }
@@ -170,8 +165,14 @@ impl App {
     pub(crate) fn sync_marks(&mut self) -> bool {
         let moved = self.follow_breakpoints();
         let mut marks: HashMap<DocId, Marks> = HashMap::new();
+        // a file that takes a breakpoint has the column, with or without one, so that no text moves when one comes
+        for (path, doc) in self.file_texts() {
+            if self.debugger_of(path, None).is_some() {
+                marks.entry(doc).or_default();
+            }
+        }
         for d in self.debugger.values() {
-            for (doc, of) in marks_of(&d.data, &d.root, &d.unbound, self.file_texts()) {
+            for (doc, of) in marks_of(&d.data, &d.unbound, self.file_texts()) {
                 let held = marks.entry(doc).or_default();
                 held.dots.extend(of.dots);
                 held.stops.extend(of.stops);
@@ -189,13 +190,7 @@ impl App {
     ) -> Option<(PathBuf, u32, bool)> {
         let tab = self.tab_of_view(view)?;
         let path = self.path_of_tab(tab)?;
-        let root = self.debug_root_of(&path, self.window_of_view(view))?;
-        let languages = self.languages().clone();
-        let language = languages.language_of(&path)?;
-        let mut adapters = languages.manifests().iter().flat_map(|m| &m.adapters);
-        adapters
-            .any(|a| a.languages.iter().any(|l| l == language))
-            .then_some(())?;
+        let root = self.debugger_of(&path, self.window_of_view(view))?;
         let docs = self.docs.docs();
         let doc = docs.view_doc(view).ok()?;
         let line = docs.text_doc(doc, |d| {
@@ -207,6 +202,18 @@ impl App {
         let held = d.data.breakpoints.get(&path_text::encode(&path));
         let held = held.is_some_and(|list| list.iter().any(|p| p.line == line));
         Some((path, line, held))
+    }
+
+    /// The project whose debugger takes a breakpoint in FILE, as window OS shows it: a shipped adapter knows the
+    /// file's language.
+    fn debugger_of(&self, file: &Path, os: Option<u64>) -> Option<PathBuf> {
+        let languages = self.languages();
+        let language = languages.language_of(file)?;
+        let mut adapters = languages.manifests().iter().flat_map(|m| &m.adapters);
+        adapters
+            .any(|a| a.languages.iter().any(|l| l == language))
+            .then_some(())?;
+        self.debug_root_of(file, os)
     }
 
     /// Whether the breakpoint on LINE of FILE is on; none: no breakpoint is there.
@@ -255,7 +262,6 @@ impl App {
 mod tests {
     use runstav::methods::debug::{DebugSession, DebugStackFrame, DebugStop};
 
-    use super::super::set_points;
     use super::*;
 
     fn point(id: u64, line: u32) -> Point {
@@ -280,7 +286,6 @@ mod tests {
 
     #[test]
     fn the_gutter_has_the_breakpoints_and_the_stops_of_a_file() {
-        let root = Path::new("/p");
         let (a, b, out) = (
             Path::new("/p/a.py"),
             Path::new("/p/b.py"),
@@ -289,18 +294,18 @@ mod tests {
         let files = [(a, DocId(1)), (b, DocId(2)), (out, DocId(3))];
         let mut data = Data::default();
         let none = HashSet::new();
-        // nothing to say: no file has the column
-        assert!(marks_of(&data, root, &none, files.into_iter()).is_empty());
+        // nothing to say: no file has a mark
+        assert!(marks_of(&data, &none, files.into_iter()).is_empty());
         let mut off = point(2, 4);
         off.enabled = false;
         data.breakpoints
             .insert("/p/a.py".to_owned(), vec![point(1, 3), off]);
         let unbound = HashSet::from([1]);
-        let all = marks_of(&data, root, &unbound, files.into_iter());
-        // with no session, a breakpoint is not "unbound"; each file of the project has the column
+        let all = marks_of(&data, &unbound, files.into_iter());
+        // with no session, a breakpoint is not "unbound"
         assert_eq!(all[&DocId(1)].dots[&3], MarkDot::Bound);
         assert_eq!(all[&DocId(1)].dots[&4], MarkDot::Disabled);
-        assert!(all[&DocId(2)].dots.is_empty());
+        assert!(!all.contains_key(&DocId(2)));
         assert!(!all.contains_key(&DocId(3)));
         data.sessions = vec![DebugSession {
             id: "s".to_owned(),
@@ -313,29 +318,9 @@ mod tests {
             }),
             ..DebugSession::default()
         }];
-        let all = marks_of(&data, root, &unbound, files.into_iter());
+        let all = marks_of(&data, &unbound, files.into_iter());
         assert_eq!(all[&DocId(1)].dots[&3], MarkDot::Unbound);
         assert_eq!(all[&DocId(1)].stops[&3], MarkStop::Here);
         assert_eq!(all[&DocId(1)].stops[&9], MarkStop::Frame);
-    }
-
-    // Catches: a column that goes while a session runs, so that a step moves the text to the side, or one that stays
-    // after the last breakpoint and the session are gone
-    #[test]
-    fn the_column_goes_only_with_no_breakpoint_and_no_session() {
-        let root = Path::new("/p");
-        let files = [(Path::new("/p/a.py"), DocId(1))];
-        let none = HashSet::new();
-        let mut data = Data::default();
-        set_points(&mut data, "/p/a.py", vec![point(1, 3)]);
-        data.sessions = vec![DebugSession::default()];
-        set_points(&mut data, "/p/a.py", Vec::new());
-        assert!(
-            marks_of(&data, root, &none, files.into_iter())[&DocId(1)]
-                .dots
-                .is_empty()
-        );
-        data.sessions.clear();
-        assert!(marks_of(&data, root, &none, files.into_iter()).is_empty());
     }
 }

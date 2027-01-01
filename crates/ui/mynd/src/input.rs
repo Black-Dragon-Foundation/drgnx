@@ -340,7 +340,15 @@ impl Documents {
             Some(b) => self.inp.hover.insert(window, b),
             None => self.inp.hover.remove(&window),
         };
-        old != over
+        // the column of marks shows where a press would set a breakpoint
+        let mark = at
+            .and_then(|at| self.mark_at(window, at))
+            .map(|(view, line)| (view.key(), line));
+        let was = match mark {
+            Some(mark) => self.text.hover_mark.insert(window, mark),
+            None => self.text.hover_mark.remove(&window),
+        };
+        old != over || was != mark
     }
 
     /// A primary click at AT in window WINDOW sets the focus and the selection (the command it runs is the app's:

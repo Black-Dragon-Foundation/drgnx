@@ -257,6 +257,8 @@ pub(crate) struct Texts {
     pub saves: Vec<crate::save::Pending>,
     /// The marks of a debugger, by document ([`crate::Documents::set_marks`]).
     pub marks: HashMap<skra::DocId, marks::Marks>,
+    /// The place in a column of marks that the pointer is on, by window: the view and the line (from 1).
+    pub hover_mark: HashMap<u64, (tafl::Key, usize)>,
     /// What a save that finished calls, so the app's loop wakes and lands it ([`crate::Documents::on_save_done`]).
     pub save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// What colours the views' text ([`crate::Documents::set_highlighting`]); none: plain text.
@@ -316,6 +318,7 @@ impl Texts {
             drawn: HashMap::new(),
             saves: Vec::new(),
             marks: HashMap::new(),
+            hover_mark: HashMap::new(),
             save_wake: None,
             colour: None,
             highlights: HashMap::new(),

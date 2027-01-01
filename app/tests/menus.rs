@@ -10,10 +10,10 @@ use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, ShellEvent};
 
 use crate::common;
 use crate::cursor::{at, end_of, in_file, keys, start_of};
-use crate::explorer::{click_row, holds, opened, pool, tree};
+use crate::explorer::{click_row, holds, opened, pool, tree, until};
 use crate::pane::{click_tab, read_done, started, tab_in_strip, until_app};
 use crate::pieces::stored;
-use crate::thumb::{motion, pointer, views};
+use crate::thumb::{button, motion, pointer, press_at, views};
 use crate::typing::{on_disk, run, save};
 
 /// The secondary button's evdev code.
@@ -446,6 +446,35 @@ fn the_menu_of_a_line_number_offers_a_breakpoint_where_a_debugger_knows_the_lang
             assert_eq!(words(&app)[0], first, "{name}");
             keys(&mut app, b, &["escape"]);
         }
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+// Catches: a file that a debugger knows with no column of marks until its first breakpoint, and a text file with one
+#[test]
+fn the_column_of_marks_is_there_without_a_breakpoint_where_a_debugger_knows_the_language() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs", "a.txt"]));
+        for name in ["a.txt", "a.rs"] {
+            eitri::fs::write(b, root.join(name), "one\ntwo\n").unwrap();
+            app.pin_file_tab(1, &root.join(name)).unwrap();
+            read_done(b, &rt, &mut app, &root.join(name));
+            common::turn(&mut app, b, 1);
+            let view = views(&mut app)[0];
+            let column = (view.x.0 + 9.0, view.y.0 + 10.0);
+            motion(&mut app, 1, column);
+            press_at(&mut app, 1, column);
+            button(&mut app, 1, column, false);
+            common::turn(&mut app, b, 1);
+        }
+        // the press on the text file sent nothing, so the first that comes is of the Rust file
+        let sent = rt.block_on(until(&mut stub, "debug/breakpoints"));
+        assert_eq!(sent["params"]["op"], "add", "{sent}");
+        let path = sent["params"]["path"].as_str().unwrap();
+        assert!(path.ends_with("a.rs"), "{path}");
         drop((stub, app, rt));
     })
     .unwrap();

@@ -650,6 +650,7 @@ impl Emit<'_> {
             highlights,
             guards,
             marks,
+            hover_mark,
             ..
         } = &mut *self.text;
         let (me, names) = (st.me, &*names);
@@ -1677,10 +1678,13 @@ impl Emit<'_> {
                 // the marks are at the first row of their line, which has the number
                 if let Some(marks) = &debug_marks {
                     let line_no = line.buffer_line + first_number;
-                    let of = (
+                    let mut of = (
                         marks.dots.get(&line_no).copied(),
                         marks.stops.get(&line_no).copied(),
                     );
+                    if of == (None, None) && hover_mark.values().any(|h| *h == (pane, line_no)) {
+                        of.0 = Some(super::marks::Dot::Pale);
+                    }
                     let cell = Rect::new(Px(whole.x), Px(row_r.y), Px(column_px), Px(lh));
                     if of != (None, None) && cell.intersect(&whole.intersect(&clip)) == cell {
                         self.draw_marks(name, line.row, cell, of);

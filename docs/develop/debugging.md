@@ -472,11 +472,12 @@ say.
 
 The app makes the marks of all open files from what Run and Debug holds, each turn (`app/src/debug/marks.rs`), and
 gives them to the views at once (`mynd`, `Documents::set_marks`). The views keep no other copy, so a mark cannot stay
-after its breakpoint or stop is gone. A file with marks has the column (18 px, left of the change bar); a file of the
-project has it while the project has a breakpoint or a session. A press in the column sends `add` or `remove`
+after its breakpoint or stop is gone. A file with marks has the column (18 px, left of the change bar); a file whose
+language has an adapter has it always, so no text moves when a breakpoint or a session comes. The pointer shows a
+pale dot there (`Documents::hover`). A press in the column sends `add` or `remove`
 (`debug/breakpoints`), and the menu of the line number has the other acts on the line's breakpoint. The values stand
 after the lines (`inline.rs`), the line that raised an exception says it (`stop.rs`), and the mouse at rest on a name
-shows its value (`hover.rs`). Not in the new editor yet: the faint dot under the mouse, and a dot that moves to the
+shows its value (`hover.rs`). Not in the new editor yet: a dot that moves to the
 line where the adapter bound the breakpoint (the list says that line). The rest of this part of the page says what the
 classic editor did.
 
