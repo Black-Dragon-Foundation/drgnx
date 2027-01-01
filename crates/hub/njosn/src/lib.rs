@@ -12,30 +12,23 @@
 //! Linux only: the listener, the shim and the probe. The types are plain data and build everywhere.
 
 #[cfg(target_os = "linux")]
-mod forward;
-#[cfg(target_os = "linux")]
 mod install;
-#[cfg(target_os = "linux")]
-mod listen;
+mod linux;
 mod mounts;
 #[cfg(target_os = "linux")]
 mod nest;
-pub mod probe;
-#[cfg(target_os = "linux")]
-mod procnet;
-mod program;
 #[cfg(target_os = "linux")]
 mod read;
 #[cfg(target_os = "linux")]
 pub mod record;
-#[cfg(target_os = "linux")]
-mod resolve;
-mod table;
-#[cfg(target_os = "linux")]
-mod tasks;
 mod writes;
 
 mod event;
+
+pub use linux::probe;
+#[cfg(target_os = "linux")]
+use linux::{forward, listen, procnet, resolve, tasks};
+use linux::{program, table};
 
 pub use event::{Call, CallKind, EndError, Ended, Event, Histogram, Resolved, SockAddr, TaskId};
 pub use mounts::{MountClass, MountTable};
@@ -63,16 +56,16 @@ pub const RESTART_BEFORE_RECV_FLAG: libc::c_ulong = 1 << 6;
 /// version, so the manifests that the old recorder made are misses (recorded keys, audit F4).
 pub const SOURCES: [&str; 12] = [
     include_str!("event.rs"),
-    include_str!("forward.rs"),
-    include_str!("listen.rs"),
+    include_str!("linux/forward.rs"),
+    include_str!("linux/listen.rs"),
     include_str!("mounts.rs"),
     include_str!("nest.rs"),
-    include_str!("program.rs"),
+    include_str!("linux/program.rs"),
     include_str!("read.rs"),
     include_str!("record.rs"),
-    include_str!("resolve.rs"),
-    include_str!("table.rs"),
-    include_str!("tasks.rs"),
+    include_str!("linux/resolve.rs"),
+    include_str!("linux/table.rs"),
+    include_str!("linux/tasks.rs"),
     include_str!("writes.rs"),
 ];
 
