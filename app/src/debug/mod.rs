@@ -2198,7 +2198,7 @@ mod tests {
     // Catches: a password that a refused start writes back escaped or quoted, and that shows in the view
     #[test]
     fn a_password_is_hidden_in_every_spelling() {
-        let secret = r#"pa"ss\w'o$d"#;
+        let secret = r#"qz"kk\w'o$d"#;
         for said in [
             secret.to_owned(),
             serde_json::json!({ "password": secret }).to_string(),
@@ -2206,12 +2206,12 @@ mod tests {
             serde_json::json!({ "body": serde_json::json!(secret).to_string() }).to_string(),
             format!("login '{}'", secret.replace('\'', r"'\''")),
             format!("login '{}'", secret.replace('\'', r#"'"'"'"#)),
-            r#"login "pa\"ss\\w'o\$d" failed"#.to_owned(),
-            r#"login pa\"ss\\w\'o\$d failed"#.to_owned(),
+            r#"login "qz\"kk\\w'o\$d" failed"#.to_owned(),
+            r#"login qz\"kk\\w\'o\$d failed"#.to_owned(),
         ] {
             let shown = hidden(&said, secret);
             assert!(
-                shown.contains('\u{2022}') && !shown.contains("ss"),
+                shown.contains('\u{2022}') && !shown.contains("kk"),
                 "{said} -> {shown}"
             );
         }
