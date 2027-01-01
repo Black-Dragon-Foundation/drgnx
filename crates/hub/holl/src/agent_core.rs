@@ -163,6 +163,7 @@ fn read_of(p: &Params) -> Option<&str> {
         Params::AgentsCompactPreview(p) => Some(p.id.as_str()),
         Params::AgentsGrants(p) => Some(p.id.as_str()),
         Params::HistoryFork(p) => Some(p.session.as_str()),
+        Params::AgentsFollow(p) => Some(p.session.as_str()),
         _ => None,
     }
 }

@@ -442,7 +442,9 @@ pub async fn write_steps(
                 session: ctx.session.clone(),
                 step,
             };
-            sink.editors.broadcast("agent-step", json!(ev));
+            // a step says what was searched, fetched and read
+            sink.editors
+                .broadcast_of(&ctx.session, "agent-step", json!(ev));
             annall::done(sink.bus.send(ev), "bus send");
         }
     }

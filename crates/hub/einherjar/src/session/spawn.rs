@@ -1023,6 +1023,10 @@ pub async fn open_with(
     {
         front.runs().set_scope(&sid, plan, project);
     }
+    // NOTES say that the session goes on from a saved conversation: before its first event
+    if notes.is_some() {
+        front.editors().keep_for_user(&sid);
+    }
     // the cell is in the table before its row is on the disk: whoever reads the row (the hub's start pass, which runs
     // while the hub serves, or a door) finds the session there and makes no second one of it
     let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());

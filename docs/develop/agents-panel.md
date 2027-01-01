@@ -46,7 +46,9 @@ answer has left the list.
 key) gets no row that names its `program` and no row of a session that went on from a terminal; it reads nothing of
 such a session (`agents/get`, `slice`, `talk/*`, the tool's input and output, `explain`, `compact-preview`, `grants`,
 a huddle it is in), and `agents/conversation/list`, `agents/ended` and `agents/history/search|open` are closed to it,
-whatever `agents.programs` says.
+whatever `agents.programs` says. Nor does it `follow` one. Its `subscribe` gets no `agent` and no `agent-step` event of
+such a session, and its `agents-attention` does not count it. Who the subscriber is, is decided once when it
+subscribes; that a session is saved is said at its start.
 
 - `life.state`: `starting`, `live`, `changes {swap}`, `starts-again {attempt, of}`, `closed {why}`,
   `program-ended {code, last}`, `did-not-start {why}`, `ended {reason}`.

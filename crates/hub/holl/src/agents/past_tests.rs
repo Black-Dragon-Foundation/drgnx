@@ -243,6 +243,7 @@ fn a_programs_connection_gets_no_text_of_a_saved_conversation() {
             ("agents/explain", json!({"id": sid, "item": "context"})),
             ("agents/compact-preview", json!({"id": sid})),
             ("agents/grants", json!({"id": sid})),
+            ("agents/follow", json!({"session": sid, "view": 1})),
         ];
         let on = |origin: Origin| {
             let mut s = Session::new(fx.front.next_conn(), Socket::Main);
@@ -279,6 +280,30 @@ fn a_programs_connection_gets_no_text_of_a_saved_conversation() {
         }
         let rows = ask(&fx, &mut editor, "agents/rows", &json!({})).await;
         assert!(rows.to_string().contains(&sid), "{rows}");
+        // the events of a subscriber: the same rule
+        let mut program = on(Origin::Program { agent: None });
+        let mut outs = vec![];
+        for s in [&mut program, &mut editor] {
+            let out = std::sync::Arc::new(crate::conn::Outbox::new(s.conn));
+            let line = json!({"id": 1, "method": "subscribe"}).to_string();
+            fx.front.line(s, &out, &line).await;
+            out.take_lines();
+            outs.push(out);
+        }
+        let snap = json!({"id": sid, "name": "n", "status": "busy", "permissions": [{"id": 1, "title": "t"}]});
+        let data = json!({"id": sid, "seq": 0, "session": snap});
+        fx.front.editors.broadcast_agent(&sid, data);
+        fx.front
+            .editors
+            .broadcast_of(&sid, "agent-step", json!({"session": sid}));
+        let got: Vec<String> = outs
+            .iter()
+            .map(|o| format!("{:?}", o.take_lines()))
+            .collect();
+        assert!(!got[0].contains(&sid), "{}", got[0]);
+        for event in ["agents-attention", "agent-step"] {
+            assert!(got[1].contains(event), "{event}: {}", got[1]);
+        }
         fx.front.end_now().await;
     })
 }
