@@ -17,6 +17,7 @@ pub mod child;
 pub mod frame;
 pub mod image;
 pub mod keys;
+mod platform;
 pub mod proto;
 pub mod pty;
 pub mod registry;

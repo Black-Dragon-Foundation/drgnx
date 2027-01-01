@@ -2,7 +2,7 @@
 
 use draugr::StdChild;
 use rustix::fd::{AsFd, OwnedFd};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::pty::{grantpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcgetwinsize, tcsetwinsize};
 use std::io;
 
@@ -32,15 +32,7 @@ impl Pty {
         env: &[(String, String)],
         size: Winsize,
     ) -> io::Result<Pty> {
-        #[cfg(not(target_os = "macos"))]
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
-        // macOS's posix_openpt takes no O_CLOEXEC: the flag is set right after (no other thread forks meanwhile)
-        #[cfg(target_os = "macos")]
-        let master = {
-            let m = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
-            rustix::io::fcntl_setfd(&m, rustix::io::FdFlags::CLOEXEC)?;
-            m
-        };
+        let master = crate::platform::master()?;
         grantpt(&master)?;
         unlockpt(&master)?;
         let name = ptsname(&master, Vec::new())?;

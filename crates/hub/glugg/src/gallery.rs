@@ -211,30 +211,6 @@ enum Queued {
     Iterm(ItermArgs, Vec<u8>),
 }
 
-/// The most a cgroup file is read for (they hold a line or a number).
-const CGROUP_CAP: u64 = 64 << 10;
-
-/// The memory a terminal's scope may use (`memory.max` of its cgroup), when there is one.
-fn memory_max(b: &saman::Blocking) -> Option<u64> {
-    // /proc/self is a link, which eitri never follows: the process is named by its pid
-    let cg = eitri::read_string(
-        b,
-        std::path::Path::new(&format!("/proc/{}/cgroup", std::process::id())),
-        CGROUP_CAP,
-    )
-    .ok()?;
-    let path = cg.lines().find_map(|l| l.strip_prefix("0::"))?;
-    eitri::read_string(
-        b,
-        std::path::Path::new(&format!("/sys/fs/cgroup{path}/memory.max")),
-        CGROUP_CAP,
-    )
-    .ok()?
-    .trim()
-    .parse()
-    .ok()
-}
-
 pub struct Gallery {
     pub settings: Settings,
     cutter: Cutter,
@@ -283,7 +259,7 @@ impl Gallery {
             canvases: HashMap::new(),
             seq: 0,
             disk: 0,
-            memory_max: memory_max(b),
+            memory_max: crate::platform::memory_max(b),
             sent: HashMap::new(),
             dropping: Vec::new(),
             animation_due: None,

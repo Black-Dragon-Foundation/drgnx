@@ -3,6 +3,7 @@
 //! here carries the program's bytes or the keys typed, only their counts.
 
 use crate::frame::{Ms, Next};
+use crate::platform::peer_uid;
 use crate::proto::{In, Out, PROTO};
 use crate::pty::Pty;
 use crate::worker::Worker;
@@ -40,24 +41,6 @@ pub fn listen(b: &saman::Blocking, path: &std::path::Path) -> io::Result<UnixLis
     let l = eitri::socket::listen_unix(b, path)?;
     eitri::fs::set_permissions(b, path, std::fs::Permissions::from_mode(0o600))?;
     Ok(l)
-}
-
-/// The uid of the process at the other end of C.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn peer_uid(c: &UnixStream) -> io::Result<u32> {
-    Ok(rustix::net::sockopt::socket_peercred(c)?.uid.as_raw())
-}
-
-/// The uid of the process at the other end of C.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn peer_uid(c: &UnixStream) -> io::Result<u32> {
-    use std::os::fd::AsRawFd;
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: getpeereid(3) writes the two ids of a connected socket
-    if unsafe { libc::getpeereid(c.as_raw_fd(), &mut uid, &mut gid) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(uid)
 }
 
 /// Whether connection C is this user's: another uid's is dropped unread (the trust boundary is the uid, as for tmux).

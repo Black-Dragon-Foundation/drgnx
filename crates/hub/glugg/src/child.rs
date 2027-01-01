@@ -20,38 +20,4 @@ impl Marks {
     }
 }
 
-/// The most `/proc/<pid>/task/<pid>/children` is read for (a pid is a few bytes, 4 MiB is a million of them).
-#[cfg(target_os = "linux")]
-const CHILDREN_CAP: u64 = 4 << 20;
-
-/// Whether PID has a child process.
-#[cfg(target_os = "linux")]
-pub fn has_children(b: &saman::Blocking, pid: u32) -> bool {
-    eitri::read_string(
-        b,
-        std::path::Path::new(&format!("/proc/{pid}/task/{pid}/children")),
-        CHILDREN_CAP,
-    )
-    .is_ok_and(|s| !s.trim().is_empty())
-}
-
-/// Whether PID has a child process.
-#[cfg(target_os = "macos")]
-pub fn has_children(_b: &saman::Blocking, pid: u32) -> bool {
-    let mut pids = [0 as libc::pid_t; 16];
-    // SAFETY: the buffer and its size in bytes.
-    let n = unsafe {
-        libc::proc_listchildpids(
-            pid as libc::pid_t,
-            pids.as_mut_ptr().cast(),
-            std::mem::size_of_val(&pids) as i32,
-        )
-    };
-    n > 0
-}
-
-/// Whether PID has a child process (unknown here: no).
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn has_children(_b: &saman::Blocking, _pid: u32) -> bool {
-    false
-}
+pub use crate::platform::has_children;
