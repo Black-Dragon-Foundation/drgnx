@@ -307,7 +307,7 @@ pub(crate) struct Tiles {
     /// The tab that the desktop carries between windows ([`drag`]).
     dragged: Option<drag::Dragged>,
     /// The tile that a drop of the dragged tab goes to, and what its mark says.
-    mark: Option<(GroupId, &'static str)>,
+    mark: Option<(GroupId, Option<Side>)>,
     /// The window and the tab that the middle button went down on.
     middle: Option<(u64, smidja::TabId)>,
 }
