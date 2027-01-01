@@ -539,8 +539,12 @@ pub(super) fn draw(
     } else {
         392
     };
+    let readme = scene == "readme";
     app.intent(WINDOW, |d, w| {
-        d.side(w, Region::Left, Vis::Hide, smidja::Origin::User)?;
+        // the README's picture is the whole window, with its Explorer
+        if !readme {
+            d.side(w, Region::Left, Vis::Hide, smidja::Origin::User)?;
+        }
         // in a narrow window this opens the drawer, and the strip is the dock that nobody opened
         // the page of the rules alone: its picture of a narrow window has no drawer over it
         if matches!(scene, "strip" | "rulespage") {
@@ -551,7 +555,9 @@ pub(super) fn draw(
         Ok(())
     })
     .map_err(refused)?;
-    open(app, COMPANION, MAIN, smidja::How::Pin)?;
+    if !readme {
+        open(app, COMPANION, MAIN, smidja::How::Pin)?;
+    }
     if matches!(scene, "ended" | "menu") {
         // six agents are enough for the groups of this picture
         let five = json!(5);
@@ -568,7 +574,7 @@ pub(super) fn draw(
         return Ok(());
     }
     let picked = match scene {
-        "need" | "states" | "took" | "drawer" => "Codex",
+        "need" | "readme" | "states" | "took" | "drawer" => "Codex",
         "broken" => "Claude 2",
         "undomenu" => "Claude",
         _ => "",

@@ -243,6 +243,29 @@ fn run_and_debug(
             ]},
         ]);
     }
+    // the README's picture: names and values that the shown program has at its stopped line
+    let readme = name.starts_with("rundebug-readme");
+    if readme {
+        let session = &mut state["sessions"][0];
+        session["name"] = json!("Run the gateway");
+        session["stop"]["frames"] = json!([frame(1, "aurora::main", 17)]);
+        session["stop"]["scopes"] = json!([
+            {"name": "Locals", "reference": 5, "expensive": false, "variables": [
+                {"name": "id", "value": "2"},
+                {"name": "body", "value": "\"ok\\nok\\n\""},
+                {"name": "weight", "value": "1.0"},
+                {"name": "gateway", "value": "Gateway { pending: 2, sent: 0 }"},
+            ]},
+        ]);
+        state["watches"] = json!(["body.len()"]);
+        state["functions"] = json!([]);
+        state["filters"] = json!([]);
+        state["breakpoints"] = json!([{"path": file, "points": [
+            {"id": 1, "line": 17, "enabled": true, "condition": "id == 2"},
+            {"id": 2, "line": 22, "enabled": true, "log": "sent {reply.id}"},
+            {"id": 3, "line": 32, "enabled": false},
+        ]}]);
+    }
     // a frame whose code is no file: the adapter has its text
     if name.starts_with("rundebug-source") {
         state["sessions"][0]["stop"]["frames"] = json!([
@@ -289,13 +312,24 @@ fn run_and_debug(
         let fix = json!({"root": ROOT, "fix": {"agent": "ada", "files": [{"path": file, "text": "fn main() {}\n"}]}});
         app.probe_told("debug-investigation", &fix);
     }
-    let got = serde_json::from_value(json!({"result": "5.97e24"})).map_err(bad)?;
+    let (expr, value) = if readme {
+        ("body.len()", "6")
+    } else {
+        ("body.mass", "5.97e24")
+    };
+    let got = serde_json::from_value(json!({"result": value})).map_err(bad)?;
     let told = DebugMsg::Evaluated {
-        expr: "body.mass".to_owned(),
+        expr: expr.to_owned(),
         watch: true,
         got: Ok(got),
     };
     app.debug_told(Path::new(ROOT), &told);
+    if readme {
+        // a turn of the run loop does this; a picture has none
+        app.sync_marks();
+        app.sync_inline_values();
+        return Ok(());
+    }
     // a breakpoint that the adapter did not take, and one that stops the program when a value changes
     let mut points = breakpoints();
     points[3]["verified"] = json!(false);

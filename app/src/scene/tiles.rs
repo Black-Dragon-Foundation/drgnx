@@ -50,7 +50,7 @@ pub(super) fn draw(
             app.tile_command(b, WINDOW, "tile.switcher")?;
         }
         // a tab is held over the first tile, at one of its sides
-        "drop" => {
+        "drop" | "readme" => {
             let side = match name.split('-').nth(2) {
                 Some("into") => None,
                 Some("left") => Some(smidja::Side::Left),

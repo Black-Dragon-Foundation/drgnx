@@ -10,7 +10,7 @@ was used. By the Black Dragon Foundation.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/editor-agents-dark.png">
-  <img src="docs/assets/editor-agents-light.png" alt="The window of drgnx. A file is at the left. At the right is the list of agents: one asks a question, two work, one is done. Under the list are the last steps of the selected agent and a field to write to it.">
+  <img src="docs/assets/editor-agents-light.png" alt="The window of drgnx. The Explorer is at the left, a Rust file in the middle. At the right is the list of agents: one asks a question, two work, one is done. Under the list are the last steps of the selected agent and a field to write to it.">
 </picture>
 
 > **Status: early, and you can use it.** drgnx is an editor for Linux on x64 now, and we use it every day to build drgnx
@@ -102,7 +102,7 @@ table, a server, a Mac. drgnx sends your builds and tests there and leaves your 
 - **It works for any project.** The pack in `.drgnx/jobs.toml` names no language and no tool. Every command in it is
   yours.
 
-We run this on ourselves: more than 16,000 tests, on one desktop under a table. No cloud bill, no minutes to buy, no
+We run this on ourselves: more than 17,000 tests, on one desktop under a table. No cloud bill, no minutes to buy, no
 spinner with a motivational quote.
 
 ### Search that does not lie
@@ -182,8 +182,10 @@ drgnx notes.md             # open a file
 
 - **Text:** several cursors, find and replace, folds, comment lines, words and lines to move and copy. See [type in a
   file](docs/guide/typing.md).
-- **Tiles and windows:** split, stack, swap and resize tiles, save an arrangement, and open one project in several
-  windows. They share the text that you did not save. See [tiles](docs/guide/tiles.md) and [zoom](docs/guide/zoom.md).
+- **Tiles and windows:** split, stack, swap and resize tiles, and save an arrangement. Drag a tab to a side of a tile, and
+  a mark shows the tile that you get. Drag it to another window of the project, and it goes there. The windows of one
+  project share the text that you did not save. See [tiles](docs/guide/tiles.md) and [zoom](docs/guide/zoom.md).
+- **Keyboard:** `F6` goes from part to part of the window, and the tiles and the panels have their own keys.
 - **Find your way:** the [Explorer](docs/guide/explorer.md), and one [search field](docs/guide/palette.md) for files and all
   commands (`Ctrl P`). Every command is in it, with its key.
 - **Large files:** a file above 64 MB shows its first lines at once. The editor maps it, and does not read it into
@@ -192,6 +194,11 @@ drgnx notes.md             # open a file
   [Markdown](docs/guide/markdown.md).
 - **History and Clipboard:** see [the history of your files](docs/guide/history.md) and [the
   Clipboard](docs/guide/clipboard.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/editor-tiles-dark.png">
+  <img src="docs/assets/editor-tiles-light.png" alt="Two tiles beside each other, each with its own tabs. A tab is held over the right half of the first tile. This half is marked and says: Drop: a new tile at the right.">
+</picture>
 
 ### Languages and debuggers
 
@@ -208,19 +215,24 @@ files of a language that you do not have, drgnx asks once for all of them. Nothi
   server yourself, and no server starts before you allow it: `drgnx servers allow`. See [language
   servers](docs/guide/servers.md) and [questions about the code](docs/guide/code.md).
 - **Run and Debug** (`Ctrl Shift D`) works with the debug adapters of 11 languages and with your `launch.json`:
-  breakpoints, conditions, steps, variables, watches, and the values beside the lines. See
-  [debugging](docs/guide/debugging.md).
+  breakpoints, conditions, steps, variables, watches, and the values beside the lines. A breakpoint can stand before one
+  call of a line, or wait for another breakpoint. A probe records a value and does not stop the program. You can look at
+  the memory, the machine code, and the objects as cards with lines between them. See [debugging](docs/guide/debugging.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/editor-debug-dark.png">
-  <img src="docs/assets/editor-debug-light.png" alt="A program that stopped at a breakpoint. The line has a band, and the values of its variables stand at the ends of the lines. At the left are the variables, the call stack and the breakpoints.">
+  <img src="docs/assets/editor-debug-light.png" alt="A program that stopped at a breakpoint. The line has a band, and the values of its variables stand at its end. At the left are the variables, a watch, the call stack and the breakpoints.">
 </picture>
 
 ### Agents in the editor
 
 Press `Ctrl L` for the Agents panel and `Ctrl Shift A` for a new agent. The list says what each agent does, and those that
 need you stand first. Open a conversation in a tab, write to an agent while it works, take over its folder, give it back.
-The conversations of other days are there too, with those of Claude Code and Codex.
+`Ctrl Alt B` hides the panel, and the agents go on.
+
+"Earlier conversations" has those of other days, also those of Claude Code and Codex. You can search their text, and "Go on"
+starts the agent again with all that was said. It works in a copy, so the original stays as it is. A Claude Code session
+that runs in a terminal is in the list too.
 
 drgnx installs no agent and signs in to none: you use the program and the sign-in that you have. See [the Agents
 panel](docs/guide/agents-panel.md), [review and undo](docs/guide/review.md) and [Claude Code](docs/guide/claude-code.md).

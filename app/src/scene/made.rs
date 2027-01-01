@@ -89,6 +89,18 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
     Ok(())
 }
 
+/// The project of the README's pictures: its files take edits, as the user's own files do.
+pub(super) fn readme(b: &saman::Blocking, app: &mut App) -> villa::Result<()> {
+    let hub = ready()?;
+    app.hub_state.set(&mut app.engine, hub);
+    explorer(app, "file");
+    no_agents(app, "file", false);
+    open_typed(b, app, "Cargo.toml", MANIFEST, (0, 0, ""))?;
+    open_typed(b, app, "src/main.rs", SOURCE, (0, 0, ""))?;
+    app.sync_chrome();
+    Ok(())
+}
+
 /// No agent runs in the project of the scene NAME. AWAY: its hub is not there.
 pub(super) fn no_agents(app: &mut App, name: &str, away: bool) {
     let none = Rows {

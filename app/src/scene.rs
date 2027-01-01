@@ -76,7 +76,8 @@ use std::sync::{Arc, mpsc};
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
 /// An `extensions` scene is the Extensions view with a made list, or one of its questions.
-pub static SCENES: [(&str, &str); 739] = [
+/// The `*-readme-*` scenes are the pictures of the repository's README.
+pub static SCENES: [(&str, &str); 745] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -816,6 +817,12 @@ pub static SCENES: [(&str, &str); 739] = [
     ("cards-tab-dark", "dark"),
     ("cards-tab-light", "light"),
     ("cards-none-dark", "dark"),
+    ("agents-readme-dark", "dark"),
+    ("agents-readme-light", "light"),
+    ("rundebug-readme-dark", "dark"),
+    ("rundebug-readme-light", "light"),
+    ("tiles-readme-dark", "dark"),
+    ("tiles-readme-light", "light"),
 ];
 
 /// What a `palette` scene has typed in the palette's field.
@@ -1135,6 +1142,10 @@ pub fn render(
     if name.starts_with("extensions") {
         extensions::draw(b, &mut app, &theme, name)?;
     }
+    if name.starts_with("agents-readme") {
+        made::readme(b, &mut app)?;
+        colour(b, &mut app, &theme)?;
+    }
     if name.starts_with("agents") {
         agents::draw(b, &mut app, &theme, name)?;
     }
@@ -1148,7 +1159,11 @@ pub fn render(
         review::draw(b, &mut app, &theme, name)?;
     }
     if name.starts_with("tiles") {
-        made::state(b, &mut app, "file")?;
+        if name.starts_with("tiles-readme") {
+            made::readme(b, &mut app)?;
+        } else {
+            made::state(b, &mut app, "file")?;
+        }
         colour(b, &mut app, &theme)?;
         tiles::draw(b, &mut app, &theme, name)?;
     }
@@ -1156,7 +1171,11 @@ pub fn render(
         .iter()
         .any(|p| name.starts_with(p));
     if of_views {
-        made::state(b, &mut app, "file")?;
+        if name.starts_with("rundebug-readme") {
+            made::readme(b, &mut app)?;
+        } else {
+            made::state(b, &mut app, "file")?;
+        }
         colour(b, &mut app, &theme)?;
         panels::draw(b, &mut app, &theme, name)?;
     }
