@@ -32,7 +32,8 @@ fn variants(text: &str) -> Vec<&str> {
 /// handler at run time.
 fn unarmed<'a>(routed: &[&'a str], handler: &str) -> Vec<&'a str> {
     let start = handler
-        .find("pub async fn serve(")
+        .find("pub(crate) async fn serve_for(")
+        .or_else(|| handler.find("pub async fn serve("))
         .expect("the module has its serve");
     let body = &handler[start..];
     let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
@@ -51,7 +52,7 @@ fn every_method_the_front_hands_on_has_an_arm_where_it_goes() {
         .expect("front.rs has its tests");
     let handlers = [
         (
-            "crate::agent_core::serve(",
+            "crate::agent_core::serve_for(",
             include_str!("../agent_core.rs"),
         ),
         (

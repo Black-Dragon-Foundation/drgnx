@@ -36,6 +36,7 @@
 use crate::dispatch::Caller;
 use crate::front::Front;
 use runstav::methods::Params;
+use runstav::registry::Class;
 use runstav::wire::Error;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -105,10 +106,15 @@ fn answer<T: Serialize>(r: Result<T, Error>) -> Result<Value, Error> {
 }
 
 /// `agents/list`, without the sessions that C may not see.
-async fn listed(f: &Front, c: &Caller, p: runstav::methods::Empty) -> Result<Value, Error> {
+async fn listed(
+    f: &Front,
+    c: &Caller,
+    reader: &Caller,
+    p: runstav::methods::Empty,
+) -> Result<Value, Error> {
     let mut list = crate::agents::session::list(f, c, p).await?;
     if let Some(sessions) = list.get_mut("sessions") {
-        crate::agents::past::seen_by(f, c, sessions).await?;
+        crate::agents::past::seen_by(f, reader, sessions).await?;
     }
     Ok(list)
 }
@@ -116,20 +122,81 @@ async fn listed(f: &Front, c: &Caller, p: runstav::methods::Empty) -> Result<Val
 /// `agents/rows`, without the rows that C may not see.
 async fn rows(
     f: &Front,
-    c: &Caller,
+    reader: &Caller,
     p: runstav::methods::agent_rows::RowsParams,
 ) -> Result<Value, Error> {
     let mut all = json!(crate::agents::agents_list::rows(f, p).await?);
     if let Some(rows) = all.get_mut("rows") {
-        crate::agents::past::seen_by(f, c, rows).await?;
+        crate::agents::past::seen_by(f, reader, rows).await?;
     }
     Ok(all)
 }
 
-/// P served by the agent core, or handed back (not one of its methods).
+/// `agents/huddle/get`: not a huddle of a session whose text the reader may not read, since its replies are of that
+/// session.
+async fn huddle(
+    f: &Front,
+    c: &Caller,
+    reader: &Caller,
+    p: runstav::methods::agents::ById,
+) -> Result<Value, Error> {
+    let huddle = crate::runner::huddle::get(f, c, p).await?;
+    for sid in &huddle.participants {
+        crate::agents::past::may_read_session(f, reader, sid).await?;
+    }
+    Ok(json!(huddle))
+}
+
+/// The session whose text P asks for.
+fn read_of(p: &Params) -> Option<&str> {
+    match p {
+        Params::AgentsGet(p) => Some(p.id.as_str()),
+        Params::AgentsSlice(p) => Some(p.id.as_str()),
+        Params::AgentsEntriesSubscribe(p) => Some(p.session.as_str()),
+        Params::AgentsToolInput(p) => Some(p.session.as_str()),
+        Params::AgentsToolOutput(p) => Some(p.id.as_str()),
+        Params::AgentsBackgroundOutput(p) => Some(p.id.as_str()),
+        Params::AgentsTalkOpen(p) => Some(p.session.as_str()),
+        Params::AgentsTalkPage(p) => Some(p.session.as_str()),
+        Params::AgentsTalkBlock(p) => Some(p.session.as_str()),
+        Params::AgentsExplain(p) => Some(p.id.as_str()),
+        Params::AgentsCompactPreview(p) => Some(p.id.as_str()),
+        Params::AgentsGrants(p) => Some(p.id.as_str()),
+        Params::HistoryFork(p) => Some(p.session.as_str()),
+        _ => None,
+    }
+}
+
+/// Who reads what the call P of session S asks for: a program of an agent reads as an agent does, also when its
+/// connection is the user's (it proved the hub's key file). The origin is asked only for a call that reads sessions.
+pub(crate) fn reader(front: &Front, s: &crate::hello::Session, c: &Caller, p: &Params) -> Caller {
+    let reads = read_of(p).is_some()
+        || matches!(
+            p,
+            Params::AgentsList(_) | Params::AgentsRows(_) | Params::AgentsHuddleGet(_)
+        );
+    let mut reader = c.clone();
+    if reads && c.class == Class::User && front.origin(s).agent_behind().is_some() {
+        reader.class = Class::Agent;
+    }
+    reader
+}
+
+/// P served by the agent core for a call that no connection's origin stands behind, or handed back.
 pub async fn serve(
     front: &Front,
     caller: &Caller,
+    p: Params,
+) -> Result<Result<Value, Error>, Box<Params>> {
+    serve_for(front, caller, caller, p).await
+}
+
+/// P served by the agent core, or handed back (not one of its methods). READER is who gets what a session says
+/// ([`reader`]).
+pub(crate) async fn serve_for(
+    front: &Front,
+    caller: &Caller,
+    reader: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
     use crate::{
@@ -150,29 +217,19 @@ pub async fn serve(
         return Ok(Err(off));
     }
     // what a session says, for a program: not one that went on from a terminal
-    let read = match &p {
-        Params::AgentsGet(p) => Some(p.id.as_str()),
-        Params::AgentsSlice(p) => Some(p.id.as_str()),
-        Params::AgentsEntriesSubscribe(p) => Some(p.session.as_str()),
-        Params::AgentsToolInput(p) => Some(p.session.as_str()),
-        Params::AgentsToolOutput(p) => Some(p.id.as_str()),
-        Params::AgentsBackgroundOutput(p) => Some(p.id.as_str()),
-        Params::HistoryFork(p) => Some(p.session.as_str()),
-        _ => None,
-    };
-    if let Some(sid) = read
-        && let Err(e) = agents::past::may_read_session(f, c, sid).await
+    if let Some(sid) = read_of(&p)
+        && let Err(e) = agents::past::may_read_session(f, reader, sid).await
     {
         return Ok(Err(e));
     }
     Ok(match p {
-        Params::AgentsList(p) => arm!(answer(listed(f, c, p).await)),
+        Params::AgentsList(p) => arm!(answer(listed(f, c, reader, p).await)),
         Params::AgentsRows(p) => {
             // the rows carry each session's files to review, which the open of the list says
             if let Err(e) = crate::review::operations(f).await {
                 tracing::warn!("the operation list is not open: {}", e.message());
             }
-            arm!(rows(f, c, p).await)
+            arm!(rows(f, reader, p).await)
         }
         p @ (Params::ReviewFilesOf(_)
         | Params::ReviewFile(_)
@@ -262,7 +319,7 @@ pub async fn serve(
             ))
         }
         Params::AgentsHuddleStart(p) => arm!(answer(crate::runner::huddle::start(f, c, p).await)),
-        Params::AgentsHuddleGet(p) => arm!(answer(crate::runner::huddle::get(f, c, p).await)),
+        Params::AgentsHuddleGet(p) => arm!(huddle(f, c, reader, p).await),
         Params::AgentsGrants(p) => answer(f.core.agents.grants(c, p.id.as_str())),
         Params::AgentsGrantsRevoke(p) => {
             arm!(answer(
