@@ -244,15 +244,8 @@ impl Config {
                 "--prefix and --hub-id are letters, digits and inner dashes",
             ));
         }
-        let name = name.unwrap_or_else(|| {
-            eitri::read_string(
-                b,
-                std::path::Path::new("/proc/sys/kernel/hostname"),
-                eitri::SMALL_FILE,
-            )
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "runner".into())
-        });
+        let name =
+            name.unwrap_or_else(|| crate::platform::hostname(b).unwrap_or_else(|| "runner".into()));
         Ok(Config {
             root,
             prefix,

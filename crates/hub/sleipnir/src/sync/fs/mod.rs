@@ -49,8 +49,8 @@ impl Roots {
     /// This machine's own.
     pub fn machine() -> Roots {
         Roots {
-            proc: "/proc".into(),
-            sys: "/sys".into(),
+            proc: crate::platform::PROC_ROOT.into(),
+            sys: crate::platform::SYS_ROOT.into(),
         }
     }
 }

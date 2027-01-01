@@ -10,6 +10,12 @@ mod fs;
 #[cfg(feature = "sync")]
 pub use fs::*;
 
+/// Where the kernel tells about the processes and about the devices.
+#[cfg(feature = "sync")]
+pub const PROC_ROOT: &str = "/proc";
+#[cfg(feature = "sync")]
+pub const SYS_ROOT: &str = "/sys";
+
 use std::io;
 use std::os::unix::net::UnixStream;
 
@@ -25,6 +31,48 @@ pub const WATCHES_NET: bool = true;
 
 /// Whether a private copy of a tree is made by cloning each file (`clone_new`), so every file shares its blocks.
 pub const CLONES_BY_COPY: bool = false;
+
+/// The arguments of the `podman` call that prints the mounts of podman's own mount namespace, where the runner's layer
+/// mounts are.
+#[cfg(feature = "runner")]
+pub const PODMAN_MOUNTINFO: Option<&[&str]> = Some(&["unshare", "cat", "/proc/self/mountinfo"]);
+
+/// The executable of each process that runs, for the processes that the caller may see.
+#[cfg(feature = "runner")]
+pub fn running_exes(b: &saman::Blocking) -> io::Result<Vec<std::path::PathBuf>> {
+    Ok(eitri::fs::read_dir(b, "/proc")?
+        .flatten()
+        .filter_map(|e| eitri::fs::read_link(b, e.path().join("exe")).ok())
+        .collect())
+}
+
+/// This machine's name.
+#[cfg(feature = "runner")]
+pub fn hostname(b: &saman::Blocking) -> Option<String> {
+    let path = std::path::Path::new("/proc/sys/kernel/hostname");
+    let name = eitri::read_string(b, path, eitri::SMALL_FILE).ok()?;
+    Some(name.trim().to_string())
+}
+
+/// The seconds since this machine booted.
+#[cfg(feature = "runner")]
+pub fn uptime_secs(b: &saman::Blocking) -> Option<u64> {
+    let path = std::path::Path::new("/proc/uptime");
+    let text = eitri::read_string(b, path, eitri::SMALL_FILE).ok()?;
+    text.split('.').next()?.trim().parse().ok()
+}
+
+/// The read calls that this thread has made, as the kernel counts them (the telemetry reader's test).
+#[cfg(all(test, feature = "runner"))]
+pub fn thread_read_calls(b: &saman::Blocking) -> Option<u64> {
+    // by its numbers: `/proc/thread-self` is a link, which eitri does not follow
+    let (me, thread) = (std::process::id(), rustix::thread::gettid());
+    let at = format!("/proc/{me}/task/{}/io", thread.as_raw_nonzero());
+    eitri::read_string(b, std::path::Path::new(&at), 4096)
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("syscr: ")?.parse().ok())
+}
 
 /// Connects to the abstract socket NAME (Linux's own kind of socket name, `@NAME`).
 pub fn connect_abstract(name: &[u8]) -> io::Result<UnixStream> {

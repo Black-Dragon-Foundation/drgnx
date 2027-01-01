@@ -10,6 +10,12 @@ mod fs;
 #[cfg(feature = "sync")]
 pub use fs::*;
 
+/// Nothing is promised under them here: a read says "not there".
+#[cfg(feature = "sync")]
+pub const PROC_ROOT: &str = "/proc";
+#[cfg(feature = "sync")]
+pub const SYS_ROOT: &str = "/sys";
+
 use std::io;
 use std::os::unix::net::UnixStream;
 
