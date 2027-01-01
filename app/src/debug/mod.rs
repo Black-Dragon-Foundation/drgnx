@@ -1148,6 +1148,13 @@ impl App {
         changed
     }
 
+    /// How many confirmed passwords the project of window OS holds for its start (a test of the password field).
+    #[doc(hidden)]
+    pub fn debug_secrets_held(&self, os: u64) -> usize {
+        let d = self.root_at(os).and_then(|r| self.debugger.get(r));
+        d.map_or(0, |d| d.secrets.len())
+    }
+
     /// What the field of a question of a start holds, in window OS (a test of the password field).
     #[doc(hidden)]
     pub fn debug_typed(&mut self, os: u64) -> Option<String> {
@@ -1402,7 +1409,8 @@ impl App {
             params["no_debug"] = json!(true);
         }
         d.pending = Some(params);
-        // what was typed for a start before and not sent goes with it
+        // what was typed for a start before goes with it: in the field, and what was confirmed
+        d.secrets.clear();
         let typed = d.answer;
         self.engine
             .write(Origin::Model, |w| typed.set(w, String::new()));

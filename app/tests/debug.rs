@@ -354,6 +354,19 @@ fn a_typed_password_leaves_the_field_and_is_written_nowhere() {
             "debug/start",
             json!({ "needs": [{ "input": { "id": "key", "description": "The key of the server", "password": true } }] }),
         );
+        // a confirmed password goes when another start replaces its start, before the hub answered
+        type_it(&mut app);
+        stub.hold("debug/start");
+        app.run_id(b, 1, "debug.ask-ok", Value::Null);
+        assert_eq!(app.debug_secrets_held(1), 1);
+        app.run_id(b, 1, "debug.start", Value::Null);
+        assert_eq!(app.debug_secrets_held(1), 0, "replaced");
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        stub.answer(
+            "debug/start",
+            json!({ "needs": [{ "input": { "id": "key", "description": "The key of the server", "password": true } }] }),
+        );
         // the project closes
         type_it(&mut app);
         let other = dir.path().join("other");
