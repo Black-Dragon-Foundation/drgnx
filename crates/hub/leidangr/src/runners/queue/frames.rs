@@ -2737,6 +2737,16 @@ impl Queue {
                         self.carry(b2, st, fx, None, now, out);
                         continue;
                     };
+                    // a refused offer never ran: no log of it is read, and the job is in the queue when its refusal is
+                    // acted on ([`Queue::start_refused`]), so a lost result is built again and not offered again
+                    if matches!(
+                        why,
+                        jb::Requeue::Waited | jb::Requeue::WaitedFor(_) | jb::Requeue::Refused
+                    ) {
+                        let read = super::row_reads::RowRead::of_no_log(n, suite, why);
+                        out.append(&mut self.requeued_with_rows(b2, st, &job, &read, &[], now));
+                        continue;
+                    }
                     // the rows its log shows have their results, so the next attempt runs only the rest: two
                     // transitions, the log read on the file thread, the rows and the requeue decided on the owner
                     self.requeue_after_read(st, job, n, suite, why, now);
