@@ -121,6 +121,7 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         | "debug/select"
         | "debug/breakpoints"
         | "debug/run-to-cursor"
+        | "debug/data-breakpoint"
         | "debug/set-value" => turn("debug-control", &["session"]),
         "debug/start" | "debug/install" | "debug/hot-reload" | "debug/write-memory" => {
             turn("debug", &["session"])

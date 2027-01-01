@@ -126,6 +126,8 @@ pub struct Start {
     pub functions: Vec<Value>,
     /// The exception filters chosen; none: the adapter's defaults.
     pub exception_filters: Option<Vec<String>>,
+    /// Their conditions, by filter.
+    pub exception_conditions: std::collections::BTreeMap<String, String>,
 }
 
 impl Start {
@@ -587,6 +589,7 @@ impl Session {
                                 self.start.breakpoints = s.breakpoints;
                                 self.start.functions = s.functions;
                                 self.start.exception_filters = s.exception_filters;
+                                self.start.exception_conditions = s.exception_conditions;
                             }
                             if let Err(e) = self.configure().await {
                                 return self.fail(e.message().to_owned());
@@ -680,9 +683,13 @@ impl Session {
         if has_filters {
             let filters = (self.start.exception_filters.clone())
                 .unwrap_or_else(|| super::breakpoints::default_filters(&self.caps));
-            if let Ok(Err(vor::Error::Closed(why))) = self
-                .limited("setExceptionBreakpoints", json!({"filters": filters}))
-                .await
+            let args = super::breakpoints::exception_args(
+                &filters,
+                &self.start.exception_conditions,
+                &self.caps,
+            );
+            if let Ok(Err(vor::Error::Closed(why))) =
+                self.limited("setExceptionBreakpoints", args).await
             {
                 return Err(villa::Error::unavailable(why));
             }

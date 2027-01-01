@@ -72,6 +72,7 @@ async fn record_into(
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     let launch = Launch {
         start: json!({"root": root, "config": "launch:0", "inputs": [{"id": "token", "value": MARKER}]}),

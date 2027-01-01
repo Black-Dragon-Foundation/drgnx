@@ -20,6 +20,11 @@ The view lists the run configurations of the project: those of `launch.json`, yo
 
 A task of a start, and a program that asks for a terminal, run in a terminal tab.
 
+`Ctrl+F5` (`C-x C-a C-x` in Emacs keys) starts without debugging: the breakpoints do not stop the program. The
+button at the top of the view opens `.vscode/launch.json`, and makes it when there is none. While a session runs,
+"Start another" holds the configurations. With two sessions or more, the section Sessions says which one the view and
+the buttons are of; a press picks another, until the next stop.
+
 A configuration whose adapter is not installed says what it needs. Where drgnx can install the adapter, the row has a
 button for it.
 
@@ -33,8 +38,12 @@ The editor has no hidden field yet, so it does not ask for a password.
 
 ## In a stop
 
-The file opens at the stopped line. While a session runs, its buttons are on a row under the title of the view:
+The file opens at the stopped line. The title row shows Paused, and the status bar says the session and why it
+stopped; a press on either shows the view. While a session runs, its buttons are on a row under the title of the view:
 continue or pause, the three steps, restart and stop.
+
+A program that was attached to has Disconnect, which leaves it running, and a Stop that ends it. A stopped Python
+program has Hot reload: it takes the saved functions of the file of the caret.
 
 A button that the adapter refuses says why in the view, or in a notice when the view does not show. An adapter has
 10 seconds for a step, a pause or a continue, and 60 seconds to start. Stop does not wait for the adapter: it ends
@@ -56,14 +65,17 @@ The view shows:
 | Variables | each scope with its variables | opens or closes the variable |
 | Watch | your expressions and their values | |
 | Call Stack | the frames of the stopped thread | selects the frame and opens its line |
-| Breakpoints | the exception filters of a running session, the function breakpoints and each breakpoint of the project | turns a filter on or off; opens a breakpoint's file and line |
+| Breakpoints | the exception filters of a running session, the data breakpoints, the function breakpoints and each breakpoint of the project | turns a filter on or off, or (the pencil, where the adapter takes one) types its condition; opens a breakpoint's file and line |
 | Console | the output of the program and your evaluations | |
 
 Type an expression in "Add a watch expression" or in "Evaluate" and press Enter. Type a function's name in "Break on a
 function" to stop where it is called.
 
 The pencil of a breakpoint sets its condition, its hit count and its log message. A log message makes it print and
-not stop.
+not stop. The same three are in the menu of a line number, with Disable and Enable; on a line with no breakpoint the
+menu adds a conditional breakpoint or a logpoint. The dot of a row turns its breakpoint off and on. The buttons on
+the head of Breakpoints turn all of them off or on, and remove all. In a session, the eye on a variable stops the
+program when the value changes, where the adapter can; such a breakpoint lasts as long as the session.
 
 Where the adapter gives them, a variable has a button that reads its memory, and a frame has a button that shows its
 machine code. Both open a tab with one screen of lines; its arrows show the screen before and after.

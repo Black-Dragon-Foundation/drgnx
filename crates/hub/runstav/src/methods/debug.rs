@@ -498,7 +498,7 @@ pub struct DebugBreakpointOp {
 }
 
 /// The operations `debug/breakpoints` knows; `filter` turns exception filter NAME of adapters of type ADAPTER on or
-/// off (ENABLED), `enable-all` sets every source breakpoint's ENABLED, `toggle-all` turns them all off when any is on,
+/// off (ENABLED), or gives it a CONDITION (an empty one clears it; without ENABLED it stays on or off), `enable-all` sets every source breakpoint's ENABLED, `toggle-all` turns them all off when any is on,
 /// else all on, `remove-all` removes them and the function breakpoints.
 pub const BP_OPS: &[&str] = &[
     "add",
@@ -636,6 +636,12 @@ pub struct DebugExceptionFilter {
     pub filter: String,
     pub label: String,
     pub on: bool,
+    /// Stops only where this is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// The adapter takes a condition for this filter.
+    #[serde(default)]
+    pub takes_condition: bool,
 }
 
 /// `debug/processes`: the processes of this user that a session can attach to.
@@ -669,6 +675,9 @@ pub struct DebugSession {
     /// `starting`, `running`, `stopped`, `ending`.
     pub state: String,
     pub adapter: String,
+    /// The session is attached to a program that it did not start.
+    #[serde(default)]
+    pub attach: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<DebugStop>,
 }
@@ -884,6 +893,7 @@ pub struct DebugDataBreakpoint {
 /// `debug/data-breakpoint`'s answer: SESSION's data breakpoints, `{data_id, description, access_type?, verified,
 /// message?}` in order.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugDataBreakpoints {
     pub session: String,
     pub breakpoints: Vec<Value>,
@@ -1100,6 +1110,23 @@ fn check_run_to(p: &DebugRunToCursor) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_data_bp(p: &DebugDataBreakpoint) -> Result<(), Error> {
+    let session = p.session.as_deref().unwrap_or_default();
+    check_text("session", session)?;
+    match p.op.as_str() {
+        "add" => {
+            check_text("name", p.name.as_deref().unwrap_or_default())?;
+            if p.reference.is_none() {
+                return Err(invalid("reference", "required by this op"));
+            }
+            Ok(())
+        }
+        "remove" => check_text("data_id", p.data_id.as_deref().unwrap_or_default()),
+        "list" => Ok(()),
+        _ => Err(invalid("op", "one of add, remove, list")),
+    }
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
@@ -1136,6 +1163,13 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: false, program: Never,
             doc: "Run to Cursor: a session stops once at a line (a breakpoint for it alone, gone at its next stop), continuing if it is stopped",
             check: check_run_to,
+        ),
+        method!(
+            "debug/data-breakpoint", DebugDataBreakpoint(DebugDataBreakpoint) -> DebugDataBreakpoints,
+            size: Small,
+            classes: [User], writes: false, program: Never,
+            doc: "a session's data breakpoints (Break on Value Change): watch a variable as the adapter's dataBreakpointInfo names it, or drop one; they last as long as the session",
+            check: check_data_bp,
         ),
         method!(
             "debug/state", DebugState(DebugStateOf) -> DebugStateList,

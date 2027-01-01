@@ -452,6 +452,7 @@ impl Forks {
                     breakpoints: vec![],
                     functions: vec![],
                     exception_filters: None,
+                    exception_conditions: Default::default(),
                 };
                 launcher.own_start(&mut start);
                 fork::watch(Watched {
@@ -768,6 +769,7 @@ impl Forks {
             breakpoints: vec![],
             functions: vec![],
             exception_filters: None,
+            exception_conditions: Default::default(),
         };
         launcher.own_start(&mut start);
         let out = fork::drive(Drive {

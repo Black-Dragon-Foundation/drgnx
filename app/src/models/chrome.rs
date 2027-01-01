@@ -21,6 +21,8 @@ tafl::model! {
         /// The list of projects is open under the name.
         pub listing: bool,
         pub needs_you: u64,
+        /// A debugged program is stopped: the chip that says so.
+        pub paused: bool,
         pub agents: u64,
         pub maximised: bool,
         /// The palette is open: the search icon shows that its card is there.
@@ -45,6 +47,8 @@ tafl::model! {
         pub warnings: u64,
         pub tests: String,
         pub jobs: u64,
+        /// The debug session's name and state; empty: none runs.
+        pub debug: String,
         /// The cards that wait for the user's answer.
         pub cards: u64,
         /// `Languages 4 of 9` while they are installed, `7 languages wait` after a failure; empty: none goes on.

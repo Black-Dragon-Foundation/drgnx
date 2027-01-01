@@ -188,6 +188,7 @@ async fn run(
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     let launcher = Arc::new(Blocked::new(
         plan,

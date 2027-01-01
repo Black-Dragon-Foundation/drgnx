@@ -471,6 +471,7 @@ params! {
     DebugWriteMemory(debug::DebugWriteMemory),
     DebugBreakpoints(debug::DebugBreakpoints),
     DebugRunToCursor(debug::DebugRunToCursor),
+    DebugDataBreakpoint(debug::DebugDataBreakpoint),
     DebugFork(debug_fork::DebugFork),
     DebugForkRun(debug_fork::DebugForkId),
     DebugForkDrop(debug_fork::DebugForkId),

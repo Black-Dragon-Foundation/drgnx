@@ -459,6 +459,7 @@ async fn scenario(b2: &saman::Blocking, s: Scn) -> Value {
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     let tap = Arc::new(Tap {
         inner: launcher(s.id, &s.found, &s.dir, &s.env),
@@ -722,6 +723,7 @@ async fn attach(
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     let tap = Arc::new(Tap {
         inner: launcher(id, &found, dir, &[]),
@@ -1101,6 +1103,7 @@ async fn probes(
             breakpoints: vec![],
             functions: vec![],
             exception_filters: None,
+            exception_conditions: Default::default(),
         };
         let tap = Arc::new(Tap {
             inner: launcher(id, &found, dir, env),
@@ -1290,6 +1293,7 @@ async fn breaks_on_value_change(b: &saman::Blocking, id: &'static str, found: Fo
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     let tap = Arc::new(Tap {
         inner: launcher(id, &found, &dir, &[]),
@@ -1383,6 +1387,7 @@ fn debugpy_hot_reloads_a_saved_function() {
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     d.start(1, &root, start, launcher("debugpy", &python(), &dir, &[]))
         .await
@@ -1450,6 +1455,7 @@ async fn heap_graph(
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     d.start(1, &root, start, launcher(id, &found, dir, env))
         .await
@@ -1661,6 +1667,7 @@ fn js_debug_detach_leaves_no_hidden_map() {
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     let sid = d
         .start(
@@ -1756,6 +1763,7 @@ fn an_open_heap_graph_follows_the_stops() {
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     d.start(1, &root, start, launcher("debugpy", &python(), &dir, &[]))
         .await
@@ -1852,6 +1860,7 @@ fn a_frames_locals_are_a_heap_graph() {
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     d.start(1, &root, start, launcher("debugpy", &python(), &dir, &[]))
         .await
@@ -2005,6 +2014,7 @@ fn java_breaks_steps_and_inspects_through_jdtls() {
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     let t0 = crate::clock::now();
     let sid_root = d
@@ -2181,6 +2191,7 @@ fn csharp_breaks_steps_and_inspects_through_netcoredbg() {
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     let t0 = crate::clock::now();
     let sid_root = d

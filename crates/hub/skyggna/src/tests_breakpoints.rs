@@ -1,6 +1,8 @@
 //! The breakpoint store, without sessions: operations by id, what the adapters made of them, persistence.
 
-use super::breakpoints::{Change, Col, DataBp, InstrOp, Op, Store, chars_of, col_of, fit};
+use super::breakpoints::{
+    Change, Col, DataBp, InstrOp, Op, Store, chars_of, col_of, exception_args, fit,
+};
 use serde_json::{Value, json};
 
 fn add(path: &str, line: u32) -> Op {
@@ -406,6 +408,33 @@ fn exception_filters_default_from_the_adapter_and_are_remembered_per_type() {
         s.set_filters("debugpy", vec![]);
         assert!(s.filters("debugpy", &caps).is_empty());
         assert_eq!(s.filters("go", &caps), vec!["uncaught".to_owned()]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_exception_filter_with_a_condition_goes_as_an_option_where_the_adapter_takes_one() {
+    saman::entry(|b| {
+        let mut caps = json!({"supportsExceptionFilterOptions": true, "exceptionBreakpointFilters": [
+            {"filter": "raised", "supportsCondition": true},
+            {"filter": "uncaught"}]});
+        let on = vec!["raised".to_owned(), "uncaught".to_owned()];
+        let mut s = Store::open(b, None);
+        s.set_filter_condition("debugpy", "raised", "n > 2");
+        s.set_filter_condition("debugpy", "uncaught", "n > 2");
+        let conditions = s.filter_conditions("debugpy");
+        assert_eq!(
+            exception_args(&on, &conditions, &caps),
+            json!({"filters": ["uncaught"],
+                   "filterOptions": [{"filterId": "raised", "condition": "n > 2"}]}),
+        );
+        caps["supportsExceptionFilterOptions"] = json!(false);
+        assert_eq!(
+            exception_args(&on, &conditions, &caps),
+            json!({"filters": on}),
+        );
+        s.set_filter_condition("debugpy", "raised", "");
+        assert_eq!(s.filter_conditions("debugpy").len(), 1);
     })
     .unwrap();
 }

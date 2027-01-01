@@ -510,6 +510,7 @@ fn a_run_is_recorded_against_the_files_that_ran() {
             breakpoints: vec![],
             functions: vec![],
             exception_filters: None,
+            exception_conditions: Default::default(),
         };
         let launch = Launch {
             config_hash: Some("abc".into()),
@@ -704,6 +705,7 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
             breakpoints: vec![],
             functions: vec![],
             exception_filters: None,
+            exception_conditions: Default::default(),
         };
         let launch = Launch {
             start: json!({"root": root, "config": "launch:0"}),

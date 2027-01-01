@@ -65,11 +65,12 @@ impl mynd::Present for DebugRow {
                     row.more,
                     memory,
                     points,
+                    row.kind == "filter" && row.open,
                 )
             },
-            move |ui, (kind, depth, current, more, memory, points)| {
+            move |ui, (kind, depth, current, more, memory, points, conditional)| {
                 let (depth, current, more, memory) = (*depth, *current, *more, *memory);
-                let points = *points;
+                let (points, conditional) = (*points, *conditional);
                 let kind = kind.clone();
                 ui.tree_row(move |ui| match kind.as_str() {
                     "section" => {
@@ -107,6 +108,15 @@ impl mynd::Present for DebugRow {
                         ui.spacer();
                         if memory {
                             action(ui, "layers", "Read its memory", "debug.memory-row", row);
+                        }
+                        if kind == "var" {
+                            action(
+                                ui,
+                                "eye",
+                                "Break when this value changes",
+                                "debug.watch-change-row",
+                                row,
+                            );
                         }
                         // a scope's locals, or a local by its name
                         if kind == "scope" || (depth == 1 && more) {
@@ -170,6 +180,13 @@ impl mynd::Present for DebugRow {
                             .width(Lp(size::CHEVRON))
                             .colour(T::Error);
                         ui.text(move |r| row.get(r).name).cut();
+                        if conditional {
+                            ui.text(move |r| row.get(r).value)
+                                .style(mynd::Style::Small)
+                                .cut();
+                            ui.spacer();
+                            action(ui, "pencil", "Condition", "debug.edit-row", row);
+                        }
                     }
                     "fn" => {
                         ui.icon(|_| mynd::Icon("square-function"))
@@ -180,7 +197,29 @@ impl mynd::Present for DebugRow {
                             .style(mynd::Style::Small)
                             .cut();
                         ui.spacer();
+                        action(ui, "pencil", "Condition", "debug.edit-row", row);
                         action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
+                    }
+                    "data" => {
+                        ui.icon(|_| mynd::Icon("eye"))
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Error);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
+                        ui.spacer();
+                        action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
+                    }
+                    "session" => {
+                        ui.icon(move |_| mynd::Icon(if current { "circle-dot" } else { "circle" }))
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Ok);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.spacer();
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                     }
                     "choice" | "process" => {
                         ui.tree_lead(|_| 1, |_| 0);
@@ -257,6 +296,7 @@ impl mynd::Present for DebugRow {
             .add("debug.code-row")
             .add("debug.edit-row")
             .add("debug.enable-row")
+            .add("debug.watch-change-row")
             .add("debug.breakpoints-toggle-all")
             .add("debug.breakpoints-remove-all")
             .add("debug.remove-row");
@@ -268,6 +308,11 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
     ui.view_head(move |ui| {
         ui.view_title(|_| "Run and Debug".to_owned());
         ui.spacer();
+        ui.icon_button(
+            mynd::Icon("file-cog"),
+            "Open launch.json",
+            "debug.open-launch-json",
+        );
         ui.switch(
             move |r| h.get(r).state,
             |ui, state| {
@@ -278,11 +323,15 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
         );
     });
     ui.switch(
-        move |r| h.get(r).state,
-        |ui, state| {
+        move |r| {
+            let head = h.get(r);
+            (head.state.clone(), head.attach, head.reload)
+        },
+        |ui, (state, attach, reload)| {
             if state.is_empty() {
                 return;
             }
+            let (attach, reload) = (*attach, *reload);
             let stopped = state == "stopped";
             ui.row(move |ui| {
                 if stopped {
@@ -302,7 +351,19 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
                     ui.icon_button(mynd::Icon("pause"), "Pause", "debug.pause");
                 }
                 ui.icon_button(mynd::Icon("rotate-ccw"), "Restart", "debug.restart");
-                ui.icon_button(mynd::Icon("square"), "Stop", "debug.stop");
+                if stopped && reload {
+                    ui.icon_button(mynd::Icon("refresh-cw"), "Hot reload", "debug.hot-reload");
+                }
+                if attach {
+                    ui.icon_button(mynd::Icon("unplug"), "Disconnect", "debug.disconnect");
+                    ui.icon_button(
+                        mynd::Icon("square"),
+                        "Stop and end the program",
+                        "debug.stop-and-kill",
+                    );
+                } else {
+                    ui.icon_button(mynd::Icon("square"), "Stop", "debug.stop");
+                }
             })
             .pad(Pad::xy(size::S2, 0.0))
             .gap(Lp(size::TREE_GAP))
@@ -395,17 +456,22 @@ fn editing(ui: &mut mynd::Ui, h: Obj<Head>, fields: Fields) {
         "Condition: stop only when this is true",
         "debug-condition",
     );
-    field(
-        ui,
-        fields.hit,
-        "Hit count: stop only after, as the adapter reads it (> 5)",
-        "debug-hit",
-    );
-    field(
-        ui,
-        fields.log,
-        "Log message: print this and do not stop",
-        "debug-log",
+    ui.when(
+        move |r| !h.get(r).condition_only,
+        move |ui| {
+            field(
+                ui,
+                fields.hit,
+                "Hit count: stop only after, as the adapter reads it (> 5)",
+                "debug-hit",
+            );
+            field(
+                ui,
+                fields.log,
+                "Log message: print this and do not stop",
+                "debug-log",
+            );
+        },
     );
     ui.row(|ui| {
         ui.command_button("debug.bp-save").primary().small();

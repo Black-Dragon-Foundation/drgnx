@@ -128,6 +128,9 @@ async fn state(front: &dyn Host, p: w::DebugStateOf) -> Result<w::DebugStateList
         let on = d
             .filters_on(&p.root, &s.adapter, &s.caps)
             .map_err(|e| error(e.into()))?;
+        let conditions = d
+            .filter_conditions(&p.root, &s.adapter)
+            .map_err(|e| error(e.into()))?;
         for f in offered.iter().take(32) {
             let filter = text(f, "filter");
             filters.push(w::DebugExceptionFilter {
@@ -136,6 +139,8 @@ async fn state(front: &dyn Host, p: w::DebugStateOf) -> Result<w::DebugStateList
                     .filter(|l| !l.is_empty())
                     .unwrap_or_else(|| filter.clone()),
                 on: on.contains(&filter),
+                condition: conditions.get(&filter).cloned(),
+                takes_condition: crate::breakpoints::takes_condition(&s.caps, &filter),
                 filter,
             });
         }
@@ -158,6 +163,7 @@ async fn state(front: &dyn Host, p: w::DebugStateOf) -> Result<w::DebugStateList
                 name: s.name,
                 state: s.state.to_owned(),
                 adapter: s.adapter,
+                attach: s.attach,
                 stop: s.stop.as_ref().map(stop),
             })
             .collect(),

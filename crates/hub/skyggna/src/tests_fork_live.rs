@@ -901,6 +901,7 @@ fn a_recorded_python_run_is_forked_end_to_end() {
                 breakpoints: vec![],
                 functions: vec![],
                 exception_filters: None,
+                exception_conditions: Default::default(),
             };
             let launch = super::record::Launch {
                 config_hash: Some(config_hash(&resolved)),

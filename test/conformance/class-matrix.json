@@ -132,6 +132,7 @@
   "debug/completions": ["user", "free"],
   "debug/configs": ["user", "free"],
   "debug/control": ["user", "never"],
+  "debug/data-breakpoint": ["user", "never"],
   "debug/disassemble": ["user", "free"],
   "debug/heap": ["user", "never"],
   "debug/heap/close": ["user", "never"],

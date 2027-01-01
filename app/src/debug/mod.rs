@@ -4,6 +4,7 @@
 //! a file's breakpoints changed.
 
 mod breakpoints;
+mod control;
 mod follow;
 mod inline;
 mod marks;
@@ -92,6 +93,10 @@ pub enum DebugMsg {
         got: Result<DebugEvaluated, Why>,
     },
     Console(Result<DebugConsoleLines, Why>),
+    /// A session's data breakpoints, after a change of them.
+    Data(Result<runstav::methods::debug::DebugDataBreakpoints, Why>),
+    /// What a hot reload took and left.
+    Reloaded(Result<Value, Why>),
     /// What the process picker offers.
     Processes(Result<DebugProcessList, Why>),
     /// The recorded runs.
@@ -123,9 +128,15 @@ tafl::model! {
     pub struct Head {
         /// Of the session that shows: `starting`, `running`, `stopped`, `ending`; empty: there is none.
         pub state: String,
+        /// The session is attached to a program that it did not start.
+        pub attach: bool,
+        /// The session's program can take changed functions (hot reload).
+        pub reload: bool,
         pub error: String,
         /// The breakpoint whose condition and message are typed (`file, line N`); empty: none.
         pub editing: String,
+        /// The fields are of a function breakpoint: only the condition.
+        pub condition_only: bool,
         /// What a start asks now: `trust`, `text`, `pick`, `process` or `secret`; empty: nothing.
         pub ask: String,
         pub ask_title: String,
@@ -159,6 +170,8 @@ pub(crate) struct Debugger {
     followed: std::collections::HashMap<String, follow::File>,
     /// Where the breakpoint that is typed goes, when it is not set yet (`breakpoints.rs`).
     new_at: Option<(String, u32)>,
+    /// The next start runs without debugging.
+    quiet: bool,
     configs: Configs,
 }
 
@@ -209,7 +222,13 @@ impl Debugger {
                 .session()
                 .map(|s| s.state.clone())
                 .unwrap_or_default(),
+            attach: self.data.session().is_some_and(|s| s.attach),
+            reload: self.data.session().is_some_and(|s| s.adapter == "debugpy"),
             error: self.error.clone(),
+            condition_only: matches!(
+                self.editing,
+                Some((breakpoints::FUNCTION | breakpoints::FILTER, _))
+            ),
             editing: self
                 .editing
                 .as_ref()
@@ -282,9 +301,14 @@ impl App {
             unbound: std::collections::HashSet::new(),
             followed: std::collections::HashMap::new(),
             new_at: None,
+            quiet: false,
             configs: Configs::Unread,
         });
         self.debugger.insert(root.clone(), debugger);
+        if let Some(d) = self.debugger.get_mut(&root) {
+            // closed until it is opened: a second start while a program runs
+            d.data.folded.insert("start-more".to_owned());
+        }
         self.install_debugger();
         // the breakpoints and the sessions: the gutter and the keys need them with the view closed
         self.debug_state(&root);
@@ -590,6 +614,12 @@ impl App {
                     self.command_failed_in(*os, id, &why);
                 }
             }
+            DebugMsg::Data(Ok(list)) => d.data.note_data(list),
+            DebugMsg::Reloaded(Ok(answer)) => {
+                for line in control::reloaded(answer) {
+                    d.data.say(line);
+                }
+            }
             DebugMsg::Code { .. } | DebugMsg::Event { .. } => {}
             DebugMsg::State(Err(e))
             | DebugMsg::Started(Err(e))
@@ -601,7 +631,9 @@ impl App {
             | DebugMsg::Installed(Err(e))
             | DebugMsg::Runs(Err(e))
             | DebugMsg::RunStops { got: Err(e), .. }
-            | DebugMsg::Console(Err(e)) => d.error.clone_from(&e.1),
+            | DebugMsg::Console(Err(e))
+            | DebugMsg::Data(Err(e))
+            | DebugMsg::Reloaded(Err(e)) => d.error.clone_from(&e.1),
         }
         if asks {
             self.debug_asks(root);
@@ -669,6 +701,10 @@ impl App {
                 }
             }
             "debug-frame" => {
+                // a new stop shows, whatever session was picked
+                for d in self.debugger.values_mut() {
+                    d.data.picked.clear();
+                }
                 let path = data["path"].as_str().filter(|_| data["open"] == true);
                 let line = data["line"].as_u64();
                 if let (Some(path), Some(line)) = (path, line) {
@@ -899,7 +935,10 @@ impl App {
             .or_else(|| d.data.configs.first().map(|c| c.id.clone()))
             .ok_or_else(|| villa::Error::invalid("This project has no configuration to run."))?;
         d.error = String::new();
-        d.data.console.clear();
+        // a session that runs keeps its console
+        if d.data.session().is_none() {
+            d.data.console.clear();
+        }
         d.data.asking = None;
         // the editor has tabs: the tasks of the start run in terminals it shows
         let mut params = d.params(json!({ "config": id, "terminal": true }));
@@ -909,6 +948,9 @@ impl App {
         }
         if let Some(language) = language {
             params["language"] = json!(language);
+        }
+        if std::mem::take(&mut d.quiet) {
+            params["no_debug"] = json!(true);
         }
         d.pending = Some(params);
         self.debug_send_start(&root);
@@ -991,7 +1033,8 @@ impl App {
                 "No project is open: there is nothing to debug.",
             ));
         };
-        if let Some(done) = self.breakpoint_command(os, &root, id) {
+        let done = self.breakpoint_command(os, &root, id);
+        if let Some(done) = done.or_else(|| self.control_command(os, &root, id)) {
             done?;
             self.sync_debugger(&root);
             return Ok(self.all_dirty());
@@ -1158,8 +1201,17 @@ impl App {
         let done = match (id, row) {
             ("debug.open-row", Some(row)) => self.debug_open_row(os, row),
             ("debug.remove-row", Some(row)) => self.debug_remove_row(os, row),
+            ("debug.edit-row", Some(row)) if row.kind == "fn" => self.debug_edit_function(os, row),
+            ("debug.edit-row", Some(row)) if row.kind == "filter" => {
+                self.debug_edit_filter(os, row)
+            }
             ("debug.edit-row", Some(row)) => self.debug_edit_row(os, row),
             ("debug.enable-row", Some(row)) => self.debug_enable_row(os, row),
+            ("debug.open-row", Some(row)) if row.kind == "session" => {
+                self.debug_pick_session(os, row)
+            }
+            ("debug.watch-change-row", Some(row)) => self.debug_watch_change(os, row),
+            ("debug.remove-row", Some(row)) if row.kind == "data" => self.debug_drop_data(os, row),
             ("debug.heap-row", Some(row)) => self.debug_graph_row(os, row),
             ("debug.pin-row", Some(row)) => self.debug_pin(os, row),
             ("debug.install-row", Some(row)) => self.debug_install(os, row),
@@ -1426,6 +1478,32 @@ macro_rules! debug_command {
     };
 }
 
+debug_command!(
+    "debug.run-without-debugging",
+    "Debug: run without debugging",
+    "Start the program and do not stop at breakpoints."
+);
+debug_command!(
+    "debug.disconnect",
+    "Debug: disconnect",
+    "Leave the attached program running and end the session."
+);
+debug_command!(
+    "debug.stop-and-kill",
+    "Debug: stop and end the program",
+    "End the session and the attached program."
+);
+debug_command!(
+    "debug.hot-reload",
+    "Debug: hot reload this file",
+    "Give the stopped Python program the saved functions of the file."
+);
+debug_command!(
+    "debug.open-launch-json",
+    "Debug: open launch.json",
+    "Open the run configurations of the project; make the file when there is none."
+);
+debug_command!(key "debug.watch-change-row", "Debug: break on value change", "Stop when the variable of the row changes.");
 debug_command!(key "debug.enable-row", "Debug: turn the breakpoint", "Turn the breakpoint of the row off or on.");
 debug_command!(
     "debug.breakpoint-enable",

@@ -221,6 +221,9 @@ struct Data {
     /// The exception filters chosen, per adapter type.
     #[serde(default)]
     filters: BTreeMap<String, Vec<String>>,
+    /// Their conditions, per adapter type and filter.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    conditions: BTreeMap<String, BTreeMap<String, String>>,
     /// The Run and Debug view's watch expressions, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     watches: Vec<String>,
@@ -299,6 +302,37 @@ pub fn default_filters(caps: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Whether an adapter with CAPS takes a condition for its exception filter FILTER.
+pub fn takes_condition(caps: &Value, filter: &str) -> bool {
+    caps["supportsExceptionFilterOptions"] == true
+        && caps["exceptionBreakpointFilters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|f| f["filter"] == filter && f["supportsCondition"] == true)
+}
+
+/// `setExceptionBreakpoints`' arguments for the FILTERS that are on. A filter that has a condition, where the adapter
+/// (CAPS) takes one for it, goes in `filterOptions` and not in `filters`: the adapter adds the two up.
+pub fn exception_args(
+    filters: &[String],
+    conditions: &BTreeMap<String, String>,
+    caps: &Value,
+) -> Value {
+    let (mut plain, mut options) = (vec![], vec![]);
+    for id in filters {
+        match conditions.get(id).filter(|_| takes_condition(caps, id)) {
+            Some(c) => options.push(json!({"filterId": id, "condition": c})),
+            None => plain.push(id),
+        }
+    }
+    let mut args = json!({ "filters": plain });
+    if !options.is_empty() {
+        args["filterOptions"] = Value::Array(options);
+    }
+    args
 }
 
 /// The `SourceBreakpoint` fields that need a capability, and the name the editor shows for each.
@@ -1141,6 +1175,23 @@ impl Store {
     /// The exception filters chosen for adapters of type TY, if any were.
     pub fn chosen_filters(&self, ty: &str) -> Option<Vec<String>> {
         self.data.filters.get(ty).cloned()
+    }
+
+    /// The conditions of the exception filters of adapters of type TY, by filter.
+    pub fn filter_conditions(&self, ty: &str) -> BTreeMap<String, String> {
+        self.data.conditions.get(ty).cloned().unwrap_or_default()
+    }
+
+    /// FILTER of adapters of type TY stops only where CONDITION is true; an empty one clears it.
+    pub fn set_filter_condition(&mut self, ty: &str, filter: &str, condition: &str) {
+        let of = self.data.conditions.entry(ty.to_owned()).or_default();
+        if condition.is_empty() {
+            of.remove(filter);
+        } else {
+            of.insert(filter.to_owned(), condition.to_owned());
+        }
+        self.data.conditions.retain(|_, of| !of.is_empty());
+        self.save();
     }
 
     /// The paths SESSION was sent breakpoints for.

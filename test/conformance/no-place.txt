@@ -22,6 +22,7 @@ debug/bisect/cancel
 debug/bisect/narrow
 debug/breakpoints
 debug/control
+debug/data-breakpoint
 debug/fork
 debug/fork/drop
 debug/fork/run

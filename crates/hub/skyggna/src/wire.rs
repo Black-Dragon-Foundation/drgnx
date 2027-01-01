@@ -12,10 +12,11 @@ use runstav::methods::Params;
 use runstav::methods::debug::{
     BreakpointLocation, CompletionTarget, DebugBreakpointLocations, DebugBreakpointLocationsList,
     DebugBreakpointOp, DebugBreakpoints, DebugBreakpointsView, DebugCompletionList,
-    DebugCompletions, DebugConfig, DebugConfigList, DebugConfigs, DebugControl, DebugDisassemble,
-    DebugDisassembly, DebugFileError, DebugHotReload, DebugHotReloaded, DebugInstall, DebugMemory,
-    DebugMemoryWritten, DebugMissing, DebugReadMemory, DebugRunToCursor, DebugSelect, DebugSource,
-    DebugSourceText, DebugStart, DebugStarted, DebugWriteMemory, DisassembledInstruction,
+    DebugCompletions, DebugConfig, DebugConfigList, DebugConfigs, DebugControl,
+    DebugDataBreakpoint, DebugDataBreakpoints, DebugDisassemble, DebugDisassembly, DebugFileError,
+    DebugHotReload, DebugHotReloaded, DebugInstall, DebugMemory, DebugMemoryWritten, DebugMissing,
+    DebugReadMemory, DebugRunToCursor, DebugSelect, DebugSource, DebugSourceText, DebugStart,
+    DebugStarted, DebugWriteMemory, DisassembledInstruction,
 };
 use runstav::types::JsonObject;
 use runstav::wire::{Error, ErrorCode};
@@ -638,6 +639,7 @@ async fn start(front: &dyn Host, caller: &Caller, p: DebugStart) -> Result<Debug
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     // the run keeps the start as sent, without the answers to its inputs
     let mut sent = json!(p);
@@ -951,8 +953,13 @@ async fn breakpoints(
         Some("filter") => {
             if let Some(o) = p.op.take() {
                 let (adapter, name) = (o.adapter.unwrap_or_default(), o.name.unwrap_or_default());
-                d.set_filter(&p.root, &adapter, &name, o.enabled.unwrap_or(true))
-                    .await;
+                if let Some(c) = &o.condition {
+                    d.set_filter_condition(&p.root, &adapter, &name, c).await;
+                }
+                // a condition alone leaves the filter on or off as it is
+                if let Some(on) = o.enabled.or(o.condition.is_none().then_some(true)) {
+                    d.set_filter(&p.root, &adapter, &name, on).await;
+                }
             }
         }
         Some("enable-all") => {
@@ -1243,6 +1250,36 @@ async fn breakpoint_locations(
     Ok(DebugBreakpointLocationsList { locations })
 }
 
+/// `debug/data-breakpoint`: a session's data breakpoints (stop when a value changes): `add` watches variable NAME of
+/// the container REFERENCE.
+async fn data_breakpoint(
+    front: &dyn Host,
+    p: DebugDataBreakpoint,
+) -> Result<DebugDataBreakpoints, Error> {
+    let d = front.debug().debug().map_err(err)?;
+    let session = p.session.unwrap_or_default();
+    let breakpoints = match p.op.as_str() {
+        "add" => {
+            let (reference, name) = p
+                .reference
+                .zip(p.name)
+                .ok_or_else(|| err("no variable to watch"))?;
+            d.add_data_breakpoint(&session, reference, &name, p.access_type)
+                .await
+        }
+        "remove" => {
+            d.remove_data_breakpoint(&session, p.data_id.as_deref().unwrap_or_default())
+                .await
+        }
+        _ => d.data_breakpoints(&session),
+    }
+    .map_err(err)?;
+    Ok(DebugDataBreakpoints {
+        session,
+        breakpoints,
+    })
+}
+
 async fn run_to_cursor(front: &dyn Host, p: DebugRunToCursor) -> Result<bool, Error> {
     front
         .debug()
@@ -1314,6 +1351,7 @@ pub async fn serve(
         Params::DebugWriteMemory(p) => answer(write_memory(front, p).await),
         Params::DebugBreakpoints(p) => answer(breakpoints(front, p).await),
         Params::DebugRunToCursor(p) => answer(run_to_cursor(front, p).await),
+        Params::DebugDataBreakpoint(p) => answer(data_breakpoint(front, p).await),
         other => return Err(Box::new(other)),
     })
 }

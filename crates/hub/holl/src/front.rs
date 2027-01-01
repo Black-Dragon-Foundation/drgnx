@@ -1756,7 +1756,8 @@ impl Front {
             | Params::DebugReadMemory(_)
             | Params::DebugWriteMemory(_)
             | Params::DebugBreakpoints(_)
-            | Params::DebugRunToCursor(_)) => arm!(
+            | Params::DebugRunToCursor(_)
+            | Params::DebugDataBreakpoint(_)) => arm!(
                 crate::debug::wire::serve(self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))

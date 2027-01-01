@@ -132,6 +132,7 @@ fn start() -> Start {
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     }
 }
 

@@ -1014,6 +1014,7 @@ impl App {
                     String::new()
                 },
                 needs_you: attention,
+                paused: self.debug_paused(os),
                 agents: self.agents_running(),
                 listing: self.projects.at == Some(os),
                 searching: self.palette.at == Some(os),
@@ -1025,6 +1026,7 @@ impl App {
                 ahead: on.ahead.into(),
                 behind: on.behind.into(),
                 cards: self.cards_waiting(),
+                debug: self.debug_words(os),
                 changes: if empty { 0 } else { self.scm_changes(os) },
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),

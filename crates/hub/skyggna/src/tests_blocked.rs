@@ -253,6 +253,7 @@ fn a_blocks_session_starts_with_the_plans_request_not_the_launch() {
         breakpoints: vec![],
         functions: vec![],
         exception_filters: None,
+        exception_conditions: Default::default(),
     };
     l.own_start(&mut s);
     assert_eq!(s.request, Request::Attach);

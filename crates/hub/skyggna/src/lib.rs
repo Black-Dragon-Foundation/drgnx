@@ -362,6 +362,8 @@ pub struct Snap {
     pub stop: Option<Stop>,
     pub caps: Value,
     pub adapter: String,
+    /// The session is attached to a program that it did not start.
+    pub attach: bool,
 }
 
 /// What [`Debug::on_state`] calls.
@@ -823,6 +825,7 @@ impl Debug {
                 stop: e.stop.clone(),
                 caps: e.caps.clone(),
                 adapter: e.start.adapter_id.clone(),
+                attach: e.start.request == session::Request::Attach,
             })
             .collect()
     }
@@ -870,30 +873,66 @@ impl Debug {
         Ok(())
     }
 
+    /// The conditions of the exception filters of adapters of type ADAPTER in ROOT, by filter.
+    pub fn filter_conditions(
+        &self,
+        root: &str,
+        adapter: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, Loading> {
+        self.store(root, |s| s.filter_conditions(adapter))
+    }
+
     /// The exception filter FILTER of adapters of type ADAPTER in ROOT turned ON or off: kept for the type, and sent
     /// to its sessions at once.
     pub async fn set_filter(&self, root: &str, adapter: &str, filter: &str, on: bool) {
-        let caps = self
-            .snapshot(root)
-            .into_iter()
-            .find(|s| s.adapter == adapter)
-            .map(|s| s.caps)
-            .unwrap_or(Value::Null);
-        let mut list = self.store_on(root, |s| s.filters(adapter, &caps)).await;
+        let mut list = self.filters_now(root, adapter).await;
         list.retain(|f| f != filter);
         if on {
             list.push(filter.to_owned());
         }
         self.store_on(root, |s| s.set_filters(adapter, list.clone()))
             .await;
+        self.send_filters(root, adapter, &list).await;
+    }
+
+    /// FILTER of adapters of type ADAPTER in ROOT stops only where CONDITION is true (empty: always): kept for the
+    /// type, and sent to its sessions at once.
+    pub async fn set_filter_condition(
+        &self,
+        root: &str,
+        adapter: &str,
+        filter: &str,
+        condition: &str,
+    ) {
+        self.store_on(root, |s| {
+            s.set_filter_condition(adapter, filter, condition);
+        })
+        .await;
+        let list = self.filters_now(root, adapter).await;
+        self.send_filters(root, adapter, &list).await;
+    }
+
+    /// The exception filters on for adapters of type ADAPTER in ROOT, with a running one's defaults.
+    async fn filters_now(&self, root: &str, adapter: &str) -> Vec<String> {
+        let caps = self
+            .snapshot(root)
+            .into_iter()
+            .find(|s| s.adapter == adapter)
+            .map(|s| s.caps)
+            .unwrap_or(Value::Null);
+        self.store_on(root, |s| s.filters(adapter, &caps)).await
+    }
+
+    /// The sessions of ROOT with an adapter of type ADAPTER get the filters LIST.
+    async fn send_filters(&self, root: &str, adapter: &str, list: &[String]) {
+        let conditions = self.store_on(root, |s| s.filter_conditions(adapter)).await;
         for snap in self.snapshot(root) {
             if snap.adapter != adapter {
                 continue;
             }
+            let args = breakpoints::exception_args(list, &conditions, &snap.caps);
             if let Some(h) = self.handle(&snap.id)
-                && let Err(e) = h
-                    .request("setExceptionBreakpoints", json!({"filters": list}))
-                    .await
+                && let Err(e) = h.request("setExceptionBreakpoints", args).await
             {
                 tracing::debug!(target: "drgnx::debug", "setExceptionBreakpoints: {e}");
             }
@@ -1407,6 +1446,7 @@ impl Debug {
                 .collect();
             start.functions = s.functions();
             start.exception_filters = s.chosen_filters(&start.adapter_id);
+            start.exception_conditions = s.filter_conditions(&start.adapter_id);
         })
         .await;
     }

@@ -2,7 +2,8 @@
 //! same rows, and the work is one pass over the data.
 
 use runstav::methods::debug::{
-    DebugChild, DebugConfig, DebugExceptionFilter, DebugFunctionPoint, DebugProcess, DebugSession,
+    DebugChild, DebugConfig, DebugDataBreakpoints, DebugExceptionFilter, DebugFunctionPoint,
+    DebugProcess, DebugSession,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,6 +148,10 @@ pub struct Data {
     pub filters: Vec<DebugExceptionFilter>,
     /// What the adapter of a running session said of a breakpoint, by its id.
     pub said: BTreeMap<u64, String>,
+    /// The data breakpoints of a session: its id, and the id and the words of each.
+    pub on_change: (String, Vec<(String, String)>),
+    /// The session that the user picked among several; empty: the first stopped one.
+    pub picked: String,
     /// The recorded runs of the project, newest first, as `debug/runs/list` gave them.
     pub runs: Vec<Value>,
     /// The run whose stops show, and the stops.
@@ -158,8 +163,16 @@ pub struct Data {
 impl Data {
     /// The session the view shows: the first stopped one, else the first.
     pub fn session(&self) -> Option<&DebugSession> {
-        let stopped = self.sessions.iter().find(|s| s.stop.is_some());
-        stopped.or_else(|| self.sessions.first())
+        let picked = self.sessions.iter().find(|s| s.id == self.picked);
+        let stopped = || self.sessions.iter().find(|s| s.stop.is_some());
+        picked.or_else(stopped).or_else(|| self.sessions.first())
+    }
+
+    pub fn note_data(&mut self, list: &DebugDataBreakpoints) {
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let held = list.breakpoints.iter();
+        let held = held.map(|b| (text(&b["data_id"]), text(&b["description"])));
+        self.on_change = (list.session.clone(), held.collect());
     }
 
     pub fn say(&mut self, line: String) {
@@ -296,7 +309,20 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
     }
     let mut out = Vec::new();
     let session = data.session();
-    if session.is_none() && section(data, &mut out, "configs", "Configurations") {
+    if data.sessions.len() > 1 && section(data, &mut out, "sessions", "Sessions") {
+        for s in &data.sessions {
+            let mut r = row("session", &s.id, &s.name);
+            r.path = s.id.clone();
+            r.value = s.state.clone();
+            r.current = session.is_some_and(|x| x.id == s.id);
+            out.push(r);
+        }
+    }
+    let (configs, title) = match session {
+        None => ("configs", "Configurations"),
+        Some(_) => ("start-more", "Start another"),
+    };
+    if section(data, &mut out, configs, title) {
         for c in &data.configs {
             let mut r = row("config", &c.id, &c.name);
             r.path = c.id.clone();
@@ -369,7 +395,18 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             let mut r = row("filter", (&f.adapter, &f.filter), &f.label);
             r.num = i64::try_from(i).unwrap_or(0);
             r.current = f.on;
+            r.open = f.takes_condition;
+            r.value = f.condition.clone().unwrap_or_default();
             out.push(r);
+        }
+        let (of, on_change) = &data.on_change;
+        if session.is_some_and(|s| s.id == *of) {
+            for (id, words) in on_change {
+                let mut r = row("data", id, words);
+                r.path = id.clone();
+                r.value = "stops when it changes".to_owned();
+                out.push(r);
+            }
         }
         for (i, f) in data.functions.iter().enumerate() {
             let mut r = row("fn", &f.name, &f.name);

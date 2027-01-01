@@ -119,6 +119,7 @@ fn output_goes_in_batches_and_the_rest_at_the_end() {
             breakpoints: vec![],
             functions: vec![],
             exception_filters: None,
+            exception_conditions: Default::default(),
         };
         let id = d.start(7, "/p", start, m.clone()).await.unwrap();
         let t0 = crate::clock::now();
