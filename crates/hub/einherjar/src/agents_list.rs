@@ -255,7 +255,9 @@ fn row_life(life: &Life, last_lines: usize) -> RowLife {
         Life::LaunchFailed { why, .. } => RowLife::DidNotStart {
             why: redact(&match why {
                 life::LaunchFail::ProfileGone { name } => format!("no agent profile {name:?}"),
-                life::LaunchFail::Refused { why } => why.clone(),
+                life::LaunchFail::Refused { why } | life::LaunchFail::CopyGone { why } => {
+                    why.clone()
+                }
                 life::LaunchFail::Unrestorable { why, .. } => why.clone(),
             }),
         },
@@ -956,6 +958,17 @@ async fn erase(front: &dyn Host, sid: &str) -> Result<(), Error> {
         .map_err(internal)?
         .map_err(internal)?;
     crate::session::retire_grants(&front.writer().db, sid).await;
+    // the program's files of a conversation that went on here
+    if let Some(dirs) = front.dirs().get() {
+        let kept = dromi::kept_dir(&dirs.hub, sid);
+        crate::clock::blocking(move |b| match eitri::fs::remove_dir_all(b, &kept) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    }
     // the answers of the conversation keep no command
     let session = sid.to_owned();
     front

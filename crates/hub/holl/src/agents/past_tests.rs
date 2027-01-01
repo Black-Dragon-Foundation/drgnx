@@ -103,6 +103,127 @@ fn a_past_claude_session_resumes_through_the_mock_on_the_original() {
     })
 }
 
+/// The copy that the session SID goes on in, of the past session [`ID`].
+fn copy_of(fx: &Fx, sid: &str) -> PathBuf {
+    kept_of(fx, sid)
+        .join("claude-project")
+        .join(format!("{ID}.jsonl"))
+}
+
+/// The folder that keeps them.
+fn kept_of(fx: &Fx, sid: &str) -> PathBuf {
+    let dirs = stjorn::host::Host::dirs(&*fx.front).get().unwrap();
+    dirs.hub.join("agent-files").join(sid)
+}
+
+/// Until the mock got METHOD N times.
+async fn mock_got(fx: &Fx, method: &str, n: usize) {
+    let log = fx.dir.path().join("a.log");
+    let word = format!("\"{method}\"");
+    let got = crate::clock::blocking(move |b| {
+        skuld::wait_until(&format!("{n} of {word}"), 30, || {
+            let log = eitri::fs::read_to_string(b, &log).unwrap_or_default();
+            (log.matches(&word).count() >= n).then_some(())
+        })
+    })
+    .await;
+    assert!(got.is_ok(), "{got:?}");
+}
+
+/// A session that went on in a copy closes, and a job wakes it: what was written in the copy is still there. The
+/// original is copied one time.
+#[test]
+fn a_wake_keeps_what_was_written_in_the_copy() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        past_session(&fx).await;
+        let done = resume(
+            &*fx.front,
+            &user(),
+            resume_of(PastRoute::Copy, "mock-claude"),
+        )
+        .await
+        .expect("it goes on");
+        let agents = &fx.front.core.agents;
+        let copy = copy_of(&fx, &done.session);
+        let mut text = eitri::fs::read_to_string_async(&copy).await.unwrap();
+        text.push_str(&claude_lines(ID, "/", "one more turn in drgnx"));
+        eitri::fs::write_async(&copy, &text).await.unwrap();
+        agents
+            .find_process(&done.session)
+            .unwrap()
+            .close_now()
+            .await;
+        let told = fylgja::queue::Out::relayed("[job a done]".into());
+        agents
+            .wake(&fx.front, &done.session, told, "wake:a".into())
+            .await
+            .unwrap();
+        mock_got(&fx, "session/resume", 2).await;
+        mock_got(&fx, "prompt", 1).await;
+        let now = eitri::fs::read_to_string_async(&copy).await.unwrap();
+        assert!(now.contains("one more turn in drgnx"), "{now}");
+        // a hub that starts on a store without the row keeps the whole folder and drops a cut-off one
+        let rowless = kept_of(&fx, "rowless");
+        let cut = kept_of(&fx, "cut.part");
+        for dir in [&rowless, &cut] {
+            eitri::fs::create_dir_all_async(dir).await.unwrap();
+        }
+        agents.resume_all(&fx.front).await;
+        assert!(eitri::fs::present_async(&rowless).await);
+        assert!(!eitri::fs::present_async(&cut).await);
+        assert!(eitri::fs::present_async(&copy).await);
+        // and "Delete" of the conversation takes the copy away
+        agents.kill(&done.session).await.unwrap();
+        let one = serde_json::from_value(json!({"sessions": [&done.session], "count": 1})).unwrap();
+        crate::agents::agents_list::delete(&*fx.front, one)
+            .await
+            .unwrap();
+        assert!(!eitri::fs::present_async(kept_of(&fx, &done.session)).await);
+        fx.front.end_now().await;
+    })
+}
+
+/// The copy is gone (the temporary folder was cleared): the original is in the search again, and the session says so and
+/// starts no new conversation in its place.
+#[test]
+fn a_copy_that_is_gone_shows_the_original_and_starts_nothing_empty() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        past_session(&fx).await;
+        let done = resume(
+            &*fx.front,
+            &user(),
+            resume_of(PastRoute::Copy, "mock-claude"),
+        )
+        .await
+        .expect("it goes on");
+        let agents = &fx.front.core.agents;
+        agents
+            .find_process(&done.session)
+            .unwrap()
+            .close_now()
+            .await;
+        eitri::fs::remove_file_async(copy_of(&fx, &done.session))
+            .await
+            .unwrap();
+        let all: PastSearch = serde_json::from_value(json!({"query": ""})).unwrap();
+        let hits = search(&*fx.front, &user(), all).await.unwrap().hits;
+        assert_eq!(hits.len(), 1, "the original: {hits:?}");
+        let told = fylgja::queue::Out::relayed("[job a done]".into());
+        let refused = agents
+            .wake(&fx.front, &done.session, told, "wake:a".into())
+            .await
+            .expect_err("nothing starts in its place");
+        let why = refused.message;
+        assert!(why.contains("copy of this conversation is gone"), "{why}");
+        assert!(why.contains("Go on"), "{why}");
+        assert!(fx.logged("a.log", "session/new").await.is_empty());
+        assert_eq!(fx.logged("a.log", "session/resume").await.len(), 1);
+        fx.front.end_now().await;
+    })
+}
+
 /// A past session that drgnx went on with is in the search while nobody can read it elsewhere, and out of it once its own
 /// session is saved with drgnx: the page "Earlier conversations" has each conversation once.
 #[test]

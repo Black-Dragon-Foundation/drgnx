@@ -1420,9 +1420,13 @@ fn a_resume_on_a_copy_writes_only_the_jails_own_folder() {
             project.join("A.jsonl"),
             runstav::methods::past::PastRoute::Copy,
         );
-        let g = login_grants(b, &dir, &shape, &scratch, Target::LinuxBwrap)
+        // the hub makes the copy once, at the start; the launch binds it over what the scratch would show
+        let kept = crate::kept_dir(&fx.p("state/hub"), "P2");
+        crate::keep_past(b, shape.resume.as_ref().unwrap(), &kept).unwrap();
+        let mut g = login_grants(b, &dir, &shape, &scratch, Target::LinuxBwrap)
             .unwrap_or_else(|r| panic!("{r}"));
-        let own = scratch.join("claude-project");
+        crate::bind_kept(b, &kept, &dir, &shape.cwd, Target::LinuxBwrap, &mut g.binds).unwrap();
+        let own = kept.join("claude-project");
         assert_eq!(
             eitri::fs::read_to_string(b, own.join("A.jsonl")).unwrap(),
             "{\"a\":1}\n"

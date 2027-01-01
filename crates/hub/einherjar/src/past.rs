@@ -298,7 +298,7 @@ pub async fn search(f: &dyn Host, c: &Caller, p: PastSearch) -> Result<PastHits,
         .map_err(internal)?;
     // a program that drgnx ran wrote its own file too: that conversation is in drgnx's list
     let ours = match f.agent_hub().db() {
-        Some(db) => crate::session::store::own_ids(db).await.map_err(internal)?,
+        Some(db) => kept_ids(crate::session::store::own_ids(db).await.map_err(internal)?).await?,
         None => Default::default(),
     };
     let hits: Vec<PastHit> = hits
@@ -312,6 +312,47 @@ pub async fn search(f: &dyn Host, c: &Caller, p: PastSearch) -> Result<PastHits,
         next: info.next,
         remaining: info.remaining,
     })
+}
+
+/// Of the conversations of drgnx's sessions, those that drgnx has the text of: one that went on in a copy which is
+/// gone is not one, and its original is listed again.
+async fn kept_ids(ids: Vec<(String, Option<String>)>) -> Result<HashSet<String>, Error> {
+    crate::clock::blocking(move |b| {
+        ids.into_iter()
+            .filter(|(_, copy)| {
+                copy.as_ref()
+                    .is_none_or(|c| eitri::fs::present(b, PathBuf::from(c)))
+            })
+            .map(|(id, _)| id)
+            .collect()
+    })
+    .await
+    .map_err(|e| internal(format!("the copies: {e}")))
+}
+
+/// The copy that session SID goes on in, made now from the past session of G.
+async fn make_copy(kept: PathBuf, g: Grant) -> Result<PathBuf, Error> {
+    crate::clock::blocking(move |b| {
+        dromi::keep_past(b, &g, &kept).map_err(|e| e.message().to_owned())
+    })
+    .await
+    .map_err(|e| internal(format!("the copy: {e}")))?
+    .map_err(err)
+}
+
+/// Session SID's notes say which COPY it goes on in.
+async fn note_copy(f: &dyn Host, sid: &str, copy: &std::path::Path) {
+    let Some(db) = f.agent_hub().db() else {
+        return;
+    };
+    let kept = async {
+        let mut meta = crate::session::store::read_meta(db, sid).await?;
+        meta["copy"] = json!(copy.to_string_lossy());
+        crate::session::store::write_meta(db, sid, &meta).await
+    };
+    if let Err(e) = kept.await {
+        tracing::warn!(sid, "the session's copy is not noted: {e}");
+    }
 }
 
 /// The session of REF and its file, read from the index on a blocking thread.
@@ -564,19 +605,28 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
             .ok_or_else(|| err("no agent profile for that CLI: Resume in terminal"))?,
     };
     let sid = crate::session::new_sid()?;
-    f.agent_hub().put_grant(
-        &sid,
-        Grant {
-            provider,
-            root,
-            file,
-            route: p.route,
-        },
-    );
+    let grant = Grant {
+        provider,
+        root,
+        file,
+        route: p.route,
+    };
     let start: runstav::methods::agents::StartParams =
         serde_json::from_value(json!({"profile": profile, "cwd": cwd}))
             .map_err(|e| err(format!("the session's start: {e}")))?;
-    let (started, _) = crate::session::open_with(
+    let dirs = f
+        .dirs()
+        .get()
+        .ok_or_else(|| internal("the store is not open"))?;
+    let kept = dromi::kept_dir(&dirs.hub, &sid);
+    let copy = match p.route {
+        runstav::methods::past::PastRoute::Copy => {
+            Some(make_copy(kept.clone(), grant.clone()).await?)
+        }
+        runstav::methods::past::PastRoute::Original => None,
+    };
+    f.agent_hub().put_grant(&sid, grant);
+    let started = crate::session::open_with(
         f.agent_hub(),
         f,
         start,
@@ -585,10 +635,25 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
         Some(sid.clone()),
         &crate::session::Attach::Resume(session.id.clone()),
     )
-    .await
-    .inspect_err(|_| {
-        f.agent_hub().drop_grant(&sid);
-    })?;
+    .await;
+    let started = match started {
+        Ok((started, _)) => started,
+        Err(e) => {
+            f.agent_hub().drop_grant(&sid);
+            // a session that did not start keeps no copy of your conversation
+            if copy.is_some() {
+                let gone =
+                    crate::clock::blocking(move |b| eitri::fs::remove_dir_all(b, &kept)).await;
+                if let Ok(Err(e)) = gone {
+                    tracing::warn!(sid, "the copy of a start that failed stays: {e}");
+                }
+            }
+            return Err(e);
+        }
+    };
+    if let Some(copy) = &copy {
+        note_copy(f, &sid, copy).await;
+    }
     Ok(PastResumed {
         session: started.id,
         route: p.route,
