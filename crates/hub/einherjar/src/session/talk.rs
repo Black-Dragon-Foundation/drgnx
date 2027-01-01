@@ -17,7 +17,6 @@ use runstav::methods::agent_talk::{
     PageParams, Talk, TalkBlock, TalkSource, TalkTail,
 };
 use runstav::methods::agents::{Entry, EntryType};
-use runstav::methods::past::PastProvider;
 use runstav::wire::Error;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -606,7 +605,7 @@ fn read_saved(
 /// The past session ID of the CLI P: KEPT while it is what the file holds, else read now.
 async fn read_past(
     f: &dyn Host,
-    (p, id): (PastProvider, String),
+    (p, id): (crate::past::Provider, String),
     kept: Option<Arc<Saved>>,
 ) -> Result<Stored, Error> {
     let (file, cwd) = crate::past::talk_file(f, p, id).await?;

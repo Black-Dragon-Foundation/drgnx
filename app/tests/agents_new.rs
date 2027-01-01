@@ -84,7 +84,7 @@ fn saved(session: &str, title: &str, hours: u32) -> Value {
 }
 
 fn cli(id: &str, title: &str) -> Value {
-    json!({"snippet": "", "session": {"provider": "codex", "id": id, "title": title, "cwd": "/srv/other",
+    json!({"snippet": "", "session": {"program": {"word": "codex", "name": "Codex", "sign": "X"}, "id": id, "title": title, "cwd": "/srv/other",
         "updated": "2026-01-02T10:00:00Z", "turns": 3}})
 }
 
@@ -641,7 +641,8 @@ fn an_agent_cannot_open_or_delete_an_earlier_conversation(b) {
         assert!(!read.to_string().contains("the lease page"), "{read}");
     }
     let commands = ["agent.earlier", "agent.open-earlier", "agent.go-on", "agent.delete-conversation",
-        "agent.delete-yes", "agent.delete-all"];
+        "agent.delete-yes", "agent.delete-all",
+        "agent.go-on-yes"];
     for id in 0..200 {
         for command in commands {
             let args = json!({"command": command, "type": "KeptLine", "id": id});

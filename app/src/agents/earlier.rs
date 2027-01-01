@@ -13,7 +13,7 @@ use mot::Token as T;
 use mynd::kit::{Tone, size};
 use mynd::{BlockId, Dot, Icon, Obj, Pad, Role, Size, Style, Ui};
 use runstav::methods::agent_rows::{Conversation, Conversations, Deleted, RefusalData};
-use runstav::methods::past::{PastHit, PastHits, PastProvider};
+use runstav::methods::past::{PastHit, PastHits};
 use runstav::types::Cursor;
 use serde_json::{Value, json};
 use tafl::{AnyObj, Engine, List, State};
@@ -33,8 +33,41 @@ use crate::parts::plural;
 pub(super) enum Saved {
     /// One of drgnx: its session.
     Own(String),
-    /// One of another program, with the id that this one gave it.
-    Cli(PastProvider, String),
+    /// One of another program: its word, and the id that it gave the conversation.
+    Cli(String, String),
+}
+
+/// What the hub did when a conversation was to go on.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Went {
+    /// It runs in this session.
+    Session(String),
+    /// Nothing started: the user is asked first who may read it.
+    Asks(Other),
+}
+
+/// A conversation that another service would read, and the call that the yes repeats.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Other {
+    params: Value,
+    from: String,
+    pub(super) to: String,
+    profile: String,
+}
+
+impl Other {
+    /// Who wrote it, and who reads it from now on.
+    pub(super) fn says(&self) -> String {
+        let Other { from, to, .. } = self;
+        match from.is_empty() {
+            true => format!(
+                "The file does not say which service wrote this conversation. {to} will read all of it."
+            ),
+            false => {
+                format!("This conversation was written with {from}. {to} will read all of it.")
+            }
+        }
+    }
 }
 
 impl Saved {
@@ -42,8 +75,7 @@ impl Saved {
     pub(super) fn session(&self) -> String {
         match self {
             Saved::Own(id) => id.clone(),
-            Saved::Cli(PastProvider::Claude, id) => format!("claude:{id}"),
-            Saved::Cli(PastProvider::Codex, id) => format!("codex:{id}"),
+            Saved::Cli(word, id) => format!("{word}:{id}"),
         }
     }
 }
@@ -80,16 +112,12 @@ impl Kept {
 
     fn of_hit(h: &PastHit) -> Kept {
         let s = &h.session;
-        let (sign, name) = match s.provider {
-            PastProvider::Claude => ("C", "Claude"),
-            PastProvider::Codex => ("X", "Codex"),
-        };
         let at = s.updated.as_deref().or(s.started.as_deref());
         Kept {
-            saved: Saved::Cli(s.provider, s.id.clone()),
-            sign: sign.to_owned(),
+            saved: Saved::Cli(s.program.word.clone(), s.id.clone()),
+            sign: s.program.sign.clone(),
             number: 1,
-            name: name.to_owned(),
+            name: s.program.name.clone(),
             title: rows::plain(&s.title),
             at: at.and_then(stund::parse_rfc3339).unwrap_or_default() as f64,
             project: None,
@@ -1062,32 +1090,52 @@ impl App {
                 (kept.saved, folder, here)
             }
         };
-        let link = self.link.as_ref().filter(|l| l.connection().is_some());
-        let link = link.ok_or_else(|| villa::Error::unavailable(NO_HUB))?;
-        let hub = link.hub();
-        let (method, params) = match &saved {
-            Saved::Own(id) => ("agents/resume", json!({ "id": id })),
-            Saved::Cli(provider, id) => (
-                "agents/history/resume",
-                json!({ "provider": provider, "id": id, "route": "copy" }),
-            ),
-        };
-        let call = hub.call::<_, Value>(method, &params, DEADLINE);
-        let link = link.clone();
-        let pool = link.pool().clone();
         // in a tab the conversation goes on where it is
         let shows = matches!(place, Place::Dock(_));
+        let (method, params) = match &saved {
+            Saved::Own(id) => ("agents/resume", json!({ "id": id })),
+            Saved::Cli(word, id) => (
+                "agents/history/resume",
+                json!({ "program": word, "id": id }),
+            ),
+        };
+        self.call_go_on(os, method, params, (!here).then_some(folder), shows)
+    }
+
+    /// The hub is asked with METHOD and PARAMS that a conversation goes on; FOLDER and SHOWS as in [`App::goes_on`].
+    pub(super) fn call_go_on(
+        &mut self,
+        os: u64,
+        method: &'static str,
+        params: Value,
+        folder: Option<String>,
+        shows: bool,
+    ) -> villa::Result<()> {
+        let link = self.link.as_ref().filter(|l| l.connection().is_some());
+        let link = link.ok_or_else(|| villa::Error::unavailable(NO_HUB))?;
+        let call = link.hub().call::<_, Value>(method, &params, DEADLINE);
+        let link = link.clone();
+        let pool = link.pool().clone();
         pool.spawn("app:agents-go-on", async move {
-            let result = call.await.map(|v| match saved {
-                Saved::Own(id) => id,
-                Saved::Cli(..) => {
-                    let session = v.get("session").and_then(Value::as_str);
-                    session.unwrap_or_default().to_owned()
+            let result = call.await.map(|v| {
+                let text = |of: &Value, key: &str| {
+                    let text = of.get(key).and_then(Value::as_str);
+                    text.unwrap_or_default().to_owned()
+                };
+                match v.get("needs_yes").filter(|n| !n.is_null()) {
+                    Some(n) => Went::Asks(Other {
+                        from: text(n, "from"),
+                        to: text(n, "to"),
+                        profile: text(n, "profile"),
+                        params,
+                    }),
+                    None if method == "agents/resume" => Went::Session(text(&params, "id")),
+                    None => Went::Session(text(&v, "session")),
                 }
             });
             let got = Got::GoesOn {
                 os,
-                folder: (!here).then_some(folder),
+                folder,
                 shows,
                 result: Arc::new(result),
             };
@@ -1104,10 +1152,19 @@ impl App {
         os: u64,
         folder: Option<&str>,
         shows: bool,
-        result: &villa::Result<String>,
+        result: &villa::Result<Went>,
     ) {
         let session = match result {
-            Ok(session) => session,
+            Ok(Went::Session(session)) => session,
+            Ok(Went::Asks(other)) => {
+                let open = Open::OtherService {
+                    other: other.clone(),
+                    folder: folder.map(str::to_owned),
+                    shows,
+                };
+                self.open_late_question(os, open);
+                return;
+            }
             Err(e) => {
                 self.command_failed_in(os, "agent.go-on", e);
                 return;
@@ -1128,6 +1185,19 @@ impl App {
             self.team.expect.insert(os, session.clone());
             self.agents_expected();
         }
+    }
+
+    /// Yes to the question which service reads a conversation: the same call with that yes.
+    pub(super) fn go_on_with_yes(
+        &mut self,
+        os: u64,
+        other: Other,
+        folder: Option<String>,
+        shows: bool,
+    ) -> villa::Result<()> {
+        let mut params = other.params;
+        params["yes"] = json!({ "profile": other.profile, "to": other.to });
+        self.call_go_on(os, "agents/history/resume", params, folder, shows)
     }
 
     /// The user is asked before the conversation ARG, or the selected one, is deleted.

@@ -198,7 +198,7 @@ enum Got {
         os: u64,
         folder: Option<String>,
         shows: bool,
-        result: Arc<villa::Result<String>>,
+        result: Arc<villa::Result<earlier::Went>>,
     },
     /// Conversations were deleted, or not.
     Deleted {

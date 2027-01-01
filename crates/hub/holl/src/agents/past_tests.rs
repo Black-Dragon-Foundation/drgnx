@@ -5,7 +5,7 @@ use crate::agents::past::{DB, open, resume, scan_now, search};
 use crate::agents::session::attach_tests::Fx;
 use crate::dispatch::Caller;
 use fylgja::past::fixture::claude_lines;
-use runstav::methods::past::{PastProvider, PastRef, PastResume, PastRoute, PastSearch};
+use runstav::methods::past::{PastRef, PastResume, PastSearch, PastYes};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -22,11 +22,12 @@ fn user() -> Caller {
 }
 
 /// A resume of the session [`ID`] with PROFILE.
-fn resume_of(route: PastRoute, profile: &str) -> PastResume {
+fn resume_of(profile: &str) -> PastResume {
     PastResume {
-        provider: PastProvider::Claude,
+        program: runstav::types::Bounded("claude".into()),
         id: runstav::types::Bounded(ID.into()),
-        route,
+        folder: None,
+        yes: None,
         profile: Some(runstav::types::Bounded(profile.into())),
     }
 }
@@ -63,43 +64,124 @@ async fn past_session(fx: &Fx) -> PathBuf {
     file
 }
 
-/// A past Claude session resumed through the mock `claude-agent-acp` (`ratatoskr-mock acp --as claude`, a real
-/// process) on each route: the hub sends `session/resume` with the CLI's own id (never a drgnx one) and the session's
-/// cwd, and the mock, which resumes only a conversation that is where Claude Code reads it, starts the session.
-async fn resume_through_the_mock(route: PastRoute) {
-    let fx = Fx::open().await;
-    past_session(&fx).await;
-    let cwd = fx.work();
-    let done = resume(&*fx.front, &user(), resume_of(route, "mock-claude"))
+/// The session that a resume of [`ID`] starts.
+async fn went_on(fx: &Fx) -> String {
+    resume(&*fx.front, &user(), resume_of("mock-claude"))
         .await
-        .expect("the resume starts a session");
-    assert_ne!(done.session, ID, "the drgnx id is not the CLI's");
-    let logged = fx.logged("a.log", "session/resume").await;
-    assert_eq!(logged.len(), 1, "{logged:?}");
-    assert_eq!(logged[0]["sessionId"], json!(ID), "the CLI's own id");
-    assert_eq!(
-        logged[0]["cwd"],
-        json!(cwd.to_str().unwrap()),
-        "the session's cwd"
-    );
-    assert!(
-        fx.logged("a.log", "session/new").await.is_empty(),
-        "never a fresh session"
-    );
-    fx.front.end_now().await;
+        .expect("it goes on")
+        .session
+        .expect("a session, no question")
 }
 
+/// A past Claude session goes on through the mock `claude-agent-acp` (`ratatoskr-mock acp --as claude`, a real
+/// process): the hub sends `session/fork` of the CLI's own id with the session's cwd, and never starts a new
+/// conversation.
 #[test]
-fn a_past_claude_session_resumes_through_the_mock_on_a_copy() {
+fn a_past_claude_session_goes_on_as_a_fork_of_a_copy() {
     saman::block_on_current(async move {
-        resume_through_the_mock(PastRoute::Copy).await;
+        let fx = Fx::open().await;
+        let file = past_session(&fx).await;
+        let before = eitri::fs::read_to_string_async(&file).await.unwrap();
+        let sid = went_on(&fx).await;
+        assert_ne!(sid, ID, "the drgnx id is not the CLI's");
+        let logged = fx.logged("a.log", "session/fork").await;
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert_eq!(logged[0]["from"], json!(ID), "the CLI's own id");
+        assert_eq!(
+            logged[0]["cwd"],
+            json!(fx.work().to_str().unwrap()),
+            "the session's cwd"
+        );
+        assert!(
+            fx.logged("a.log", "session/new").await.is_empty(),
+            "never a fresh session"
+        );
+        let after = eitri::fs::read_to_string_async(&file).await.unwrap();
+        assert_eq!(before, after, "the CLI's own file is not written");
+        fx.front.end_now().await;
     })
 }
 
+/// Nothing starts when the file names another service than the profile goes to, or none: the hub asks, and the yes
+/// counts only for what it named.
 #[test]
-fn a_past_claude_session_resumes_through_the_mock_on_the_original() {
+fn another_service_reads_a_conversation_only_after_a_yes() {
     saman::block_on_current(async move {
-        resume_through_the_mock(PastRoute::Original).await;
+        let fx = Fx::open().await;
+        let file = past_session(&fx).await;
+        let text = eitri::fs::read_to_string_async(&file).await.unwrap();
+        eitri::fs::write_async(&file, text.replace("claude-test", "vendor/model"))
+            .await
+            .unwrap();
+        scan_now(&*fx.front).await.unwrap();
+        let asked = resume(&*fx.front, &user(), resume_of("mock-claude"))
+            .await
+            .unwrap();
+        assert_eq!(asked.session, None);
+        let needs = asked.needs_yes.expect("the question");
+        assert_eq!(
+            (needs.from.as_str(), needs.to.as_str()),
+            ("OpenRouter", "Anthropic")
+        );
+        assert!(fx.front.core.agents.granted().is_empty(), "nothing is made");
+        let yes = |to: &str| {
+            let mut p = resume_of("mock-claude");
+            p.yes = Some(PastYes {
+                profile: runstav::types::Bounded("mock-claude".into()),
+                to: runstav::types::Bounded(to.into()),
+            });
+            p
+        };
+        // a yes to another service than the profile goes to now asks again
+        let again = resume(&*fx.front, &user(), yes("OpenAI")).await.unwrap();
+        assert_eq!(again.session, None);
+        let done = resume(&*fx.front, &user(), yes("Anthropic")).await.unwrap();
+        assert!(done.session.is_some(), "{done:?}");
+        fx.front.end_now().await;
+    })
+}
+
+/// The folder of each program that drgnx reads is on the hard deny list: a new program without a row there fails here.
+#[test]
+fn the_folder_of_each_program_is_denied() {
+    saman::entry(|b| {
+        let home = tempfile::tempdir().unwrap();
+        let denied = norn::deny::cli_session_dirs(b, home.path(), |_| None);
+        for p in minni::PROGRAMS {
+            let root = p.root(home.path(), &|_| None);
+            assert!(
+                denied.iter().any(|d| d.starts_with(&root)),
+                "{}: {denied:?}",
+                p.word()
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// A program reads nothing of a session that went on from a terminal: it is the user's own text.
+#[test]
+fn a_program_reads_no_session_that_came_from_a_terminal() {
+    use crate::agents::past::{may_read_session, seen_by};
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        past_session(&fx).await;
+        let sid = went_on(&fx).await;
+        let agent = Caller {
+            class: runstav::registry::Class::Agent,
+            ..user()
+        };
+        assert!(may_read_session(&*fx.front, &user(), &sid).await.is_ok());
+        assert!(may_read_session(&*fx.front, &agent, &sid).await.is_err());
+        assert!(
+            may_read_session(&*fx.front, &agent, "elsewhere:1")
+                .await
+                .is_err()
+        );
+        let mut rows = json!([{"id": sid}, {"id": "other"}]);
+        seen_by(&*fx.front, &agent, &mut rows).await.unwrap();
+        assert_eq!(rows, json!([{"id": "other"}]));
+        fx.front.end_now().await;
     })
 }
 
@@ -137,29 +219,19 @@ fn a_wake_keeps_what_was_written_in_the_copy() {
     saman::block_on_current(async move {
         let fx = Fx::open().await;
         past_session(&fx).await;
-        let done = resume(
-            &*fx.front,
-            &user(),
-            resume_of(PastRoute::Copy, "mock-claude"),
-        )
-        .await
-        .expect("it goes on");
+        let sid = went_on(&fx).await;
         let agents = &fx.front.core.agents;
-        let copy = copy_of(&fx, &done.session);
+        let copy = copy_of(&fx, &sid);
         let mut text = eitri::fs::read_to_string_async(&copy).await.unwrap();
         text.push_str(&claude_lines(ID, "/", "one more turn in drgnx"));
         eitri::fs::write_async(&copy, &text).await.unwrap();
-        agents
-            .find_process(&done.session)
-            .unwrap()
-            .close_now()
-            .await;
+        agents.find_process(&sid).unwrap().close_now().await;
         let told = fylgja::queue::Out::relayed("[job a done]".into());
         agents
-            .wake(&fx.front, &done.session, told, "wake:a".into())
+            .wake(&fx.front, &sid, told, "wake:a".into())
             .await
             .unwrap();
-        mock_got(&fx, "session/resume", 2).await;
+        mock_got(&fx, "session/resume", 1).await;
         mock_got(&fx, "prompt", 1).await;
         let now = eitri::fs::read_to_string_async(&copy).await.unwrap();
         assert!(now.contains("one more turn in drgnx"), "{now}");
@@ -174,12 +246,12 @@ fn a_wake_keeps_what_was_written_in_the_copy() {
         assert!(!eitri::fs::present_async(&cut).await);
         assert!(eitri::fs::present_async(&copy).await);
         // and "Delete" of the conversation takes the copy away
-        agents.kill(&done.session).await.unwrap();
-        let one = serde_json::from_value(json!({"sessions": [&done.session], "count": 1})).unwrap();
+        agents.kill(&sid).await.unwrap();
+        let one = serde_json::from_value(json!({"sessions": [&sid], "count": 1})).unwrap();
         crate::agents::agents_list::delete(&*fx.front, one)
             .await
             .unwrap();
-        assert!(!eitri::fs::present_async(kept_of(&fx, &done.session)).await);
+        assert!(!eitri::fs::present_async(kept_of(&fx, &sid)).await);
         fx.front.end_now().await;
     })
 }
@@ -191,20 +263,10 @@ fn a_copy_that_is_gone_shows_the_original_and_starts_nothing_empty() {
     saman::block_on_current(async move {
         let fx = Fx::open().await;
         past_session(&fx).await;
-        let done = resume(
-            &*fx.front,
-            &user(),
-            resume_of(PastRoute::Copy, "mock-claude"),
-        )
-        .await
-        .expect("it goes on");
+        let sid = went_on(&fx).await;
         let agents = &fx.front.core.agents;
-        agents
-            .find_process(&done.session)
-            .unwrap()
-            .close_now()
-            .await;
-        eitri::fs::remove_file_async(copy_of(&fx, &done.session))
+        agents.find_process(&sid).unwrap().close_now().await;
+        eitri::fs::remove_file_async(copy_of(&fx, &sid))
             .await
             .unwrap();
         let all: PastSearch = serde_json::from_value(json!({"query": ""})).unwrap();
@@ -212,14 +274,14 @@ fn a_copy_that_is_gone_shows_the_original_and_starts_nothing_empty() {
         assert_eq!(hits.len(), 1, "the original: {hits:?}");
         let told = fylgja::queue::Out::relayed("[job a done]".into());
         let refused = agents
-            .wake(&fx.front, &done.session, told, "wake:a".into())
+            .wake(&fx.front, &sid, told, "wake:a".into())
             .await
             .expect_err("nothing starts in its place");
         let why = refused.message;
         assert!(why.contains("copy of this conversation is gone"), "{why}");
         assert!(why.contains("Go on"), "{why}");
         assert!(fx.logged("a.log", "session/new").await.is_empty());
-        assert_eq!(fx.logged("a.log", "session/resume").await.len(), 1);
+        assert_eq!(fx.logged("a.log", "session/fork").await.len(), 1);
         fx.front.end_now().await;
     })
 }
@@ -234,17 +296,28 @@ fn a_conversation_that_drgnx_ran_is_listed_once() {
         let all = || -> PastSearch { serde_json::from_value(json!({"query": ""})).unwrap() };
         let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
         assert_eq!(hits.len(), 1, "nobody went on with it: {hits:?}");
-        let done = resume(
-            &*fx.front,
-            &user(),
-            resume_of(PastRoute::Copy, "mock-claude"),
-        )
-        .await
-        .expect("it goes on");
-        assert_eq!(fx.logged("a.log", "session/resume").await.len(), 1);
-        fx.front.core.agents.kill(&done.session).await.unwrap();
+        let sid = went_on(&fx).await;
+        fx.front.core.agents.kill(&sid).await.unwrap();
         let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
         assert!(hits.is_empty(), "it is one of drgnx's now: {hits:?}");
+        // the terminal wrote more: both are listed
+        let file = fx.front.core.past.sessions();
+        assert_eq!(file.len(), 1);
+        let cwd = fx.work();
+        let folder: String = cwd
+            .to_str()
+            .unwrap()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let file = fx.dir.path().join("home/.claude/projects").join(folder);
+        let file = file.join(format!("{ID}.jsonl"));
+        let mut text = eitri::fs::read_to_string_async(&file).await.unwrap();
+        text.push_str(&claude_lines(ID, "/", "one more in the terminal"));
+        eitri::fs::write_async(&file, text).await.unwrap();
+        scan_now(&*fx.front).await.unwrap();
+        let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
+        assert_eq!(hits.len(), 1, "the terminal went on: {hits:?}");
         fx.front.end_now().await;
     })
 }
@@ -266,19 +339,15 @@ fn past_sessions_off_refuse_and_delete_the_index() {
         fx.front.refresh_settings().await;
         let query: PastSearch = serde_json::from_value(json!({"query": "apples"})).unwrap();
         let session = PastRef {
-            provider: PastProvider::Claude,
+            program: runstav::types::Bounded("claude".into()),
             id: runstav::types::Bounded(ID.into()),
         };
         let refused = [
             search(&*fx.front, &user(), query).await.map(drop),
             open(&*fx.front, &user(), session).await.map(drop),
-            resume(
-                &*fx.front,
-                &user(),
-                resume_of(PastRoute::Copy, "mock-claude"),
-            )
-            .await
-            .map(drop),
+            resume(&*fx.front, &user(), resume_of("mock-claude"))
+                .await
+                .map(drop),
         ];
         for got in refused {
             let e = got.expect_err("past sessions are off");
@@ -310,12 +379,7 @@ fn a_resume_through_a_link_out_of_the_clis_root_is_refused() {
             };
             eitri::fs::rename_async(&at, &to).await.unwrap();
             eitri::fs::symlink_async(&to, &at).await.unwrap();
-            let got = resume(
-                &*fx.front,
-                &user(),
-                resume_of(PastRoute::Copy, "mock-claude"),
-            )
-            .await;
+            let got = resume(&*fx.front, &user(), resume_of("mock-claude")).await;
             let e = got.expect_err("a link out of the root is not read");
             let want = if folder {
                 "is not under"
@@ -414,12 +478,7 @@ fn a_resume_that_cannot_start_keeps_no_grant() {
     saman::block_on_current(async move {
         let fx = Fx::open().await;
         past_session(&fx).await;
-        let got = resume(
-            &*fx.front,
-            &user(),
-            resume_of(PastRoute::Copy, "no-such-profile"),
-        )
-        .await;
+        let got = resume(&*fx.front, &user(), resume_of("no-such-profile")).await;
         assert!(got.is_err(), "no such profile");
         assert!(fx.front.core.agents.granted().is_empty(), "no grant");
         fx.front.end_now().await;

@@ -2,15 +2,16 @@
 //! through `minni`, indexed in `<state>/hub/history.db` (mode 0600, apart from work.db) with the transcripts' text in
 //! an FTS5 table after the transcript redaction, and searched and opened by the hub's `agents/history/*` methods
 //! (`ratatoskr::agents::past`; hub-built rows are switched off; the client draws the list).  Resume here
-//! (`agents/history/resume`) starts a drgnx session attached to the CLI's own session id; the jail gets a copy of that
-//! one file, or, chosen per resume, read-write access to that one original file (`dromi::grant`, read by
-//! `sandbox::login_grants`).
+//! (`agents/history/resume`) starts a drgnx session on a copy of that one file, in the session's own folder
+//! (`dromi::keep_past`); the CLI's own file is never written.
 //!
 //! Privacy: the hub only ever reads those folders (opened read-only, never following a link); the user's words stay
 //! here (no model, no other index); the methods are the user's alone, and no agent tool reaches them.
 
-use minni::{Provider, Reader};
-use runstav::methods::past::{PastDrift, PastHit, PastProvider, PastSession};
+use minni::Reader;
+/// The programs whose conversations are read, as the crates above see them.
+pub use minni::{Now, PROGRAMS, Provider, Running, service_name};
+use runstav::methods::past::{PastDrift, PastHit, PastSession, Program};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -34,18 +35,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     saman::lock(m)
 }
 
-pub fn provider_of(p: PastProvider) -> Provider {
-    match p {
-        PastProvider::Claude => Provider::Claude,
-        PastProvider::Codex => Provider::Codex,
+pub fn program_of(p: Provider) -> Program {
+    let p = p.program();
+    Program {
+        word: p.word().to_owned(),
+        name: p.name().to_owned(),
+        sign: p.sign().to_owned(),
     }
 }
 
-fn past_of(p: Provider) -> PastProvider {
-    match p {
-        Provider::Claude => PastProvider::Claude,
-        Provider::Codex => PastProvider::Codex,
-    }
+/// The program that the word of a request names.
+pub fn provider_by(word: &str) -> villa::Result<Provider> {
+    Provider::from_name(word)
+        .ok_or_else(|| villa::Error::invalid(format!("no program {word} has conversations here")))
 }
 
 /// The CLIs' folders, by the rules the editor's config uses: Claude `$CLAUDE_CONFIG_DIR`, else `~/.claude`; Codex
@@ -69,10 +71,10 @@ pub struct Found {
 
 impl Roots {
     pub fn of(home: &Path, var: impl Fn(&str) -> Option<String>) -> Roots {
-        let dir = |v: &str| var(v).filter(|s| !s.is_empty()).map(PathBuf::from);
+        let root = |p: Provider| Some(p.program().root(home, &var));
         Roots {
-            claude: Some(dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"))),
-            codex: Some(dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"))),
+            claude: root(Provider::Claude),
+            codex: root(Provider::Codex),
             days: 0,
         }
     }
@@ -862,7 +864,7 @@ impl History {
                 let provider: String = r.get(0)?;
                 let (unknown, lines): (i64, i64) = (r.get(2)?, r.get(3)?);
                 Ok(PastDrift {
-                    provider: past_of(Provider::from_name(&provider).unwrap_or(Provider::Claude)),
+                    program: program_of(Provider::from_name(&provider).unwrap_or(Provider::Claude)),
                     files: r.get::<_, i64>(1)? as u64,
                     unknown_pct: (unknown * 100 / lines.max(1)) as u64,
                 })
@@ -870,6 +872,14 @@ impl History {
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         rows.collect::<Result<_, _>>()
             .map_err(|e| villa::Error::invalid(e.to_string()))
+    }
+
+    /// The bytes of each conversation's file, by `WORD:ID`; none before an index.
+    pub fn sizes(&self, b: &saman::Blocking) -> villa::Result<HashMap<String, u64>> {
+        let Some(db) = self.reader(b)? else {
+            return Ok(HashMap::new());
+        };
+        sizes_of(&db).map_err(|e| villa::Error::invalid(e.to_string()))
     }
 
     /// The sessions whose title or transcript hold every word of QUERY, best first; with no word, every session of the
@@ -894,13 +904,13 @@ impl History {
     pub fn find(
         &self,
         b: &saman::Blocking,
-        p: PastProvider,
+        p: Provider,
         id: &str,
     ) -> villa::Result<(PastSession, PathBuf)> {
         let db = self
             .reader(b)?
             .ok_or_else(|| villa::Error::invalid("no past sessions are indexed"))?;
-        let key = format!("{}:{id}", provider_of(p).name());
+        let key = format!("{}:{id}", p.name());
         let mut st = db
             .prepare("select path from session where key = ?1")
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -909,11 +919,18 @@ impl History {
             .map_err(|_| villa::Error::invalid(format!("no past session {key}")))?;
         let s = lock(&self.list)
             .iter()
-            .find(|s| s.provider == p && s.id == id)
+            .find(|s| s.program.word == p.name() && s.id == id)
             .cloned()
             .ok_or_else(|| villa::Error::invalid(format!("no past session {key}")))?;
         Ok((s, PathBuf::from(path)))
     }
+}
+
+/// The bytes of each conversation's file as it was indexed, by `WORD:ID`.
+fn sizes_of(db: &Connection) -> urdr::Result<HashMap<String, u64>> {
+    let mut st = db.prepare("select key, size from session")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn indexed(db: &Connection) -> urdr::Result<HashMap<String, Indexed>> {
@@ -964,6 +981,17 @@ pub fn entries_at(
     let mut bytes = Vec::new();
     open_ro(b, path)?.take(MAX_FILE).read_to_end(&mut bytes)?;
     Ok(minni::parse_whole(provider, &bytes).into_entries())
+}
+
+/// Who answered in the conversation in the file at PATH, as far as it says.
+pub fn services_at(
+    b: &saman::Blocking,
+    provider: Provider,
+    path: &Path,
+) -> std::io::Result<BTreeSet<String>> {
+    let mut bytes = Vec::new();
+    open_ro(b, path)?.take(MAX_FILE).read_to_end(&mut bytes)?;
+    Ok(minni::parse_whole(provider, &bytes).services().clone())
 }
 
 /// F's session (read into RD) put in the index: its row, and its turns' text from OLD_ENTRIES on (all of them again
@@ -1051,7 +1079,7 @@ const COLUMNS: &str = "provider, sid, title, cwd, branch, started, updated, turn
 fn session_of(r: &urdr::sql::Row<'_>) -> urdr::sql::Result<PastSession> {
     let provider: String = r.get(0)?;
     Ok(PastSession {
-        provider: past_of(Provider::from_name(&provider).unwrap_or(Provider::Claude)),
+        program: program_of(Provider::from_name(&provider).unwrap_or(Provider::Claude)),
         id: r.get(1)?,
         title: r.get(2)?,
         cwd: r.get(3)?,
@@ -1112,7 +1140,7 @@ fn search_in(db: &Connection, query: &str) -> villa::Result<Vec<PastHit>> {
         .map_err(|e| villa::Error::invalid(e.to_string()))?
         .flatten()
     {
-        if seen.insert((s.provider, s.id.clone())) {
+        if seen.insert((s.program.word.clone(), s.id.clone())) {
             let snippet = s.title.clone();
             hits.push(PastHit {
                 session: s,
@@ -1138,7 +1166,7 @@ fn search_in(db: &Connection, query: &str) -> villa::Result<Vec<PastHit>> {
         if hits.len() >= 50 {
             break;
         }
-        if seen.insert((s.provider, s.id.clone())) {
+        if seen.insert((s.program.word.clone(), s.id.clone())) {
             hits.push(PastHit {
                 session: s,
                 snippet,
@@ -1146,14 +1174,6 @@ fn search_in(db: &Connection, query: &str) -> villa::Result<Vec<PastHit>> {
         }
     }
     Ok(hits)
-}
-
-/// The terminal's resume command of PROVIDER's session ID, as argv.
-pub fn resume_argv(p: PastProvider, id: &str) -> Vec<String> {
-    match p {
-        PastProvider::Claude => vec!["claude".into(), "--resume".into(), id.into()],
-        PastProvider::Codex => vec!["codex".into(), "resume".into(), id.into()],
-    }
 }
 
 /// A past session's file for tests, here and in the hub's (invented content).
@@ -1168,7 +1188,7 @@ pub mod fixture {
             json!({"type":"user","uuid":"u1","sessionId":id,"cwd":cwd,"gitBranch":"main","timestamp":"2026-11-01T10:00:00Z",
                    "message":{"role":"user","content":said}}),
             json!({"type":"assistant","uuid":"u2","sessionId":id,"timestamp":"2026-11-01T10:00:05Z",
-                   "message":{"role":"assistant","content":[{"type":"text","text":"Counting the apples."}]}}),
+                   "message":{"role":"assistant","model":"claude-test","content":[{"type":"text","text":"Counting the apples."}]}}),
         )
     }
 }

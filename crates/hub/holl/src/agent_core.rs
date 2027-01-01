@@ -104,6 +104,28 @@ fn answer<T: Serialize>(r: Result<T, Error>) -> Result<Value, Error> {
     r.map(|v| json!(v))
 }
 
+/// `agents/list`, without the sessions that C may not see.
+async fn listed(f: &Front, c: &Caller, p: runstav::methods::Empty) -> Result<Value, Error> {
+    let mut list = crate::agents::session::list(f, c, p).await?;
+    if let Some(sessions) = list.get_mut("sessions") {
+        crate::agents::past::seen_by(f, c, sessions).await?;
+    }
+    Ok(list)
+}
+
+/// `agents/rows`, without the rows that C may not see.
+async fn rows(
+    f: &Front,
+    c: &Caller,
+    p: runstav::methods::agent_rows::RowsParams,
+) -> Result<Value, Error> {
+    let mut all = json!(crate::agents::agents_list::rows(f, p).await?);
+    if let Some(rows) = all.get_mut("rows") {
+        crate::agents::past::seen_by(f, c, rows).await?;
+    }
+    Ok(all)
+}
+
 /// P served by the agent core, or handed back (not one of its methods).
 pub async fn serve(
     front: &Front,
@@ -127,14 +149,30 @@ pub async fn serve(
     {
         return Ok(Err(off));
     }
+    // what a session says, for a program: not one that went on from a terminal
+    let read = match &p {
+        Params::AgentsGet(p) => Some(p.id.as_str()),
+        Params::AgentsSlice(p) => Some(p.id.as_str()),
+        Params::AgentsEntriesSubscribe(p) => Some(p.session.as_str()),
+        Params::AgentsToolInput(p) => Some(p.session.as_str()),
+        Params::AgentsToolOutput(p) => Some(p.id.as_str()),
+        Params::AgentsBackgroundOutput(p) => Some(p.id.as_str()),
+        Params::HistoryFork(p) => Some(p.session.as_str()),
+        _ => None,
+    };
+    if let Some(sid) = read
+        && let Err(e) = agents::past::may_read_session(f, c, sid).await
+    {
+        return Ok(Err(e));
+    }
     Ok(match p {
-        Params::AgentsList(p) => arm!(answer(agents::session::list(f, c, p).await)),
+        Params::AgentsList(p) => arm!(answer(listed(f, c, p).await)),
         Params::AgentsRows(p) => {
             // the rows carry each session's files to review, which the open of the list says
             if let Err(e) = crate::review::operations(f).await {
                 tracing::warn!("the operation list is not open: {}", e.message());
             }
-            arm!(answer(agents::agents_list::rows(f, p).await))
+            arm!(rows(f, c, p).await)
         }
         p @ (Params::ReviewFilesOf(_)
         | Params::ReviewFile(_)

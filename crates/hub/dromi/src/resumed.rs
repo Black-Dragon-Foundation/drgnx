@@ -1,16 +1,14 @@
 //! The jail's grant for a resumed session: what a resumed past session's jail gets of its CLI session file.
 
 use minni::Provider;
-use runstav::methods::past::PastRoute;
 use std::path::{Path, PathBuf};
 
-/// What a resumed session's jail gets of its CLI session file ([`grant`]): that file, its CLI's root, and the route.
+/// What a resumed session's jail gets of its CLI session file ([`grant`]): that file and its CLI's root.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Grant {
     pub provider: Provider,
     pub root: PathBuf,
     pub file: PathBuf,
-    pub route: PastRoute,
 }
 
 /// FILE checked for a grant: a regular file (not a link), still under ROOT once its true name is read. Below ROOT the

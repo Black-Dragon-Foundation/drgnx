@@ -66,6 +66,12 @@ pub(super) enum Open {
         all: u32,
         here: u32,
     },
+    /// A conversation would be read by another service.
+    OtherService {
+        other: earlier::Other,
+        folder: Option<String>,
+        shows: bool,
+    },
 }
 
 /// What a panel was made from, beside what the user did in it.
@@ -536,7 +542,7 @@ impl Team {
                 now.is_some_and(|l| l.card == limit.card && l.limit == limit.limit)
             }
             // the hub looks at the number again
-            Open::Forget { .. } | Open::ForgetAll { .. } => true,
+            Open::Forget { .. } | Open::ForgetAll { .. } | Open::OtherService { .. } => true,
         }
     }
 }
@@ -995,6 +1001,7 @@ impl App {
                 let (says, here, all) = earlier::all_words(*all, *here);
                 ask::Dialog::ForgetAll { says, here, all }
             }
+            Open::OtherService { other, .. } => ask::Dialog::OtherService { says: other.says() },
         }));
         // the rest is about the selected agent, which no other side has
         let Some(line) = line.filter(|_| v.side == Side::List) else {

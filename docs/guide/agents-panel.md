@@ -264,6 +264,10 @@ in drgnx's state folder (`hub/agent-files`). A restart of the computer keeps it,
 takes it away. When the copy is gone, the original is in this list again, and the session in the panel says so and
 starts nothing new in its place.
 
+Before another service reads a conversation, drgnx asks. This is so when the file names another service than the agent
+goes to now, for example OpenRouter or Ollama, and when the file names none. With "Cancel" nothing starts. When the
+program wrote more into the original after the copy, the list has both: the one of drgnx and the original.
+
 The menu with the three dots at the top of the list has "Earlier conversations" (command `agent.earlier`). It shows the
 conversations that ended: those of drgnx, also when their agent is not in the list any more, and those of Claude Code and
 Codex. The newest is first. Write in the field to search their text.

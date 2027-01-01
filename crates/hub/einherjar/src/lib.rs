@@ -68,6 +68,7 @@ pub use private_entry::names_private_file;
 pub mod probe;
 pub mod rewind;
 pub mod rules;
+pub mod running;
 pub mod session;
 pub mod transcript_clean;
 pub mod view_server;

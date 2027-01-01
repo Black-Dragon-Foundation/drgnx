@@ -11,7 +11,11 @@
 //! `title`, `status`, `content`), plus `at`, the line's time when it has one.
 
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+mod claude;
+mod codex;
 
 /// Which CLI wrote a session file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,21 +24,94 @@ pub enum Provider {
     Codex,
 }
 
+/// A program whose conversations the hub reads: what it is, where its files are and how they read. One file for each.
+pub trait Program: Sync {
+    fn provider(&self) -> Provider;
+    /// Its word in ids and rows: `codex`.
+    fn word(&self) -> &'static str;
+    /// Its name for the user: "Codex".
+    fn name(&self) -> &'static str;
+    /// The letters of its disc.
+    fn sign(&self) -> &'static str;
+    /// The service of its own sign-in: who answers when nothing else is set.
+    fn own_service(&self) -> &'static str;
+    /// The command that goes on with conversation ID in a terminal, as argv.
+    fn command(&self, id: &str) -> Vec<String>;
+    /// The folder of its files under HOME, or where a variable that VAR reads moves it.
+    fn root(&self, home: &Path, var: &dyn Fn(&str) -> Option<String>) -> PathBuf;
+    /// The line types its reader skips on purpose (they hold nothing a transcript shows), as the reader names them.
+    /// Anything else skipped, and every unreadable line, counts as unknown ([`Reader::unknown`]).
+    fn known_skipped(&self) -> &'static [&'static str];
+    /// One line of a conversation's file.
+    fn line(&self, rd: &mut Reader, v: &Value);
+    /// The folder under its root where it keeps one note for each process that has a session open, as `PID.json`;
+    /// none: drgnx cannot see which of its sessions run.
+    fn notes(&self) -> Option<&'static str> {
+        None
+    }
+    /// What such a note says; none when it is not in a form that is known.
+    fn running(&self, _note: &[u8]) -> Option<Running> {
+        None
+    }
+}
+
+/// A session that a process of a program has open, as the program's own note says. The note counts only while the
+/// process of `pid` lives and started at `start`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub pid: u32,
+    /// The start of the process, as the system counts it; empty: the note names none.
+    pub start: String,
+    pub session: String,
+    pub cwd: Option<String>,
+    /// It runs with no terminal of its own.
+    pub background: bool,
+    pub now: Now,
+}
+
+/// What a running session does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now {
+    Works,
+    Waits,
+    Ready,
+    Unknown,
+}
+
+/// The name for the user of the service that a file or a setting calls ID.
+pub fn service_name(id: &str) -> &str {
+    match id {
+        "openai" => "OpenAI",
+        "anthropic" => "Anthropic",
+        "openrouter" => "OpenRouter",
+        "ollama" => "Ollama on this computer",
+        "moonshot" => "Moonshot",
+        "deepseek" => "DeepSeek",
+        other => other,
+    }
+}
+
+/// Each program the hub reads. The hub asks this table, never a name.
+pub const PROGRAMS: &[&dyn Program] = &[&claude::Claude, &codex::Codex];
+
 impl Provider {
-    /// The provider's name in ids and rows: `claude`, `codex`.
-    pub fn name(self) -> &'static str {
+    pub fn program(self) -> &'static dyn Program {
         match self {
-            Provider::Claude => "claude",
-            Provider::Codex => "codex",
+            Provider::Claude => &claude::Claude,
+            Provider::Codex => &codex::Codex,
         }
     }
 
+    /// Its word in ids and rows: `claude`, `codex`.
+    pub fn name(self) -> &'static str {
+        self.program().word()
+    }
+
     pub fn from_name(s: &str) -> Option<Provider> {
-        match s {
-            "claude" => Some(Provider::Claude),
-            "codex" => Some(Provider::Codex),
-            _ => None,
-        }
+        PROGRAMS
+            .iter()
+            .find(|p| p.word() == s)
+            .map(|p| p.provider())
     }
 }
 
@@ -74,6 +151,7 @@ pub struct Reader {
     summary: Option<String>,
     first_prompt: Option<String>,
     turns: u32,
+    services: BTreeSet<String>,
     /// A tool call's id → its entry, for the result that comes later.
     tools: HashMap<String, usize>,
 }
@@ -96,41 +174,9 @@ pub fn parse_whole(provider: Provider, bytes: &[u8]) -> Reader {
     r
 }
 
-/// The line types each provider's reader skips on purpose (they hold nothing a transcript shows), as `skip` names them.
-/// Anything else skipped, and every unreadable line, counts as unknown ([`Reader::unknown`]).
+/// [`Program::known_skipped`] of P.
 pub fn known_skipped(p: Provider) -> &'static [&'static str] {
-    match p {
-        // the types a real Claude Code install's transcripts hold besides the conversation (counted over one machine's
-        // files, names only), and `progress` and `meta` (a user line with `isMeta`) from the reader's own history
-        Provider::Claude => &[
-            "meta",
-            "system",
-            "progress",
-            "attachment",
-            "queue-operation",
-            "last-prompt",
-            "permission-mode",
-            "mode",
-            "file-history-snapshot",
-            "file-history-delta",
-            "api-request",
-            "api-request-blob",
-            "api-request-shape",
-            "atis-latch",
-            "agent-color",
-            "agent-name",
-            "frame-link",
-            "session-owner",
-            "pr-link",
-            "bridge-session",
-            "worktree-state",
-            "tools-used",
-            "cost-state",
-            "artifact-autoreact-ledger",
-            "artifact-comment-monitor",
-        ],
-        Provider::Codex => &["event_msg", "turn_context", "state"],
-    }
+    p.program().known_skipped()
 }
 
 fn str_at<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -180,6 +226,7 @@ impl Reader {
             summary: None,
             first_prompt: None,
             turns: 0,
+            services: BTreeSet::new(),
             tools: HashMap::new(),
         }
     }
@@ -250,6 +297,17 @@ impl Reader {
         }
     }
 
+    /// Who answered, as far as the lines read say.
+    pub fn services(&self) -> &BTreeSet<String> {
+        &self.services
+    }
+
+    fn served(&mut self, who: &str) {
+        if !self.services.contains(who) {
+            self.services.insert(who.to_owned());
+        }
+    }
+
     fn skip(&mut self, what: &str) {
         *self.skipped.entry(what.to_owned()).or_default() += 1;
     }
@@ -305,203 +363,8 @@ impl Reader {
         }
         self.lines += 1;
         match serde_json::from_slice::<Value>(raw) {
-            Ok(v @ Value::Object(_)) => match self.provider {
-                Provider::Claude => self.claude(&v),
-                Provider::Codex => self.codex(&v),
-            },
+            Ok(v @ Value::Object(_)) => self.provider.program().line(self, &v),
             _ => self.skip("unreadable"),
-        }
-    }
-
-    // ---- Claude Code: one JSON object per line, `type` user / assistant / system / summary / …
-
-    fn claude(&mut self, v: &Value) {
-        let kind = str_at(v, "type").unwrap_or("unknown");
-        let at = str_at(v, "timestamp");
-        self.stamp(at);
-        if self.id.is_none() {
-            self.id = owned(v, "sessionId");
-        }
-        if self.cwd.is_none() {
-            self.cwd = owned(v, "cwd");
-        }
-        if self.branch.is_none() {
-            self.branch = owned(v, "gitBranch").filter(|b| b != "HEAD");
-        }
-        match kind {
-            "summary" => self.summary = owned(v, "summary").or(self.summary.take()),
-            "custom-title" => self.named = owned(v, "customTitle").or(self.named.take()),
-            "ai-title" => {
-                if let Some(t) = owned(v, "aiTitle").or_else(|| owned(v, "title")) {
-                    self.summary = Some(t);
-                }
-            }
-            "user" if v["isMeta"] == true => self.skip("meta"),
-            "user" => self.claude_user(&v["message"]["content"], at),
-            "assistant" => self.claude_assistant(&v["message"]["content"], at),
-            "system" if str_at(v, "subtype") == Some("compact_boundary") => {
-                self.push("compaction", at, json!({}));
-            }
-            other => self.skip(other),
-        }
-    }
-
-    fn claude_user(&mut self, content: &Value, at: Option<&str>) {
-        let mut said = Vec::new();
-        match content {
-            Value::String(s) => said.push(s.clone()),
-            Value::Array(blocks) => {
-                for b in blocks {
-                    match str_at(b, "type") {
-                        Some("text") => said.extend(owned(b, "text")),
-                        Some("tool_result") => {
-                            if let Some(id) = str_at(b, "tool_use_id") {
-                                let failed = b["is_error"] == true;
-                                self.tool_done(id, failed, text_in(&b["content"]));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-        let text = said.join("\n");
-        if !text.trim().is_empty() {
-            self.prompt(&text, at);
-        }
-    }
-
-    fn claude_assistant(&mut self, content: &Value, at: Option<&str>) {
-        let Value::Array(blocks) = content else {
-            let text = text_in(content);
-            if !text.is_empty() {
-                self.push("agent", at, json!({"text": text}));
-            }
-            return;
-        };
-        for b in blocks {
-            match str_at(b, "type") {
-                Some("thinking") => {
-                    if let Some(t) = str_at(b, "thinking") {
-                        self.push("thought", at, json!({"text": t}));
-                    }
-                }
-                Some("text") => {
-                    if let Some(t) = str_at(b, "text") {
-                        self.push("agent", at, json!({"text": t}));
-                    }
-                }
-                Some("tool_use") => {
-                    let name = str_at(b, "name").unwrap_or("tool");
-                    let fields =
-                        json!({"title": name, "status": "pending", "rawInput": b["input"]});
-                    self.tool(str_at(b, "id"), at, fields);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // ---- Codex: `{timestamp, type, payload}` lines (session_meta, response_item, event_msg, compacted, …); an old
-    // file has bare items after a head line
-
-    fn codex(&mut self, v: &Value) {
-        let at = str_at(v, "timestamp");
-        let Some(kind) = str_at(v, "type") else {
-            if str_at(v, "record_type").is_some() {
-                return self.skip(str_at(v, "record_type").unwrap_or("state"));
-            }
-            if str_at(v, "id").is_some() {
-                return self.codex_meta(v);
-            }
-            return self.skip("unknown");
-        };
-        self.stamp(at);
-        let p = &v["payload"];
-        match kind {
-            "session_meta" => self.codex_meta(p),
-            "response_item" => self.codex_item(p, at),
-            "compacted" => {
-                let fields = match str_at(p, "message") {
-                    Some(m) => json!({"text": m}),
-                    None => json!({}),
-                };
-                self.push("compaction", at, fields);
-            }
-            // an old file's bare item
-            "message"
-            | "reasoning"
-            | "function_call"
-            | "function_call_output"
-            | "custom_tool_call"
-            | "custom_tool_call_output"
-            | "local_shell_call" => self.codex_item(v, at),
-            other => self.skip(other),
-        }
-    }
-
-    fn codex_meta(&mut self, p: &Value) {
-        if let Some(id) = owned(p, "id") {
-            self.id = Some(id);
-        }
-        if let Some(c) = owned(p, "cwd") {
-            self.cwd = Some(c);
-        }
-        if let Some(b) = owned(&p["git"], "branch") {
-            self.branch = Some(b);
-        }
-        if let Some(t) = str_at(p, "timestamp") {
-            self.started = Some(t.to_owned());
-            if self.updated.is_none() {
-                self.updated = Some(t.to_owned());
-            }
-        }
-    }
-
-    fn codex_item(&mut self, p: &Value, at: Option<&str>) {
-        match str_at(p, "type").unwrap_or("unknown") {
-            "message" => {
-                let text = text_in(&p["content"]);
-                match str_at(p, "role") {
-                    // what the CLI tells the model about the machine, not the user's words
-                    Some("user")
-                        if text.trim_start().starts_with("<environment_context>")
-                            || text.trim_start().starts_with("<user_instructions>") => {}
-                    Some("user") if !text.trim().is_empty() => self.prompt(&text, at),
-                    Some("assistant") if !text.is_empty() => {
-                        self.push("agent", at, json!({"text": text}));
-                    }
-                    _ => {}
-                }
-            }
-            "reasoning" => {
-                let text = text_in(&p["summary"]);
-                if !text.is_empty() {
-                    self.push("thought", at, json!({"text": text}));
-                }
-            }
-            "function_call" | "custom_tool_call" | "local_shell_call" => {
-                let name = str_at(p, "name").unwrap_or("shell");
-                let input = p
-                    .get("arguments")
-                    .or_else(|| p.get("input"))
-                    .or_else(|| p.get("action"));
-                let fields = json!({"title": name, "status": "pending", "rawInput": input.cloned().unwrap_or(Value::Null)});
-                self.tool(str_at(p, "call_id"), at, fields);
-            }
-            "function_call_output" | "custom_tool_call_output" => {
-                if let Some(id) = str_at(p, "call_id") {
-                    let output = match &p["output"] {
-                        Value::String(s) => s.clone(),
-                        o => str_at(o, "content")
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| text_in(o)),
-                    };
-                    self.tool_done(id, false, output);
-                }
-            }
-            other => self.skip(&format!("response_item/{other}")),
         }
     }
 }

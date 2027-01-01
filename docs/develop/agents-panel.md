@@ -79,7 +79,8 @@ that no view holds.
 
 The session `claude:ID` or `codex:ID` is a past session of Claude Code or Codex, which `agents/history/search` lists (all of
 them when `query` is empty). Its conversation is read from the program's own file, which is not changed, for the user
-only. A step on a private file has no text there either. `agents/history/resume` goes on with a copy of it.
+only. A step on a private file has no text there either. `agents/history/resume` goes on with a copy of it; when another
+service would read it, the panel asks first (`agent.go-on-yes`).
 
 | Method | What it does |
 |---|---|

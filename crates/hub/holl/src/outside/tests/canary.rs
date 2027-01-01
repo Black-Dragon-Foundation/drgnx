@@ -1462,7 +1462,7 @@ fn no_answer_of_an_agent_leaves_under_a_list_that_moved() {
 /// told why, and the user's own search finds it.
 #[test]
 fn no_agent_reads_a_past_session() {
-    use runstav::methods::past::{PastProvider, PastRef, PastSearch};
+    use runstav::methods::past::{PastRef, PastSearch};
     const SID: &str = "5f0c1e2a-0000-4000-8000-0000000000cc";
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
@@ -1516,7 +1516,7 @@ fn no_agent_reads_a_past_session() {
             let e = search.expect_err("an agent's search").message;
             assert!(e.contains(why), "{e}");
             let session = PastRef {
-                provider: PastProvider::Claude,
+                program: runstav::types::Bounded("claude".into()),
                 id: runstav::types::Bounded(SID.into()),
             };
             let opened = crate::agents::past::open(&*w.f, &agent, session).await;

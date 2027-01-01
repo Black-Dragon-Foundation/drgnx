@@ -667,7 +667,6 @@ fn a_second_launch_keeps_what_was_written_in_the_copy() {
             provider: minni::Provider::Claude,
             root: fx.p("home/.claude"),
             file: yours.join("A.jsonl"),
-            route: runstav::methods::past::PastRoute::Copy,
         });
         // the hub makes the copy at the start of the session, before its first launch
         let kept = crate::kept_dir(&runstav::paths::state_dir(&env).join("hub"), "C1");
