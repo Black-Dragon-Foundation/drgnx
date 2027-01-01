@@ -515,7 +515,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "agents/conversation/list", AgentsConversationList(ConversationsParams) -> Conversations,
             size: Small,
-            classes: [User], writes: false, program: Free,
+            classes: [User], writes: false, program: Never at "the Agents panel, \"Earlier conversations\"",
             doc: "the saved conversations of a project, of no project (none) or all, the newest first",
         ),
         method!(

@@ -269,7 +269,7 @@ pub const USERS_ONLY: &str = "past sessions are for the user only: an agent cann
 
 /// The past sessions' text is the user's alone, and no list can judge a transcript: the reads refuse every other caller
 /// themselves, so that no new tool opens a way to them.
-fn users_only(c: &Caller) -> Result<(), Error> {
+pub(crate) fn users_only(c: &Caller) -> Result<(), Error> {
     if c.class == Class::User {
         Ok(())
     } else {

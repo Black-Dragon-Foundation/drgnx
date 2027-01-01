@@ -161,7 +161,7 @@ pub async fn serve(
             agents::agents_list::forget(f, p.session.as_str()).await
         )),
         Params::AgentsConversationList(p) => {
-            arm!(answer(agents::agents_list::conversations(f, p).await))
+            arm!(answer(agents::agents_list::conversations(f, c, p).await))
         }
         Params::AgentsConversationDelete(p) => {
             arm!(answer(agents::agents_list::delete(f, p).await))

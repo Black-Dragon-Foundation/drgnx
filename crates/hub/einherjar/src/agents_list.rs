@@ -6,6 +6,7 @@
 //! test-pattern: table (a session's life and holds, and what a row says of them)
 
 use crate::agent_names::{self as names, Label};
+use crate::dispatch::Caller;
 use crate::host::Host;
 use crate::session::life::{self, ErrorKind, Hold, Life, Source, WheelHold};
 use crate::session::{self, RowFacts, store};
@@ -927,8 +928,11 @@ pub(crate) async fn saved(front: &dyn Host) -> Result<Vec<Conversation>, Error> 
 /// `agents/conversation/list`.
 pub async fn conversations(
     front: &dyn Host,
+    c: &Caller,
     p: ConversationsParams,
 ) -> Result<Conversations, Error> {
+    // the titles of saved conversations are the user's
+    crate::past::users_only(c)?;
     let mut all = saved(front).await?;
     if p.none == Some(true) {
         all.retain(|c| c.project.is_none());

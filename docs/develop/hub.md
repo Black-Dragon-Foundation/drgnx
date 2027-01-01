@@ -3006,7 +3006,8 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
   name under the root), records a `Grant` for the new session id and starts the session on the provider's profile with
   `Attach::Resume(ID)`. The sandbox (`resume_grant`) then puts the file where the CLI looks under the jail's empty
   session folder: route `copy` copies it (0600; Claude's `subagents/` too), route `original` binds that one file
-  read-write over an empty stand-in. All five methods are class `user` only.
+  read-write over an empty stand-in. All five methods are class `user` only, and `search`, `open` and
+  `agents/conversation/list` are never for a program that an agent started (they give titles and text).
 - **The copy** (`dromi::keep_past`) is made one time, by the hub at `resume`, in `<state>/hub/agent-files/SID`: first in
   `SID.part`, each file written to the disk, then renamed. No later launch looks at the original; each one binds this
   folder where the CLI looks (`bind_kept`), also after a restart of the hub, and needs the full sandbox tier. It is

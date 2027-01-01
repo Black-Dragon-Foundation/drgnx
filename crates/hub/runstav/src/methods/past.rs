@@ -176,13 +176,13 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "agents/history/search", PastSearch(PastSearch) -> PastHits,
             size: Paged { default: PAST_DEFAULT_LIMIT, max: PAST_MAX_LIMIT },
-            classes: [User], writes: false, program: Free,
+            classes: [User], writes: false, program: Never at "the Agents panel, \"Earlier conversations\"",
             doc: "past sessions whose title or transcript holds every word of the query, best first, with a snippet, a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "agents/history/open", PastOpen(PastRef) -> PastOpened,
             size: Small,
-            classes: [User], writes: false, program: Free,
+            classes: [User], writes: false, program: Never at "the Agents panel, \"Earlier conversations\"",
             doc: "a past session's transcript as a read-only view, and how it resumes",
         ),
         method!(
