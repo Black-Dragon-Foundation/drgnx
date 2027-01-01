@@ -545,7 +545,7 @@ impl Sealer for Sealed {
             .and_then(|p| p.into_string().ok())
             .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
         let env_files = env_files(b, Path::new(&run.root), tree, config);
-        if cfg!(target_os = "macos") {
+        if crate::platform::MACOS {
             // Seatbelt has no namespaces: the session keeps to a port block (spec §21), the .env files are read in
             // place, each by its true name (Gleipnir takes no path through a link)
             let env_files: Vec<(PathBuf, PathBuf)> = env_files

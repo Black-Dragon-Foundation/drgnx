@@ -303,17 +303,7 @@ fn int_of(value: &str) -> i64 {
         .unwrap_or_else(|_| panic!("no integer in {value:?}"))
 }
 
-/// Whether PID runs (not gone, a zombie or stopped by a tracer).
-async fn running_on(pid: u32) -> bool {
-    let Ok(stat) = eitri::fs::read_to_string_async(format!("/proc/{pid}/stat")).await else {
-        return false;
-    };
-    let state = stat
-        .rsplit_once(") ")
-        .and_then(|(_, r)| r.chars().next())
-        .unwrap_or('?');
-    !matches!(state, 'Z' | 'X' | 't' | 'T')
-}
+use crate::platform::running_on;
 
 /// The capabilities that are on, and the exception filters (`id`, `id*` for the defaults).
 fn caps_report(caps: &Value) -> Value {

@@ -174,8 +174,7 @@ pub fn fork_adapter(ty: &str) -> villa::Result<&'static str> {
     }
 }
 
-/// Whether this system seals a fork: Linux (Gleipnir's full tier) and macOS (Seatbelt, the session's port block).
-pub const SEALS_HERE: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+pub use crate::platform::SEALS_HERE;
 
 /// RUN forked at AT on this machine (SEALED: this system seals forks, [`SEALS_HERE`]); CONFIRMED: the user said yes
 /// to a slow replay.

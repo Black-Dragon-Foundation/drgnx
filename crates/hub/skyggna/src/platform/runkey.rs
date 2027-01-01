@@ -13,7 +13,7 @@
 //! - The key, the derived keys, salts and nonces are never logged; derived key bytes are wiped once the cipher key is
 //!   made.
 
-use super::BoxFut;
+use crate::BoxFut;
 use ring::aead::{CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
@@ -135,7 +135,7 @@ impl FileKey {
     }
 }
 
-/// A key store in memory (the default of [`super::record::Opts`], and tests'): its key, or why there is none (locked,
+/// A key store in memory (the default of [`crate::record::Opts`], and tests'): its key, or why there is none (locked,
 /// absent); `made` counts the keys it made.
 #[derive(Default)]
 pub struct Memory {

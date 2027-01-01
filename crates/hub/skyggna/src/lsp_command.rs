@@ -100,7 +100,7 @@ pub fn expand(b: &saman::Blocking, s: &str, v: &Vars) -> villa::Result<String> {
             "root" => v.root.to_string_lossy().into_owned(),
             "root-uri" => file_uri(&v.root),
             "session" => v.session.to_string_lossy().into_owned(),
-            "os" => (if cfg!(target_os = "macos") {
+            "os" => (if crate::platform::MACOS {
                 "mac"
             } else {
                 "linux"

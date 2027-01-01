@@ -148,7 +148,7 @@ pub enum Os {
 
 impl Os {
     pub fn this() -> Os {
-        if cfg!(target_os = "macos") {
+        if crate::platform::MACOS {
             Os::Macos
         } else {
             Os::Linux

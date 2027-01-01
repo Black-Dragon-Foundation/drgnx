@@ -29,8 +29,6 @@ mod timeline {
 
 pub mod adapters;
 pub mod agent;
-#[cfg(target_os = "linux")]
-pub mod agyguard;
 pub mod bisect;
 pub mod bisect_card;
 pub mod bisect_wire;
@@ -60,10 +58,13 @@ pub mod origin_wire;
 #[cfg(target_os = "linux")]
 pub mod private_view;
 pub use stofn::ports;
+mod platform;
+#[cfg(target_os = "linux")]
+pub use platform::agyguard;
+pub use platform::runkey;
 pub mod probes;
 pub mod record;
 pub mod runfile;
-pub mod runkey;
 pub mod runs_wire;
 pub mod session;
 pub mod strip;
@@ -75,6 +76,7 @@ mod tests_adapters;
 #[cfg(test)]
 mod tests_agent;
 #[cfg(all(test, target_os = "linux"))]
+#[path = "platform/tests_agyguard.rs"]
 mod tests_agyguard;
 #[cfg(test)]
 mod tests_bisect;
@@ -83,6 +85,7 @@ mod tests_bisect_wire;
 #[cfg(test)]
 mod tests_blocked;
 #[cfg(test)]
+#[path = "platform/tests_blocked_live.rs"]
 mod tests_blocked_live;
 #[cfg(test)]
 mod tests_breakpoints;
@@ -95,6 +98,7 @@ mod tests_fork;
 #[cfg(test)]
 mod tests_fork_hub;
 #[cfg(test)]
+#[path = "platform/tests_fork_live.rs"]
 mod tests_fork_live;
 #[cfg(test)]
 mod tests_fork_seal;
@@ -127,6 +131,7 @@ mod tests_record_sealed;
 #[cfg(test)]
 mod tests_registry;
 #[cfg(all(test, target_os = "linux"))]
+#[path = "platform/tests_runkey.rs"]
 mod tests_runkey;
 #[cfg(test)]
 mod tests_tasks;
