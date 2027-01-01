@@ -292,6 +292,89 @@ fn a_split_is_of_its_own_window() {
     .unwrap();
 }
 
+/// A project with the file `a.rs` open and the keys in its text, in a window of SIZE.
+fn with_panel(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    d: &Path,
+    size: (u32, u32),
+) -> (crate::explorer::Wire, App) {
+    let root_is = crate::explorer::tree(&[], &["a.rs"]);
+    let (stub, mut app, root) = crate::explorer::opened(b, rt, d, root_is);
+    eitri::fs::write(b, root.join("a.rs"), "one\n").unwrap();
+    app.pin_file_tab(1, &root.join("a.rs")).unwrap();
+    draw(&mut app, b, 1);
+    // the panel shows at the right, and the keys go back to the text
+    command(&mut app, b, 1, "agent.focus");
+    configure(&mut app, 1, size);
+    draw(&mut app, b, 1);
+    crate::pane::click_tab(&mut app, b, 1, "a.rs");
+    assert!(app.keys_in(1).is_some(), "the text has the keys");
+    (stub, app)
+}
+
+/// Proves: "Go to the tile at the right" into the Agents panel takes the keys there, the letters after it are not in the
+/// file, and "at the left" goes back to the text; the Explorer at the left takes them the same way. In a narrow window the
+/// panel is a drawer, and the same holds.
+#[test]
+fn the_keys_follow_into_the_side_panels_and_back() {
+    saman::entry(|b| {
+        for size in [(1440, 900), (700, 900)] {
+            let d = tempfile::tempdir().unwrap();
+            let ex = saman::Executor::new(1).unwrap();
+            let (stub, mut app) = with_panel(b, &ex, d.path(), size);
+            let rows = app.window_rows(1);
+            command(&mut app, b, 1, "tile.focus-right");
+            draw(&mut app, b, 1);
+            assert!(app.agents_have_keys(1), "{size:?}: {}", app.window_text(1));
+            crate::common::type_keys(&mut app, b, 1, "x");
+            assert_eq!(app.window_rows(1), rows, "{size:?}");
+            command(&mut app, b, 1, "tile.focus-left");
+            draw(&mut app, b, 1);
+            assert!(
+                app.keys_in(1).is_some(),
+                "{size:?}: the text has them again"
+            );
+            if size.0 > 1000 {
+                command(&mut app, b, 1, "tile.focus-left");
+                draw(&mut app, b, 1);
+                assert_eq!(app.keys_in(1), None, "the Explorer has the keys");
+                command(&mut app, b, 1, "tile.focus-right");
+                draw(&mut app, b, 1);
+                assert!(app.keys_in(1).is_some(), "the text has them again");
+            }
+            drop((app, stub));
+        }
+    })
+    .unwrap();
+}
+
+/// Proves: `F6` goes from part to part, the Explorer, the tile and the Agents panel, and wraps; `Shift F6` goes back.
+#[test]
+fn f6_goes_from_part_to_part() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let (stub, mut app) = with_panel(b, &ex, d.path(), (1440, 900));
+        let mut at = |app: &mut App, chord: &str| {
+            crate::cursor::keys(app, b, &[chord]);
+            draw(app, b, 1);
+            (app.keys_in(1).is_some(), app.agents_have_keys(1))
+        };
+        let text = (true, false);
+        let panel = (false, true);
+        let explorer = (false, false);
+        for want in [panel, explorer, text] {
+            assert_eq!(at(&mut app, "f6"), want, "{}", app.window_text(1));
+        }
+        for want in [explorer, panel, text] {
+            assert_eq!(at(&mut app, "shift+f6"), want, "{}", app.window_text(1));
+        }
+        drop((app, stub));
+    })
+    .unwrap();
+}
+
 /// Proves: "New window for this project" makes one more window, with one tile of its own.
 #[test]
 fn a_new_window_for_the_project_is_made() {

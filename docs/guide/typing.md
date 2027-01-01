@@ -84,7 +84,9 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 - A new line starts with the indent of the line before. After an opening bracket, such as `{`, it gets one level more. A line
   that has only blanks loses them when you go on to the next one.
 - `tab` stays in the text. To move to the next part of the window press `f6`, and to go back `shift+f6`. These are the
-  commands `focus.next` and `focus.previous`.
+  commands `focus.next` and `focus.previous`. The parts are the view at the left, each tile, the Agents panel and the panel
+  at the bottom, and `f6` goes round them. In a dialog or a list over the window, and in a window with one part only, it
+  goes to the next control. In a part, `tab` goes to the next control, except in the text of a file.
 
 ## Move through the text
 

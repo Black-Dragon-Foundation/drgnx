@@ -8,8 +8,12 @@ mod switcher;
 
 use lykill::{KeyCode, KeyEvent, Named};
 use serde_json::json;
-use smidja::{Dir4, GroupId, MoveTarget, Origin, Refusal, Side, WorkbenchRead as _};
+use smidja::{
+    Dir, Dir4, Draft, FocusTarget, GroupId, MoveTarget, Origin, Refusal, Region, Side,
+    WorkbenchRead as _,
+};
 
+use crate::chrome::LayerKind;
 use crate::frame::{App, Changed, WindowAct};
 
 /// The setting: how far a border moves at one press of an arrow in resize mode, in logical pixels.
@@ -464,28 +468,77 @@ impl App {
         snap.read().groups(w).len()
     }
 
-    /// The keys go where the layout's focus is now: to the text of the active tile, or to the Explorer.
+    /// The keys go where the layout's focus is now: to the text of the active tile, to the view of the left panel, to
+    /// the Agents panel at the right, or to the bottom panel; a drawer of a narrow window is its side.
     pub(crate) fn keys_follow_tile(&mut self, os: u64) {
         let Some(&w) = self.wins.get(&os) else {
             return;
         };
-        let (left, tab) = {
+        let (region, view, tab) = {
             let snap = self.workbench.snapshot(&mut self.engine);
             let draft = snap.read();
             let Some(win) = draft.window(w) else {
                 return;
             };
-            let left = *win.focus.base() == smidja::Focus::Left;
-            let tab = draft.group(win.center.active_group).and_then(|g| g.active);
-            (left, tab)
+            let region = draft.side_overlay(w).or(match *win.focus.base() {
+                smidja::Focus::Left => Some(Region::Left),
+                smidja::Focus::Right => Some(Region::Right),
+                smidja::Focus::Bottom => Some(Region::Bottom),
+                _ => None,
+            });
+            let place = win.left.place.as_deref();
+            let view = place
+                .and_then(|p| draft.kinds().place(p))
+                .and_then(|p| p.view.clone());
+            let tab = match region {
+                Some(Region::Bottom) => win.bottom.active,
+                _ => draft.group(win.center.active_group).and_then(|g| g.active),
+            };
+            (region, view, tab)
         };
-        if left {
-            if let Err(e) = self.explorer_focus(os) {
-                tracing::debug!("the Explorer did not take the keys: {e}");
-            }
-        } else {
-            self.keys_to(os, tab);
+        match (region, view) {
+            (Some(Region::Left), Some(view)) => self.docs.documents().want_list(os, &view),
+            (Some(Region::Right), _) => self.keys_to_agents(os),
+            _ => self.keys_to(os, tab),
         }
+    }
+
+    /// `focus.next` and `focus.previous`: the keys go to the next part of window OS (BACK: the one before), the
+    /// Explorer, each tile, the Agents panel and the bottom panel. In what lies over the window, and in a window with
+    /// one part only, they walk its controls.
+    pub(crate) fn focus_part(&mut self, os: u64, back: bool) -> Changed {
+        let drawer = matches!(
+            self.docs.layer(os),
+            Some((LayerKind::Drawer | LayerKind::LeftDrawer, _))
+        );
+        if (!self.docs.documents().has_overlay(os) || drawer) && self.cycle_parts(os, back) {
+            self.keys_follow_tile(os);
+        } else {
+            self.docs.documents().walk_focus(os, back);
+        }
+        self.all_dirty()
+    }
+
+    /// The layout's focus goes to the next part of window OS; false when there is no other one.
+    fn cycle_parts(&mut self, os: u64, back: bool) -> bool {
+        // the layout hears first where the keys are
+        let in_panel = self.agents_have_keys(os);
+        let mut moved = false;
+        let done = self.intent(os, |d, w| {
+            if in_panel {
+                d.focus(w, FocusTarget::Region(Region::Right), Origin::User)?;
+            }
+            let at = |d: &Draft| (d.focus_of(w).map(|f| f.base().clone()), d.side_overlay(w));
+            let before = at(d);
+            let dir = if back { Dir::Prev } else { Dir::Next };
+            d.cycle_region(w, dir, Origin::User)?;
+            moved = at(d) != before;
+            Ok(())
+        });
+        if let Err(e) = done {
+            tracing::debug!("the keys stay in their part: {e}");
+        }
+        moved
     }
 
     /// The mark on the focused tile of window OS: resize mode, or full size; empty: none. FULL: the window shows one of

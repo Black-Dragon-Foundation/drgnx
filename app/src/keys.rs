@@ -871,11 +871,7 @@ impl App {
             "pack.install" | "pack.later" | "pack.refuse" => self.pack_command(os, id, None),
             "keys.use-emacs" => self.change_setting(b, KEY_PROFILE, "emacs".into()),
             "keys.use-vscode" => self.change_setting(b, KEY_PROFILE, "vscode".into()),
-            "focus.next" | "focus.previous" => {
-                let docs = self.docs.documents();
-                docs.walk_focus(os, id == "focus.previous");
-                Ok(self.all_dirty())
-            }
+            "focus.next" | "focus.previous" => Ok(self.focus_part(os, id == "focus.previous")),
             i if crate::clipboard::act::is_act(i) => self.clip_command(b, os, i),
             "edit.paste-older" => self.paste_older(b, os),
             "edit.yank-older" => self.yank_older(b, os),
