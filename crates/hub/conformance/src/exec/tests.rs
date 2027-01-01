@@ -249,9 +249,11 @@ fn this_process_shows_its_argv_and_environment() {
 }
 
 /// `refused` fails on a dumpable process (this one): its environment reads without `CAP_SYS_PTRACE`.
-#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_dumpable_process_is_not_refused() {
+    if !crate::platform::LINUX {
+        return;
+    }
     saman::entry(|b| {
         let e = environ_refused(b, std::process::id()).unwrap_err();
         assert!(e.contains("is dumpable"), "{e}");
@@ -260,9 +262,11 @@ fn a_dumpable_process_is_not_refused() {
 }
 
 /// A failure that names a silent hub says what its threads wait on and how busy the machine is.
-#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn the_wait_report_names_the_threads_and_the_load() {
+    if !crate::platform::LINUX {
+        return;
+    }
     saman::entry(|b| {
         let r = proc_waits(b, std::process::id());
         assert!(r.contains("load average: "), "{r}");

@@ -1,6 +1,7 @@
 //! Hubs under test (a process in its own temporary root) and the connections to them.
 
 use crate::matcher::{self, Captures};
+use crate::platform::PROC;
 use draugr::StdChild as Child;
 use hmac::{Hmac, KeyInit, Mac};
 use runstav::paths::{self, Env};
@@ -565,9 +566,6 @@ pub fn describe(status: std::process::ExitStatus) -> String {
         _ => "an unknown status".into(),
     }
 }
-
-/// The folder where the kernel tells of its processes (a test has a stand-in).
-const PROC: &str = "/proc";
 
 /// The processes that process PID started and that run now, from the folder PROC. Only Linux says so; elsewhere none.
 fn children(b: &saman::Blocking, proc: &Path, pid: u32) -> Vec<u32> {
@@ -1926,9 +1924,11 @@ mod tests {
 
     /// The kernel's own folder says which programs a process started: the shell is the hub here, and `cat` its agent, which
     /// answers a line once it runs.
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_kernel_names_the_programs_that_a_process_started() {
+        if !crate::platform::LINUX {
+            return;
+        }
         saman::entry(|b| {
             let mut hub = Command::new("sh")
                 .args(["-c", "exec 3<&0; cat <&3 & wait"])

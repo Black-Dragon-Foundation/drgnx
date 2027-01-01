@@ -9,6 +9,7 @@ mod exec;
 mod http;
 mod hub;
 mod matcher;
+mod platform;
 mod report;
 mod scenario;
 mod shard;
@@ -326,8 +327,8 @@ fn run(b: &saman::Blocking) -> ExitCode {
             .iter()
             .any(|s| s.requires.iter().any(|t| t == "sudo"))
             && scenario::sudo_available(b),
-        linux: cfg!(target_os = "linux"),
-        macos: cfg!(target_os = "macos"),
+        linux: platform::LINUX,
+        macos: platform::MACOS,
         test_hooks: hooks_needed && test_hooks(b, &args.hub_bin),
         perf: args.perf.is_some(),
         podman: scenario::podman_available(b),

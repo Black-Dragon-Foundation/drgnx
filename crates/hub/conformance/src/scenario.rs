@@ -535,7 +535,7 @@ pub fn gate(s: &Scenario, h: &Host) -> Gate {
 /// Has this process `CAP_SYS_PTRACE` (bit 19 of `CapEff` in `/proc/self/status`)?  Linux only; on macOS (and Android,
 /// where the harness does not run) nothing to drop: false.
 pub fn ptrace_effective(b: &saman::Blocking) -> bool {
-    eitri::fs::read_sys_to_string(b, "/proc", "self/status")
+    crate::platform::own(b, "status")
         .ok()
         .and_then(|s| {
             s.lines()
@@ -548,7 +548,7 @@ pub fn ptrace_effective(b: &saman::Blocking) -> bool {
 /// Does this process run in SELinux's `user_t` (the type, third field of `/proc/self/attr/current`)?  False without
 /// SELinux.
 pub fn selinux_user_t(b: &saman::Blocking) -> bool {
-    eitri::fs::read_sys_to_string(b, "/proc", "self/attr/current")
+    crate::platform::own(b, "attr/current")
         .is_ok_and(|c| c.trim_end_matches(['\0', '\n']).split(':').nth(2) == Some("user_t"))
 }
 

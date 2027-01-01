@@ -71,7 +71,7 @@
 mod mock_acp;
 #[path = "../mock_cloud/mod.rs"]
 mod mock_cloud;
-#[path = "../mock_keyring.rs"]
+#[path = "../platform/mock_keyring.rs"]
 mod mock_keyring;
 #[path = "../wait.rs"]
 mod wait;
