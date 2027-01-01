@@ -688,18 +688,11 @@ pub type Stamp = (SystemTime, u64, (u64, i64, i64));
 /// FILE's stamp.
 pub(crate) fn stamp(b: &saman::Blocking, file: &Path) -> std::io::Result<Stamp> {
     let meta = eitri::fs::metadata(b, file)?;
-    Ok((meta.modified()?, meta.len(), changed(&meta)))
-}
-
-#[cfg(unix)]
-fn changed(meta: &std::fs::Metadata) -> (u64, i64, i64) {
-    use std::os::unix::fs::MetadataExt;
-    (meta.ino(), meta.ctime(), meta.ctime_nsec())
-}
-
-#[cfg(not(unix))]
-fn changed(_: &std::fs::Metadata) -> (u64, i64, i64) {
-    (0, 0, 0)
+    Ok((
+        meta.modified()?,
+        meta.len(),
+        crate::platform::changed(&meta),
+    ))
 }
 
 /// The hub's tick: at the first one, and whenever another list came in force in DENY, gives the list to APPLY: [`apply`],

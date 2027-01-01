@@ -58,7 +58,7 @@ jord = { clean = true, state = true, platform = true }
 gleipnir = { clean = true, state = true, lean = true }
 njosn = { clean = true, state = true }
 gleipnir-escape = { clean = true, state = true, state_later = ["no-poll"] }
-norn = { clean = true, state = true }
+norn = { platform = true, clean = true, state = true }
 verk = { clean = true, state = true }
 glugg = { clean = true, state = true, lean = true }
 ferja = { clean = true, state = true, lean = true }

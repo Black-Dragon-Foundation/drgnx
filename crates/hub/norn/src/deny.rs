@@ -1418,10 +1418,10 @@ fn hard_name(part: Component<'_>) -> bool {
 }
 
 /// PATH as the list compares it. One name can be written in two ways in Unicode (`é` as one letter, or `e` with a
-/// mark), and the user sees one name: both are compared in the composed form. macOS volumes fold case by default too
-/// (`cfg(target_os = "macos")`); Linux and Android tell the cases apart.
+/// mark), and the user sees one name: both are compared in the composed form. A system whose volumes fold case by
+/// default (macOS) compares in lower case too.
 fn fold(path: &Path) -> Cow<'_, Path> {
-    if cfg!(target_os = "macos") {
+    if crate::platform::FOLDS_CASE {
         let lower = path.to_string_lossy().to_lowercase();
         return Cow::Owned(PathBuf::from(composed(&lower).as_ref()));
     }
@@ -1665,7 +1665,7 @@ fn read_json(b: &saman::Blocking, path: &Path) -> Config {
         Ok(json) => Config::Read {
             json,
             as_read,
-            loose: loose_mode(&meta),
+            loose: crate::platform::loose_mode(&meta),
         },
         Err(e) => Config::Bad {
             why: format!("not JSON ({e})"),
@@ -1680,18 +1680,6 @@ fn versioned<'a>(json: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
     (json.get("version").and_then(Value::as_u64) == Some(1))
         .then(|| json.get(key).and_then(Value::as_array))
         .flatten()
-}
-
-/// Group- or other-writable (Linux, macOS and Android are all `unix`).
-#[cfg(unix)]
-fn loose_mode(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o022 != 0
-}
-
-#[cfg(not(unix))]
-fn loose_mode(_: &fs::Metadata) -> bool {
-    false
 }
 
 #[cfg(test)]
