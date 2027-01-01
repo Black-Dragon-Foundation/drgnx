@@ -671,11 +671,11 @@ fn tier1_of_a_checkout_and_one_saved_file() {
 
             // one saved file: its blob changes, tier 1 reads it again, and its new name is found by symbol and keyword
             let mut texts = texts;
-            let target = "core/drgnx-timer.el".to_string();
+            let target = "crates/hub/hrafn/src/lib.rs".to_string();
             let mut text = texts[&target].clone();
-            text.extend_from_slice(
-                b"\n(defun drgnx-bench-brand-new-symbol () \"A brand new function.\" 1)\n",
-            );
+            // made here, so that only the saved file has the name: this file is in the listing too
+            let symbol = ["drgnx_bench", "brand_new_symbol"].join("_");
+            text.extend_from_slice(format!("\nfn {symbol}() {{}}\n").as_bytes());
             texts.insert(target.clone(), text);
             for l in &mut list {
                 if l.path == target {
@@ -693,7 +693,7 @@ fn tier1_of_a_checkout_and_one_saved_file() {
             let a = search(
                 &store,
                 &Query {
-                    text: "drgnx-bench-brand-new-symbol".into(),
+                    text: symbol.clone(),
                     scope: Scope::Code,
                     k: 5,
                     path_weight: hrafn::query::PATH_WEIGHT,
