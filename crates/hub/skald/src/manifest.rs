@@ -113,6 +113,10 @@ pub struct Files {
     /// Extensions without the dot.
     #[serde(default)]
     pub extensions: Vec<String>,
+    /// Folder names under which another pack that claims one of the extensions has the file; everywhere else this
+    /// pack has it.
+    #[serde(default)]
+    pub leaves: Vec<String>,
     /// Whole file names (`Makefile`).
     #[serde(default)]
     pub names: Vec<String>,

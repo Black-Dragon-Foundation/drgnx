@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Why an extension cannot be installed: the list has no ready parser for this computer.
 const NOT_HERE: &str = "The list has no ready parser for this computer yet.";
+/// Why an extension cannot be installed: its row needs a later drgnx.
+const NEEDS_NEWER: &str = "Needs a newer drgnx.";
 
 /// The installs that run at the same time: each can fetch and build.
 const AT_ONCE: usize = 4;
@@ -220,6 +222,9 @@ impl Shelf {
     /// Whether ROW cannot be installed on this computer: the list has ready parsers, none for it, and its parsers are
     /// not on the disk either.
     fn not_here(&self, b: &saman::Blocking, row: &Row) -> bool {
+        if row.needs_newer(env!("CARGO_PKG_VERSION")) {
+            return true;
+        }
         if row.ready.is_empty() || store::platform().is_some_and(|p| row.ready.contains_key(p)) {
             return false;
         }
@@ -351,7 +356,13 @@ impl Shelf {
                     size: row.map_or(0, |r| r.size),
                     needs_compiler: not_here.contains(id),
                     parser_missing: own.is_none() && unparsed.contains(id),
-                    note: note.map(str::to_owned),
+                    note: note
+                        .or_else(|| {
+                            let newer = not_here.contains(id)
+                                && row.is_some_and(|r| r.needs_newer(env!("CARGO_PKG_VERSION")));
+                            newer.then_some(NEEDS_NEWER)
+                        })
+                        .map(str::to_owned),
                     reason: withdrawn
                         .or(failed)
                         .or_else(|| unbuilt.then(|| foreign::NOT_BUILT.to_owned())),
@@ -417,14 +428,17 @@ impl Shelf {
             })
             .map(|r| r.id.as_str())
             .collect();
-        let languages = list
+        // nothing is offered that cannot be installed here, and such a row takes no file from another
+        let offered: Vec<&Row> = list
             .rows
             .iter()
-            .filter(|r| wanted.contains(r.id.as_str()) && r.withdrawn.is_none())
-            // nothing is offered that cannot be installed here
-            .filter(|r| !self.not_here(b, r))
+            .filter(|r| r.withdrawn.is_none() && !self.not_here(b, r))
+            .collect();
+        let languages = offered
+            .iter()
+            .filter(|r| wanted.contains(r.id.as_str()))
             .filter_map(|r| {
-                let count = files.iter().filter(|f| is_of(r, f)).count();
+                let count = files.iter().filter(|f| is_of(r, &offered, f)).count();
                 (count > 0).then(|| MissingLanguage {
                     id: r.id.clone(),
                     name: r.name.clone(),
@@ -563,7 +577,12 @@ impl Shelf {
         let started: Vec<(Row, u64)> = {
             let mut held = saman::lock(&self.held);
             for id in &not_here {
-                held.failed.insert(id.clone(), NOT_HERE.to_owned());
+                let newer = list
+                    .rows
+                    .iter()
+                    .any(|r| r.id == *id && r.needs_newer(env!("CARGO_PKG_VERSION")));
+                let why = if newer { NEEDS_NEWER } else { NOT_HERE };
+                held.failed.insert(id.clone(), why.to_owned());
             }
             rows.into_iter()
                 .filter(|row| !not_here.contains(&row.id))
@@ -832,11 +851,51 @@ mod tests;
 #[cfg(test)]
 mod tests_cards;
 
-/// Whether the file at PATH is one of the language of ROW.
-fn is_of(row: &Row, path: &str) -> bool {
+/// Whether the file at PATH is one of the language of ROW, of the rows ALL: an ending that two share, one of them
+/// leaving folders, is one row's by the file's folder ([`skald::builtin::claimant`]).
+fn is_of(row: &Row, all: &[&Row], path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    row.names.iter().any(|n| n == name)
-        || name
-            .rsplit_once('.')
-            .is_some_and(|(stem, end)| !stem.is_empty() && row.endings.iter().any(|e| e == end))
+    if row.names.iter().any(|n| n == name) {
+        return true;
+    }
+    let Some((stem, end)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let has = |r: &Row| r.endings.iter().any(|e| e == end);
+    if stem.is_empty() || !has(row) {
+        return false;
+    }
+    let claims = all.iter().filter(|r| has(r));
+    // with no folder left by any of them each one counts the file, as before
+    if claims.clone().all(|r| r.leaves.is_empty()) {
+        return true;
+    }
+    let claims = claims.map(|r| (r.id.as_str(), r.leaves.as_slice()));
+    skald::builtin::claimant(Path::new(path), claims) == Some(row.id.as_str())
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    #[test]
+    fn a_project_is_offered_only_the_rows_that_would_have_its_files() {
+        let list = "schema = 1\nnumber = 1\ndate = \"2027-01-01\"\n[[extension]]\nid = \"query\"\n\
+                    endings = [\"scm\"]\n[[extension]]\nid = \"scheme\"\nendings = [\"scm\", \"sld\"]\n\
+                    leaves = [\"queries\"]\n";
+        let list = skald::list::read(list.as_bytes()).unwrap();
+        let all: Vec<&Row> = list.rows.iter().collect();
+        let offered = |files: &[&str]| -> Vec<&str> {
+            let has = |r: &&&Row| files.iter().any(|f| is_of(r, &all, f));
+            all.iter().filter(has).map(|r| r.id.as_str()).collect()
+        };
+        assert_eq!(offered(&["p/queries/highlights.scm"]), ["query"]);
+        assert_eq!(offered(&["src/a.scm", "lib/queries/b.sld"]), ["scheme"]);
+        assert_eq!(
+            offered(&["src/a.scm", "queries/b.scm"]),
+            ["query", "scheme"]
+        );
+        // alone, the one that leaves folders has them too
+        assert!(is_of(all[1], &all[1..], "queries/b.scm"));
+    }
 }

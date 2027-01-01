@@ -1,7 +1,7 @@
 //! The rules a pack must meet: the schema checks every pack passes, and, for a pack that is not built in, the command,
 //! install, reserved-name and claim rules (design §3.5, B2).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
 
@@ -48,6 +48,8 @@ pub(crate) fn p(kind: ProblemKind, path: impl Into<String>, message: impl Into<S
 #[derive(Clone, Debug, Default)]
 pub struct Claims {
     extensions: HashMap<String, String>,
+    /// The owners that leave folders to another claimant of an ending (`files.leaves`).
+    leavers: HashSet<String>,
     names: HashMap<String, String>,
     shebangs: Vec<(String, String)>,
     classic: HashMap<String, String>,
@@ -59,6 +61,9 @@ impl Claims {
     /// Records everything MANIFEST owns.
     pub fn add_pack(&mut self, m: &Manifest) {
         let o = &m.pack;
+        if !m.files.leaves.is_empty() {
+            self.leavers.insert(o.clone());
+        }
         for e in &m.files.extensions {
             self.extensions
                 .entry(e.clone())
@@ -622,7 +627,9 @@ pub fn check(m: &Manifest, source: Source, claims: &Claims) -> Vec<Problem> {
     if fetched {
         let other = |o: &String| *o != m.pack;
         for (i, e) in m.files.extensions.iter().enumerate() {
-            if let Some(o) = claims.extensions.get(e).filter(|o| other(o)) {
+            // two can claim an ending when exactly one of them says which folders it leaves to the other
+            let shared = |o: &String| claims.leavers.contains(o) == m.files.leaves.is_empty();
+            if let Some(o) = claims.extensions.get(e).filter(|o| other(o) && !shared(o)) {
                 out.push(p(
                     Claim,
                     format!("files.extensions[{i}]"),

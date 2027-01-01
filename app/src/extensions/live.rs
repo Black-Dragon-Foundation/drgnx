@@ -137,7 +137,9 @@ pub(super) fn language(row: &ShelfRow) -> Language {
     let about = if row.newer {
         "A newer one comes with the download. Yours stays.".to_owned()
     } else if row.needs_compiler {
-        "Not for this computer yet.".to_owned()
+        // the hub says why when it is not this computer
+        let why = row.note.clone();
+        why.unwrap_or_else(|| "Not for this computer yet.".to_owned())
     } else if !row.ours && stands == Stands::Working && row.step.as_deref() == Some("build") {
         line_of(step_words("build"))
     } else if !row.ours

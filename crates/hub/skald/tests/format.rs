@@ -402,6 +402,31 @@ fn a_claim_over_another_packs_files_is_refused() {
     assert_eq!(ps, []);
 }
 
+// Scheme and the Tree-sitter query files share `.scm`: one of the two says which folders it leaves to the other.
+#[test]
+fn two_claim_an_ending_only_when_exactly_one_leaves_folders() {
+    let with = |name: &str, leaves: &str| {
+        let text = scala()
+            .replace("pack = \"scala\"", &format!("pack = \"{name}\""))
+            .replace(
+                r#"extensions = ["kt", "kts"]"#,
+                &format!("extensions = [\"kt\"]{leaves}"),
+            );
+        read(text.as_bytes()).unwrap()
+    };
+    let (plain, leaver) = ("", "\nleaves = [\"queries\"]");
+    let claimed = |owner: &str, asks: &str| {
+        let mut claims = Claims::default();
+        claims.add_pack(&with("first", owner));
+        let ps = check(&with("second", asks), Source::Fetched, &claims);
+        ps.iter().any(|p| p.path == "files.extensions[0]")
+    };
+    assert!(!claimed(plain, leaver));
+    assert!(!claimed(leaver, plain));
+    assert!(claimed(plain, plain));
+    assert!(claimed(leaver, leaver));
+}
+
 #[test]
 fn highlights_use_only_the_portable_subset() {
     let ok = r#"

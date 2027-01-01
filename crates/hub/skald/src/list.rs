@@ -57,6 +57,9 @@ pub struct Row {
     pub endings: Vec<String>,
     #[serde(default)]
     pub names: Vec<String>,
+    /// Folder names under which another row that has one of the endings has the file (`[files] leaves`).
+    #[serde(default)]
+    pub leaves: Vec<String>,
     /// What the extension gives: kinds of parts ([`crate::card::KINDS`]; a later list may name more).
     #[serde(default)]
     pub kinds: Vec<String>,
@@ -149,6 +152,15 @@ pub fn read(bytes: &[u8]) -> Result<List, Refused> {
 pub const OUR_REPOSITORIES: &str = "https://github.com/black-dragon-foundation/drgnx-ext-";
 
 impl Row {
+    /// Whether this drgnx, of version OURS, is too old for the row. A version that does not read counts as newer.
+    pub fn needs_newer(&self, ours: &str) -> bool {
+        let numbers =
+            |v: &str| -> Option<Vec<u64>> { v.split('.').map(|n| n.parse().ok()).collect() };
+        self.needs
+            .as_deref()
+            .is_some_and(|needs| numbers(needs).is_none_or(|n| Some(n) > numbers(ours)))
+    }
+
     /// Each repository that the row names: its own, and that of each ready library that has one.
     pub fn addresses(&self) -> impl Iterator<Item = &str> {
         let ready = self.ready.values().flatten();
@@ -194,6 +206,22 @@ mod tests {
 
     const LIST: &str = "schema = 1\nnumber = 7\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\n\
                         address = \"https://example.org/made-up\"\nendings = [\"mu\"]\nlater = 1\n";
+
+    #[test]
+    fn a_row_that_needs_a_later_version_is_too_new() {
+        let mut row = read(LIST.as_bytes()).unwrap().rows.remove(0);
+        assert!(!row.needs_newer("0.1.0"));
+        for (needs, newer) in [
+            ("0.1.0", false),
+            ("0.0.9", false),
+            ("0.1.1", true),
+            ("0.10.0", true),
+            ("later", true),
+        ] {
+            row.needs = Some(needs.to_owned());
+            assert_eq!(row.needs_newer("0.1.0"), newer, "{needs}");
+        }
+    }
 
     #[test]
     fn a_row_with_a_key_from_a_later_drgnx_is_read() {

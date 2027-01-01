@@ -25,6 +25,25 @@ macro_rules! pack {
     };
 }
 
+/// Of the CLAIMS on the ending of the file PATH, each with the folders that it leaves to another, the one that has it:
+/// one that leaves folders has the file outside them, under them another one has it. The one rule for a file's language
+/// and for what a project is asked to install.
+pub fn claimant<'a, T>(
+    path: &Path,
+    claims: impl Iterator<Item = (T, &'a [String])> + Clone,
+) -> Option<T> {
+    let left = |leaves: &[String]| {
+        let mut folders = path.parent().into_iter().flat_map(Path::components);
+        folders.any(|c| leaves.iter().any(|l| c.as_os_str() == l.as_str()))
+    };
+    claims
+        .clone()
+        .find(|(_, l)| !l.is_empty() && !left(l))
+        .or_else(|| claims.clone().find(|(_, l)| !left(l)))
+        .or_else(|| claims.clone().next())
+        .map(|(id, _)| id)
+}
+
 /// (name, folder) of every extension of `packs/`, by name. A test holds it equal to `packs/`. No release build has it.
 #[cfg(any(test, feature = "test-grammars"))]
 pub const FOLDERS: &[(&str, Folder)] = &[
@@ -233,12 +252,9 @@ impl Languages {
             .or_else(|| {
                 let ext = ext.as_ref()?;
                 let given = self.given.iter().find(|(e, _)| e == ext);
-                given.map(|(_, pack)| pack.as_str()).or_else(|| {
-                    self.manifests
-                        .iter()
-                        .find(|m| m.files.extensions.contains(ext))
-                        .map(|m| m.pack.as_str())
-                })
+                given
+                    .map(|(_, pack)| pack.as_str())
+                    .or_else(|| self.claimant(path, ext))
             })
             .or_else(|| self.named(name.split_once('.')?.0))
             .or_else(|| {
@@ -248,6 +264,19 @@ impl Languages {
                     .find(|(_, _, exts)| exts.contains(&ext))
                     .map(|(id, _, _)| *id)
             })
+    }
+
+    /// The pack whose extension EXT is, for the file PATH. Of two that claim it, one leaves folders to the other
+    /// (`files.leaves`): under such a folder the other has the file, everywhere else that one.
+    fn claimant(&self, path: &Path, ext: &String) -> Option<&str> {
+        let claims = self
+            .manifests
+            .iter()
+            .filter(|m| m.files.extensions.contains(ext));
+        claimant(
+            path,
+            claims.map(|m| (m.pack.as_str(), m.files.leaves.as_slice())),
+        )
     }
 
     /// The pack that takes the file name NAME.

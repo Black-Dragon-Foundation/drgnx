@@ -91,6 +91,7 @@ fn named_row(address: String, commit: String) -> Row {
         ready: BTreeMap::new(),
         uses: Vec::new(),
         withdrawn: None,
+        leaves: Vec::new(),
     }
 }
 

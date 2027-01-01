@@ -67,6 +67,7 @@ One TOML file. Every key is known; a misspelt or unknown key is refused with its
 |---|---|
 | `schema`, `summary` | `schema` is the manifest format (1). With no `extension.toml`, also `pack`, `version`, `name`, `license`, `maintainers` |
 | `[files]` | `extensions` (no dot), `names`, `shebangs` (regexps on the interpreter's base name), `mode_regexp` |
+| `[files] leaves` | folder names under which another pack that claims one of the extensions has the file; everywhere else this pack has it. Two packs can claim an extension only when exactly one of them has this key. The index reads the extension alone, so it does not follow the folders |
 | `[[grammars]]` | units keyed by language `name`. Pinned: `repo` (https), `commit` (40 hex), `tree_sha256` (64 hex), `src`; or referenced: `from_pack`. `required = true` must load before the mode is remapped |
 | `[mode]` | `generic = true` (with `indent = [["NODE", N], …]`), or `ts = "MODE"` with `builtin = true` (and `classic = "MODE"`), or `ts = "MODE"` with `package = "PKG"` |
 | `[[servers]]` | a language server: see "Language servers" below |
