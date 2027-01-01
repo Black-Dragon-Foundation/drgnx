@@ -26,6 +26,7 @@ use crate::forget::files_with;
 use crate::kept::{closed, hold_saves, saves_end};
 use crate::pane::{notices, until_app};
 use crate::thumb::{numbered_lines, views};
+use crate::tiles::pointer;
 
 /// A word that is in the files, the searches and the messages of the tests, and never in a remembered place.
 const SECRET: &str = "marked-word";
@@ -1238,6 +1239,51 @@ run!(
 
 // Proves: the tab of a conversation that is hidden behind a file has the name of its agent when the agents are read, and then
 // what the agent does. No word of it goes into the places.
+run!(a_conversation_is_dragged_to_another_window, |b, rt, at| {
+    let mut app = at.with(b, &rt, &["a.txt"]);
+    until(b, &rt, &mut app, |app| there(app, "agents"));
+    let text = views(&mut app)[0];
+    command(&mut app, b, "agent.focus");
+    command(&mut app, b, "agent.open-tab");
+    until(b, &rt, &mut app, |app| says(app, 1, "line 100"));
+    // the tab of the agent's name, in the row of tabs over the text
+    let tab_of = |app: &mut App, os: u64, title: &str| {
+        let (from, to) = (text.x.0, text.x.0 + text.w.0);
+        let over = |r: &mynd::LpRect| r.y.0 < text.y.0 && r.x.0 >= from && r.x.0 < to;
+        let all = app.window_boxes(os);
+        let tab = all.iter().find(|x| x.text == title && over(&x.rect));
+        tab.map(|x| (x.rect.x.0 + x.rect.w.0 / 2.0, x.rect.y.0 + x.rect.h.0 / 2.0))
+    };
+    let names = ["Claude", "Gemini"];
+    let name = names.into_iter().find(|n| tab_of(&mut app, 1, n).is_some());
+    let name = name.expect("the name of the agent");
+    command(&mut app, b, "window.new-for-project");
+    common::configure(&mut app, 100, SIZE);
+    common::draw(&mut app, b, 100);
+    common::draw(&mut app, b, 1);
+    let at_tab = tab_of(&mut app, 1, name).expect("the tab");
+    let held = Some(skel::event::NHSHELL_BUTTON_PRESSED);
+    pointer(&mut app, b, 1, at_tab, None);
+    pointer(&mut app, b, 1, at_tab, held);
+    pointer(&mut app, b, 1, (at_tab.0, at_tab.1 + 40.0), None);
+    pointer(&mut app, b, 1, (at_tab.0, 2000.0), None);
+    let over = skel::event::DndEv {
+        x: 700.0,
+        y: 450.0,
+        own: 1,
+        ..Default::default()
+    };
+    for event in [ShellEvent::DndEnter(over), ShellEvent::DndDrop(over)] {
+        app.step(Record::new(event, 100, 0)).expect("the drag");
+    }
+    common::turn(&mut app, b, 100);
+    common::draw(&mut app, b, 1);
+    until(b, &rt, &mut app, |app| says(app, 100, "line 100"));
+    assert!(tab_of(&mut app, 100, name).is_some(), "the tab came");
+    assert!(tab_of(&mut app, 1, name).is_none(), "the tab left");
+    drop(app);
+});
+
 run!(a_hidden_conversation_has_its_agents_name, |b, rt, at| {
     let mut app = at.with(b, &rt, &["a.txt"]);
     let file = at.file("one", "a.txt");

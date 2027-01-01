@@ -47,7 +47,13 @@ fn command(app: &mut App, b: &saman::Blocking, at: u64, id: &str) {
 }
 
 /// The left button is at AT in window ID in STATE, or the pointer moves there with no state.
-fn pointer(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), state: Option<u32>) {
+pub(crate) fn pointer(
+    app: &mut App,
+    b: &saman::Blocking,
+    id: u64,
+    at: (f32, f32),
+    state: Option<u32>,
+) {
     let ev = PointerEv {
         x: f64::from(at.0),
         y: f64::from(at.1),
