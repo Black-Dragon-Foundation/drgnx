@@ -236,6 +236,131 @@ fn the_keys_alone_read_the_exception_and_reach_a_variable() {
     .unwrap();
 }
 
+/// The text of each event of the log, as it is written.
+struct Catch(std::sync::Arc<std::sync::Mutex<String>>);
+
+impl tracing::field::Visit for &Catch {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let mut log = saman::lock(&self.0);
+        writeln!(log, "{field}={value:?}").unwrap();
+    }
+}
+
+impl tracing::Subscriber for Catch {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        span.record(&mut &*self);
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut &*self);
+    }
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut &*self);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The files under DIR whose bytes hold WORDS.
+fn files_with(b: &saman::Blocking, dir: &std::path::Path, words: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in eitri::fs::read_dir(b, dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            found.extend(files_with(b, &path, words));
+        } else if let Ok(bytes) = eitri::fs::read(b, &path)
+            && bytes.windows(words.len()).any(|w| w == words.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+// Proves: what is typed for a password leaves its field when the view closes, when a session ends and when the project
+// closes; it is in no file that the editor keeps (drafts and restore) and in no line of its log.
+#[test]
+fn a_typed_password_leaves_the_field_and_is_written_nowhere() {
+    const TYPED: &str = "swordfish-9931";
+    let log = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let _log = tracing::subscriber::set_default(Catch(log.clone()));
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
+        app.keep_unsaved(b).unwrap();
+        stub.answer(
+            "debug/configs",
+            json!({ "configs": [{ "id": "launch:0", "name": "Solve", "source": "launch", "type": "lldb",
+                "request": "launch", "needs_trust": false }] }),
+        );
+        stub.answer("debug/runs/list", json!({ "runs": [] }));
+        let state = |sessions: Value| {
+            json!({ "sessions": sessions, "watches": [], "functions": [], "filters": [], "breakpoints": [] })
+        };
+        let running = json!([{ "id": "s1", "name": "Other", "state": "running", "adapter": "lldb" }]);
+        stub.answer("debug/state", state(running));
+        stub.answer(
+            "debug/start",
+            json!({ "needs": [{ "input": { "id": "key", "description": "The key of the server", "password": true } }] }),
+        );
+        app.run_id(b, 1, "debug.focus", Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        until_app(b, &rt, &mut app, |app| app.window_text(1).contains("Other"));
+        let type_it = |app: &mut App| {
+            app.run_id(b, 1, "debug.start", Value::Null);
+            until_app(b, &rt, app, |app| app.window_text(1).contains("The key of the server"));
+            let at = common::middle(app, 1, "Password");
+            common::click(app, b, 1, at);
+            common::type_keys(app, b, 1, TYPED);
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+            assert_eq!(app.debug_typed(1).as_deref(), Some(TYPED));
+            app.keep_unsaved(b).unwrap();
+        };
+        let emptied = |app: &mut App, when: &str| {
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+            assert_eq!(app.debug_typed(1).as_deref(), Some(""), "{when}");
+        };
+        // the view closes
+        type_it(&mut app);
+        app.run_id(b, 1, "scm.focus", Value::Null);
+        emptied(&mut app, "another view");
+        app.run_id(b, 1, "debug.focus", Value::Null);
+        emptied(&mut app, "back");
+        app.run_id(b, 1, "debug.ask-cancel", Value::Null);
+        // a session ends
+        type_it(&mut app);
+        stub.answer("debug/state", state(json!([])));
+        stub.push(&json!({ "event": "debug-ended", "data": { "session": "s1" } }));
+        until_app(b, &rt, &mut app, |app| app.debug_typed(1).as_deref() == Some(""));
+        app.run_id(b, 1, "debug.ask-cancel", Value::Null);
+        // the project closes
+        type_it(&mut app);
+        let other = dir.path().join("other");
+        eitri::fs::create_dir_all(b, &other).unwrap();
+        app.open_now(b, &other).unwrap();
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        app.open_now(b, &root).unwrap();
+        app.run_id(b, 1, "debug.focus", Value::Null);
+        common::turn(&mut app, b, 1);
+        assert!(app.debug_typed(1).is_none_or(|t| t.is_empty()));
+        app.keep_unsaved(b).unwrap();
+        assert_eq!(files_with(b, dir.path(), TYPED), Vec::<std::path::PathBuf>::new());
+        drop((stub, app, rt));
+    })
+    .unwrap();
+    assert!(!saman::lock(&log).contains(TYPED));
+}
+
 // Proves: the six buttons of a stopped program are inside the panel at its default width and at the smallest one.
 #[test]
 fn the_buttons_of_a_stopped_program_are_all_inside_the_panel() {

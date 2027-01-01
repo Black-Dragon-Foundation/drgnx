@@ -832,6 +832,46 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
     .unwrap();
 }
 
+// Proves: when a view gets lower (a tile opens under it), a stopped line that showed in it still shows; one that was
+// out of sight before does not move the view.
+#[test]
+fn a_stopped_line_stays_in_a_view_that_gets_lower() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", &lines(80)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).line_numbers().height(mynd::Size::Fill(1.0));
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let lh = line_h(b2, &w) as usize;
+        let stop = |line| mynd::Marks {
+            stops: [(line, mynd::MarkStop::Here)].into(),
+            ..Default::default()
+        };
+        // out of sight already: the view stays
+        assert!(docs.set_marks([(doc, stop(70))].into()));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.place(i, at(800.0, 400.0)).expect("lower");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(docs.top_line(v), Some(0));
+        // in sight, then under the fold of the lower view
+        let line = 400 / lh;
+        assert!(docs.set_marks([(doc, stop(line - 1))].into()));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.place(i, at(800.0, 200.0)).expect("lower");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let top = docs.top_line(v).expect("a top line");
+        let at_line = line - 2;
+        assert!(
+            top > 0 && top <= at_line && at_line < top + 200 / lh,
+            "{top}"
+        );
+    })
+    .unwrap();
+}
+
 // Proves: a file with marks has a column of 18 px left of the change bar; a breakpoint and a stopped line are drawn in
 // it, and a press there, and nowhere else, gives its line.
 #[test]

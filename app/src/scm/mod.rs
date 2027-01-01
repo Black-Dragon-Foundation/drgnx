@@ -24,6 +24,8 @@ use crate::side::{FIRST, SideView};
 use rows::{Data, ScmRow};
 
 pub(crate) const DOC: &str = "source-control";
+/// The tag of the view's list.
+const LIST: &str = "scm-list";
 
 /// Ask the hub METHOD with PARAMS for a TY; its answer comes back to [`App::scm_told`] for the project at ROOT, as
 /// WRAP says. A macro, so that it borrows only the link.
@@ -653,14 +655,42 @@ impl App {
         self.all_dirty();
     }
 
-    /// Ctrl+Enter in the message commits; none: the key is not Source Control's.
+    /// Enter on a row of the list does what a press on the row does; Ctrl+Enter in the message commits; none: the key
+    /// is not Source Control's.
     pub(crate) fn scm_key(&mut self, os: u64, ev: lykill::KeyEvent) -> Option<Changed> {
         use lykill::{KeyCode, Named};
-        if !ev.ctrl || ev.key != KeyCode::Named(Named::Enter) || self.scm_root(os).is_none() {
+        if ev.key != KeyCode::Named(Named::Enter) || self.scm_root(os).is_none() {
             return None;
         }
         let docs = self.docs.docs();
         let block = docs.focused(os)?;
+        // a list runs a row's command through the documents, which reach no app code
+        if !ev.ctrl && !ev.shift && !ev.alt && docs.tag(block) == Some(LIST) {
+            if docs.focus_unseen(os) {
+                return Some(Changed::Nothing);
+            }
+            let row = self
+                .docs
+                .documents()
+                .chosen_item(&mut self.engine, os, DOC)?;
+            let s = self.scm.get(self.root_at(os)?)?;
+            let id = s.shown.iter().find(|(_, o)| o.erase() == row)?.0;
+            let kind = rows::plan(&s.data, now())
+                .into_iter()
+                .find(|r| r.id == id)?
+                .kind;
+            let press = match kind.as_str() {
+                "section" => "scm.fold",
+                "file" => "scm.open",
+                "branch" => "scm.checkout",
+                "more" => "scm.more",
+                _ => return None,
+            };
+            return Some(self.scm_press(os, press, Some(row)));
+        }
+        if !ev.ctrl {
+            return None;
+        }
         if docs.tag(block).is_none_or(|t| t != "scm-message") {
             return None;
         }

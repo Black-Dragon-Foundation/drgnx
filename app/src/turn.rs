@@ -163,6 +163,7 @@ impl App {
             | self.sync_graph()
             | self.sync_inline_values()
             | self.sync_exception_line()
+            | self.sync_debug_secret()
         {
             let drawn = self.all_dirty();
             if out == Changed::Nothing {

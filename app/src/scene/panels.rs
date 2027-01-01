@@ -352,6 +352,9 @@ fn run_and_debug(
         );
         failed["category"] = json!("stderr");
         let lines = [compiled, load, read, steps, hidden, step, repeat, failed];
+        // the file shows with its stopped line before the console takes its lower half
+        app.sync_marks();
+        show(b, app, theme)?;
         app.debug_told(
             Path::new(ROOT),
             &DebugMsg::Event {

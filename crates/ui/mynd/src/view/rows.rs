@@ -26,6 +26,7 @@ use vefr::Buffer;
 use super::columns::{self, Rows};
 use super::deco::Range;
 use super::many::cursors_word;
+use super::marks::Stop;
 use super::nav;
 use super::picture;
 use super::preview;
@@ -814,6 +815,7 @@ impl Emit<'_> {
                 cell: cell_px / eff,
             }
         });
+        let rows_before = p.seen.map(|s| s.rows);
         p.seen = Some(Seen {
             across,
             rows: fit,
@@ -835,23 +837,38 @@ impl Emit<'_> {
             Some(Start::Jump { line, .. }) => line.take(),
             Some(Start::Place(_)) | None => None,
         };
+        let middle = |map: &DisplayMap, row: u64| {
+            map.line_of_row(row.saturating_sub(fit / 2).min(total.saturating_sub(fit)))
+        };
+        let mut to = None;
         if let Some(line) = line {
             p.reveal.get_or_insert(view.scroll.left_col);
-            let to = p.map.as_ref().and_then(|map| {
+            to = p.map.as_ref().and_then(|map| {
                 let (row, top) = (map.row_of_line(line), map.top_row(&view.scroll));
-                if row >= top && row < top + fit {
-                    return None;
-                }
-                let to = row.saturating_sub(fit / 2).min(total.saturating_sub(fit));
-                Some(map.line_of_row(to))
+                (row < top || row >= top + fit).then(|| middle(map, row))
             });
-            if let Some((to, part)) = to {
-                let n = p.n;
-                drop(st);
-                store.scroll_at(n, to, part);
-                let at = Placed { r: whole, clip };
-                return self.view_rows(b, (name, gutter_of, card), pane, at, vin, float);
-            }
+        } else if let Some(before) = rows_before.filter(|b| *b > fit) {
+            // the view got lower (a tile opened under it): a stopped line that it showed stays in it
+            to = p
+                .map
+                .as_ref()
+                .zip(debug_marks.as_ref())
+                .and_then(|(map, m)| {
+                    let top = map.top_row(&view.scroll);
+                    let stops = m.stops.iter().filter(|(_, s)| **s != Stop::Frame);
+                    stops
+                        .filter_map(|(line, _)| line.checked_sub(first_number))
+                        .map(|line| map.row_of_line(line))
+                        .find(|row| (top + fit..top + before).contains(row))
+                        .map(|row| middle(map, row))
+                });
+        }
+        if let Some((to, part)) = to {
+            let n = p.n;
+            drop(st);
+            store.scroll_at(n, to, part);
+            let at = Placed { r: whole, clip };
+            return self.view_rows(b, (name, gutter_of, card), pane, at, vin, float);
         }
         let (n, reveal, looks) = (p.n, p.reveal.take(), p.looks.clone());
         // a row of words is never wider than its view

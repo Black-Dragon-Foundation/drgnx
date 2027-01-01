@@ -266,6 +266,39 @@ fn a_file_with_conflict_marks_is_staged_only_after_a_question() {
     .unwrap();
 }
 
+// Proves: the keys alone fold a section of the list and open the file of a row.
+#[test]
+fn the_keys_alone_fold_a_section_and_open_a_file() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app) = merging(b, &rt, dir.path(), MARKED);
+        let press = |app: &mut App, chord: &str| {
+            let ev = lykill::parse_chord(chord).expect("a chord")[0];
+            common::key(app, b, 1, ev);
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+        };
+        let rows = |app: &mut App| {
+            app.window_boxes(1)
+                .iter()
+                .filter(|x| x.text == "a.txt")
+                .count()
+        };
+        assert_eq!(rows(&mut app), 1, "{}", app.window_text(1));
+        press(&mut app, "home");
+        press(&mut app, "enter");
+        assert_eq!(rows(&mut app), 0, "folded");
+        press(&mut app, "enter");
+        assert_eq!(rows(&mut app), 1, "unfolded");
+        press(&mut app, "down");
+        press(&mut app, "enter");
+        until_app(b, &rt, &mut app, |app| rows(app) > 1);
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 // Proves: a file in conflict whose marks are gone is staged with no question.
 #[test]
 fn a_repaired_file_is_staged_with_no_question() {

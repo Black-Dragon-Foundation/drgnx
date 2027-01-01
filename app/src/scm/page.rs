@@ -319,6 +319,7 @@ pub(super) fn install(
                     ui.show(row);
                 })
                 .group(DOC)
+                .tag(super::LIST)
                 .height(mynd::Size::Fill(1.0));
             })
             .height(mynd::Size::Fill(1.0))

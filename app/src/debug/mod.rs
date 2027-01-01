@@ -315,6 +315,12 @@ enum Configs {
 }
 
 impl Debugger {
+    /// Whether the start that waits asks for a password now: its field holds it.
+    fn asks_password(&self) -> bool {
+        let now = self.data.asking.as_ref().and_then(Ask::now);
+        matches!(now, Some(Need::Input { password: true, .. }))
+    }
+
     /// The rows as the view shows them now: all of them, or those that the filter leaves.
     fn rows(&mut self) -> Vec<DebugRow> {
         if self.word.is_empty() {
@@ -412,9 +418,16 @@ impl App {
     /// held are dropped.
     pub(crate) fn open_debugger(&mut self, root: Option<PathBuf>) {
         let held = &self.open_projects;
-        self.debugger.retain(|r, _| {
+        let stays = |r: &PathBuf| {
             root.as_ref() == Some(r) || held.holding(r).is_some_and(|p| p.root() == r)
-        });
+        };
+        let gone = self.debugger.iter().filter(|(r, _)| !stays(r));
+        let gone: Vec<State<String>> = gone.map(|(_, d)| d.answer).collect();
+        self.debugger.retain(|r, _| stays(r));
+        for field in gone {
+            self.engine
+                .write(Origin::Model, |w| field.set(w, String::new()));
+        }
         let Some(root) = root.filter(|r| !self.debugger.contains_key(r)) else {
             self.install_debugger();
             return;
@@ -692,6 +705,14 @@ impl App {
                 d.error.clone_from(&e.1);
             }
             DebugMsg::State(Ok(state)) => {
+                // a session that ended takes what was typed for a password with it
+                let ended = (d.data.sessions.iter())
+                    .any(|old| state.sessions.iter().all(|new| new.id != old.id));
+                if ended && d.asks_password() {
+                    let field = d.answer;
+                    self.engine
+                        .write(Origin::Model, |w| field.set(w, String::new()));
+                }
                 d.data.sessions.clone_from(&state.sessions);
                 d.data.watches.clone_from(&state.watches);
                 d.data.functions.clone_from(&state.functions);
@@ -1063,6 +1084,35 @@ impl App {
         self.sync_consoles(root);
         self.machine_follows(root);
         self.all_dirty();
+    }
+
+    /// Each turn: what was typed for a password leaves its field when no window shows Run and Debug of its project
+    /// (the view is closed, or the project is). Whether a field changed.
+    pub(crate) fn sync_debug_secret(&mut self) -> bool {
+        let shown: Vec<PathBuf> = (self.window_ids().into_iter())
+            .filter(|os| self.views.left_view(*os).as_deref() == Some(DOC))
+            .filter_map(|os| self.root_at(os).map(Path::to_path_buf))
+            .collect();
+        let hidden =
+            (self.debugger.iter()).filter(|(root, d)| d.asks_password() && !shown.contains(root));
+        let hidden: Vec<State<String>> = hidden.map(|(_, d)| d.answer).collect();
+        let mut changed = false;
+        for field in hidden {
+            if !self.engine.peek(field).is_empty() {
+                self.engine
+                    .write(Origin::Model, |w| field.set(w, String::new()));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// What the field of a question of a start holds, in window OS (a test of the password field).
+    #[doc(hidden)]
+    pub fn debug_typed(&mut self, os: u64) -> Option<String> {
+        let root = self.root_at(os)?.to_path_buf();
+        let field = self.debugger.get(&root)?.answer;
+        Some(self.engine.peek(field))
     }
 
     /// Each turn: the row that is marked and the row under the pointer show their buttons. Whether one changed.
