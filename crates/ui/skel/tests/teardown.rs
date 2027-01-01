@@ -8,7 +8,7 @@ use std::time::Duration;
 use stund::Instant;
 
 fn fds(b: &saman::Blocking) -> usize {
-    eitri::fs::read_dir(b, "/proc/self/fd").unwrap().count()
+    eitri::fs::read_dir(b, SELF_FD).unwrap().count()
 }
 
 fn tasks(b: &saman::Blocking) -> usize {
@@ -18,12 +18,7 @@ fn tasks(b: &saman::Blocking) -> usize {
 /// What the process holds resident, and its own memory in swap, in KiB: VmRSS alone loses what was swapped out, and
 /// the drawn buffer is a shared mapping, which the process's own memory does not count.
 fn rss_kib(b: &saman::Blocking) -> u64 {
-    let status = eitri::read_string(
-        b,
-        std::path::Path::new(&format!("/proc/{}/status", std::process::id())),
-        1 << 16,
-    )
-    .unwrap();
+    let status = own_status(b);
     let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
     let rss: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
     rss + raun::memory::usage(b).unwrap().swap / 1024

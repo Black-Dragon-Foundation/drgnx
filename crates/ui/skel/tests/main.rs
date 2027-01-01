@@ -18,6 +18,7 @@ mod csd;
 #[cfg(feature = "wayland")]
 mod cursor;
 #[cfg(target_os = "linux")]
+#[path = "platform/dialog.rs"]
 mod dialog;
 #[cfg(feature = "wayland")]
 mod dnd;
@@ -29,6 +30,7 @@ mod keyboard;
 #[cfg(feature = "wayland")]
 mod layer;
 #[cfg(target_os = "linux")]
+#[path = "platform/less_motion.rs"]
 mod less_motion;
 #[cfg(feature = "wayland")]
 mod pacer;

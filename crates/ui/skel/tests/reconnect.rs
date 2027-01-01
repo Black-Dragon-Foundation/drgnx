@@ -996,7 +996,7 @@ mod reconnect_cases {
     /// The open descriptors as `FD -> TARGET` lines, sorted by number: what each one is (`socket:[inode]`, `pipe:[inode]`,
     /// `anon_inode:[eventfd]`, a file, `/memfd:NAME (deleted)`). The listing's own directory descriptor is among them.
     fn fd_lines(b: &saman::Blocking) -> Vec<String> {
-        let mut lines: Vec<(u64, String)> = eitri::fs::read_dir(b, "/proc/self/fd")
+        let mut lines: Vec<(u64, String)> = eitri::fs::read_dir(b, SELF_FD)
             .unwrap()
             .flatten()
             .filter_map(|e| {
@@ -1037,12 +1037,7 @@ mod reconnect_cases {
 
     /// VmRSS in KiB.
     fn rss_kib(b: &saman::Blocking) -> u64 {
-        let status = eitri::read_string(
-            b,
-            std::path::Path::new(&format!("/proc/{}/status", std::process::id())),
-            1 << 16,
-        )
-        .unwrap();
+        let status = own_status(b);
         let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
         line.split_whitespace().nth(1).unwrap().parse().unwrap()
     }

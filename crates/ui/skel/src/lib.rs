@@ -5,12 +5,10 @@
 pub mod api;
 pub mod caps;
 pub mod csd;
-pub mod dialog;
 pub mod dnd_map;
 pub mod event;
 pub mod ime;
 pub mod layer;
-pub mod less_motion;
 pub mod mac_child;
 pub mod mac_input;
 #[cfg(all(feature = "macos", target_os = "macos"))]
@@ -18,6 +16,7 @@ pub mod macos;
 pub mod menu;
 pub mod outputs;
 pub mod pasteboard;
+mod platform;
 pub mod resize;
 pub mod ring;
 pub mod scope;
@@ -33,7 +32,11 @@ pub mod wait;
 pub mod wayland;
 pub mod wheel;
 
+pub use platform::{catch_objc, dialog, less_motion, with_pool};
+
+#[cfg(feature = "wayland")]
 use api::{ShellBackend, ShellResult};
+#[cfg(feature = "wayland")]
 use std::ffi::CStr;
 
 /// Connect to `display` (`None`: the environment's).  The backends are added here as they are written.
@@ -43,17 +46,8 @@ pub fn open(b: &saman::Blocking, display: Option<&CStr>) -> ShellResult<Box<dyn 
     Ok(Box::new(shell))
 }
 
-/// macOS: the AppKit backend, on the main thread; there is no display name.
-#[cfg(all(not(feature = "wayland"), feature = "macos", target_os = "macos"))]
-pub fn open(_display: Option<&CStr>) -> ShellResult<Box<dyn ShellBackend>> {
-    Ok(Box::new(macos::MacShell::open()?))
-}
-
-/// Without a backend (the Android check builds without `wayland`), nothing can connect.
-#[cfg(not(any(feature = "wayland", all(feature = "macos", target_os = "macos"))))]
-pub fn open(_display: Option<&CStr>) -> ShellResult<Box<dyn ShellBackend>> {
-    Err(api::ShellError::Unsupported)
-}
+#[cfg(not(feature = "wayland"))]
+pub use platform::open;
 
 #[cfg(feature = "wayland")]
 pub use wayland::reader::is_reader_thread;
@@ -61,34 +55,4 @@ pub use wayland::reader::is_reader_thread;
 #[cfg(not(feature = "wayland"))]
 pub fn is_reader_thread() -> bool {
     false
-}
-
-/// Run `f` inside an autorelease pool on macOS, so the objects AppKit autoreleases during a glue call go at its end.
-/// On every thread: the host's main thread runs no `NSApplication` run loop of its own, so it has no outer pool either.
-#[cfg(all(feature = "macos", target_os = "macos"))]
-pub fn with_pool<R>(f: impl FnOnce() -> R) -> R {
-    objc2::rc::autoreleasepool(|_| f())
-}
-/// Run `f` (an autorelease pool on macOS).
-#[cfg(not(all(feature = "macos", target_os = "macos")))]
-pub fn with_pool<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
-
-/// Run `f`, turning an Objective-C exception raised in it into a panic, which the glue's guard catches and poisons
-/// the display for: an exception that reached `catch_unwind` itself would abort.
-#[cfg(all(feature = "macos", target_os = "macos"))]
-pub fn catch_objc<R>(f: impl FnOnce() -> R) -> R {
-    match objc2::exception::catch(std::panic::AssertUnwindSafe(f)) {
-        Ok(r) => r,
-        Err(e) => {
-            let what = e.map_or_else(|| "nil".to_string(), |e| format!("{e:?}"));
-            panic!("an Objective-C exception: {what}")
-        }
-    }
-}
-/// Run `f` (an Objective-C exception becomes a panic on macOS).
-#[cfg(not(all(feature = "macos", target_os = "macos")))]
-pub fn catch_objc<R>(f: impl FnOnce() -> R) -> R {
-    f()
 }
