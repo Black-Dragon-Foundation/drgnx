@@ -4,6 +4,7 @@
 //! The messages are datagrams of `KEY=VALUE` lines to the socket named by `NOTIFY_SOCKET`: a path, or `@name` for an
 //! abstract address (Linux). `WATCHDOG_USEC` is the period of the manager's watchdog; the hub pings at half of it.
 
+use crate::platform::Abstract;
 use std::os::unix::net::UnixDatagram;
 use std::time::Duration;
 
@@ -15,20 +16,7 @@ pub struct Notifier {
 
 enum Target {
     Path(std::path::PathBuf),
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    Abstract(Vec<u8>),
-}
-
-/// The abstract address `@NAME` names (Linux only).
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn abstract_target(name: &str) -> Option<Target> {
-    Some(Target::Abstract(name.as_bytes().to_vec()))
-}
-
-/// No abstract addresses off Linux: nothing is sent.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn abstract_target(_name: &str) -> Option<Target> {
-    None
+    Abstract(Abstract),
 }
 
 impl Notifier {
@@ -53,7 +41,7 @@ impl Notifier {
     ) -> Notifier {
         let target = socket.filter(|s| !s.is_empty()).and_then(|s| {
             if let Some(name) = s.strip_prefix('@') {
-                return abstract_target(name);
+                return Abstract::named(name).map(Target::Abstract);
             }
             s.starts_with('/')
                 .then(|| Target::Path(std::path::PathBuf::from(s)))
@@ -84,12 +72,7 @@ impl Notifier {
         };
         let sent = UnixDatagram::unbound().and_then(|s| match target {
             Target::Path(p) => s.send_to(msg.as_bytes(), p),
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            Target::Abstract(name) => {
-                use std::os::linux::net::SocketAddrExt;
-                let addr = std::os::unix::net::SocketAddr::from_abstract_name(name)?;
-                s.send_to_addr(msg.as_bytes(), &addr)
-            }
+            Target::Abstract(to) => to.send(&s, msg.as_bytes()),
         });
         if let Err(e) = sent {
             tracing::debug!("sd_notify {msg:?}: {e}");

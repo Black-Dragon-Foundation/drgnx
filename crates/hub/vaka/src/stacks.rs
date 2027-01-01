@@ -24,6 +24,7 @@
 //! a `key` frame only named (`leidangr`'s ring). A part that is added keeps to that, and prints a secret never (`hulda`).
 
 use crate::host::QueueDump;
+use crate::platform::{HAS_THREAD_LIST, THREADS, errno_place, thread_name_file};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
@@ -284,11 +285,11 @@ pub fn threads_lines(rows: &[(i64, String, String)], calls: &[saman::blocking::C
 }
 
 fn threads_text(b: &saman::Blocking) -> String {
-    if !cfg!(target_os = "linux") {
-        return "the thread list is read from /proc: Linux only".into();
+    if !HAS_THREAD_LIST {
+        return "the thread list is read from the kernel's process folder: Linux only".into();
     }
-    let Ok(dir) = eitri::fs::read_dir(b, "/proc/self/task") else {
-        return "/proc/self/task cannot be read".into();
+    let Ok(dir) = eitri::fs::read_dir(b, THREADS) else {
+        return format!("{THREADS} cannot be read");
     };
     let mut tids: Vec<i64> = dir
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
@@ -297,7 +298,7 @@ fn threads_text(b: &saman::Blocking) -> String {
     let rows: Vec<(i64, String, String)> = tids
         .into_iter()
         .map(|tid| {
-            let name = eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/comm"))
+            let name = eitri::fs::read_to_string(b, thread_name_file(tid))
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_default();
             (tid, name, eykt::stall::kernel(b, tid))
@@ -534,20 +535,6 @@ extern "C" fn on_signal(_sig: libc::c_int) {
     let fd = WAKE_FD.load(Ordering::Relaxed);
     if fd >= 0 {
         write_byte_keeping_errno(fd);
-    }
-}
-
-/// The address of the calling thread's `errno`.
-fn errno_place() -> *mut libc::c_int {
-    // SAFETY: both functions return the address of the calling thread's own errno; they take no argument and cannot fail.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    unsafe {
-        libc::__errno_location()
-    }
-    // SAFETY: as above.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    unsafe {
-        libc::__error()
     }
 }
 

@@ -61,7 +61,7 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
             assert!(text.contains(&format!("== {title} ==")), "{title}: {text}");
         }
         assert!(text.contains("connections being served now: 1"), "{text}");
-        if cfg!(target_os = "linux") {
+        if crate::platform::HAS_THREAD_LIST {
             // the thread this test runs on is in the list, by its kernel id
             assert!(text.contains(" threads\n"), "{text}");
         }

@@ -7,6 +7,7 @@ use super::hangs::{self, Hangs};
 use super::notify::Notifier;
 use super::watch::{Act, Watch};
 use super::{Control, Log, Published, Stop};
+use crate::platform::{NOFILE_MOST, SELF_FD, peer_uid};
 use runstav::control::{LINE_WITHIN, MAX_CLIENTS, MAX_LINE, answer_line};
 use saman::beat::{Beat, BeatNow, Health, State};
 use serde_json::{Value, json};
@@ -46,11 +47,7 @@ fn raise_nofile() -> u64 {
     let Some(hard) = now.maximum else {
         return now.current.unwrap_or(0);
     };
-    let want = if cfg!(target_os = "macos") {
-        hard.min(10240)
-    } else {
-        hard
-    };
+    let want = NOFILE_MOST.map_or(hard, |most| hard.min(most));
     if now.current.is_some_and(|c| c >= want) {
         return now.current.unwrap_or(want);
     }
@@ -67,23 +64,6 @@ fn raise_nofile() -> u64 {
             now.current.unwrap_or(0)
         }
     }
-}
-
-/// The uid of the process at the other end of S.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn peer_uid(s: &UnixStream) -> std::io::Result<u32> {
-    Ok(rustix::net::sockopt::socket_peercred(s)?.uid.as_raw())
-}
-
-/// The uid of the process at the other end of S.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn peer_uid(s: &UnixStream) -> std::io::Result<u32> {
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: getpeereid(3) writes the two ids of a connected socket
-    if unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(uid)
 }
 
 /// The control socket bound at PATH, mode 0600: a stale file removed first (the hub holds the lock).
@@ -598,11 +578,7 @@ impl Server {
             return;
         }
         self.last_count = Some(stund::real::instant());
-        let dir = if cfg!(target_os = "linux") {
-            "/proc/self/fd"
-        } else {
-            "/dev/fd"
-        };
+        let dir = SELF_FD;
         // the limit is read again: a hub may change its own (and tests do)
         let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile)
             .current
