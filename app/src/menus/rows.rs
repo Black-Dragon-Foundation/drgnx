@@ -80,6 +80,8 @@ pub(crate) enum Target {
     /// A text field.
     Field(BlockId),
     Notice(u64),
+    /// A row of Run and Debug.
+    Debug(tafl::AnyObj),
 }
 
 /// The kinds of a [`Target`].
@@ -109,6 +111,7 @@ pub(crate) enum Place {
     Start,
     Field,
     Notice,
+    Debug,
 }
 
 impl Target {
@@ -138,6 +141,7 @@ impl Target {
             Target::Start(_) | Target::Choice(..) => Place::Start,
             Target::Field(_) => Place::Field,
             Target::Notice(_) => Place::Notice,
+            Target::Debug(_) => Place::Debug,
         }
     }
 
@@ -558,6 +562,34 @@ const ACTS: &[Act] = &[
         },
     },
     Act {
+        place: Place::Debug,
+        ids: &[
+            "debug.copy-row",
+            "debug.copy-expression-row",
+            "debug.set-row",
+            "debug.watch-row",
+            "debug.watch-change-row",
+            "debug.heap-row",
+            "debug.memory-row",
+            "debug.write-row",
+            "debug.edit-watch-row",
+            "debug.watch-up-row",
+            "debug.watch-down-row",
+            "debug.edit-row",
+            "debug.enable-row",
+            "debug.remove-row",
+            "debug.code-row",
+            "debug.pin-row",
+            "debug.install-row",
+        ],
+        run: |app, _, os, id, on| {
+            let Target::Debug(row) = *on else {
+                return Err(gone());
+            };
+            Ok(app.debug_press(os, id, Some(row)))
+        },
+    },
+    Act {
         place: Place::Notice,
         ids: &["notices.act", COPY_PATH, "notices.dismiss"],
         run: |app, _, os, id, on| {
@@ -765,6 +797,10 @@ impl App {
             Target::Agent(agent) => agent_rows(&self.agent_acts(agent), self.agent_works(on)),
             Target::Talk(tab) => agent_rows(&self.talk_acts(*tab), self.agent_works(on)),
             Target::Did(session, block) => self.did_rows(os, session, *block),
+            Target::Debug(o) => {
+                let acts = self.debug_row_acts(os, *o).into_iter();
+                acts.map(|(id, words)| row(id, words)).collect()
+            }
             Target::Changed(on) => self.review_rows(*on),
             Target::Kept(session) => {
                 let acts = self.kept_acts(os, session).into_iter();

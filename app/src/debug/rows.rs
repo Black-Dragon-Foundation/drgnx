@@ -154,6 +154,8 @@ pub struct Data {
     pub open: BTreeSet<i64>,
     pub children: BTreeMap<i64, Vec<DebugChild>>,
     pub breakpoints: BTreeMap<String, Vec<Point>>,
+    /// The probes, and what an agent found (`probes.rs`).
+    pub probes: super::probes::Probes,
     /// Where the adapter can stop on a line that has a breakpoint (`dots.rs`).
     pub places: BTreeMap<(String, u32), Vec<u32>>,
     /// The word at each breakpoint of a part of a line.
@@ -244,7 +246,7 @@ pub(super) fn row(kind: &str, key: impl Hash, name: &str) -> DebugRow {
 }
 
 /// A section's head; true when its rows follow.
-fn section(data: &Data, out: &mut Vec<DebugRow>, key: &str, title: &str) -> bool {
+pub(super) fn section(data: &Data, out: &mut Vec<DebugRow>, key: &str, title: &str) -> bool {
     let mut r = row("section", key, title);
     r.path = key.to_owned();
     r.open = data.wide || !data.folded.contains(key);
@@ -413,6 +415,7 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
         }
     }
     super::stop::exception(data, &mut out);
+    super::probes::investigation(&data.probes, data, &mut out);
     if let Some(stop) = session.and_then(|s| s.stop.as_ref())
         && section(data, &mut out, "variables", "Variables")
     {
@@ -466,6 +469,7 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             }
         }
     }
+    super::probes::probe_rows(data, &mut out);
     if let Some(stop) = session.and_then(|s| s.stop.as_ref())
         && section(data, &mut out, "stack", "Call Stack")
     {

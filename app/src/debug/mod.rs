@@ -33,6 +33,64 @@ use crate::side::{FIRST, SideView};
 use rows::{Ask, Data, DebugRow, Need, Point};
 
 pub(crate) const DOC: &str = "run-debug";
+/// The tag of the list of the view.
+const LIST: &str = "debug-list";
+
+/// Whether O is a row of the view.
+pub(crate) fn is_row(o: tafl::AnyObj) -> bool {
+    o.downcast::<DebugRow>().is_some()
+}
+
+/// The commands that the menu of ROW offers, with the words of each.
+fn menu_of(row: &DebugRow) -> Vec<(&'static str, &'static str)> {
+    let memory = !row.memory.is_empty();
+    let mut acts = Vec::new();
+    match row.kind.as_str() {
+        "var" => {
+            acts.extend([
+                ("debug.copy-row", "Copy value"),
+                ("debug.copy-expression-row", "Copy expression"),
+                ("debug.set-row", "Set value\u{2026}"),
+                ("debug.watch-row", "Add to Watch"),
+                ("debug.watch-change-row", "Break when this value changes"),
+            ]);
+            if row.depth == 1 && row.more {
+                acts.push(("debug.heap-row", "Object graph"));
+            }
+            if memory {
+                acts.push(("debug.memory-row", "Read its memory"));
+                acts.push(("debug.write-row", "Write to its memory\u{2026}"));
+            }
+        }
+        "scope" => acts.push(("debug.heap-row", "Object graph")),
+        "watch" => acts.extend([
+            ("debug.copy-row", "Copy value"),
+            ("debug.edit-watch-row", "Change the watch\u{2026}"),
+            ("debug.watch-up-row", "Move up"),
+            ("debug.watch-down-row", "Move down"),
+            ("debug.remove-row", "Remove the watch"),
+        ]),
+        "exception" => acts.push(("debug.copy-row", "Copy the type and the message")),
+        "bp" => acts.extend([
+            ("debug.edit-row", "Condition or log message\u{2026}"),
+            ("debug.enable-row", "Turn off or on"),
+            ("debug.remove-row", "Remove the breakpoint"),
+        ]),
+        "fn" => acts.extend([
+            ("debug.edit-row", "Condition\u{2026}"),
+            ("debug.remove-row", "Remove the breakpoint"),
+        ]),
+        "ibp" | "data" => acts.push(("debug.remove-row", "Remove the breakpoint")),
+        "probe" => acts.extend([
+            ("debug.enable-row", "Turn off or on"),
+            ("debug.remove-row", "Remove the probe"),
+        ]),
+        "frame" if memory => acts.push(("debug.code-row", "Machine code")),
+        "run" => acts.push(("debug.pin-row", "Keep or let go")),
+        _ => {}
+    }
+    acts
+}
 
 /// A read or a control of a session.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -73,6 +131,7 @@ mod control;
 mod dots;
 mod hover;
 mod machine;
+mod probes;
 mod stop;
 mod suggest;
 mod value;
@@ -132,6 +191,8 @@ pub enum DebugMsg {
         text: String,
         got: Result<runstav::methods::debug::DebugCompletionList, Why>,
     },
+    /// The probes of the project.
+    Probes(Result<runstav::methods::debug_runs::DebugProbes, Why>),
     /// The recorded stop for PLACE.
     Past {
         place: code::Place,
@@ -522,6 +583,7 @@ impl App {
         );
         self.debug_state(root);
         self.debug_runs(root);
+        self.debug_probes(root);
     }
 
     fn debug_runs(&mut self, root: &Path) {
@@ -717,6 +779,7 @@ impl App {
             }
             DebugMsg::Trusted(Ok(_)) => again = true,
             DebugMsg::Runs(Ok(list)) => d.data.runs.clone_from(&list.runs),
+            DebugMsg::Probes(Ok(told)) => d.data.probes.listed(&told.probes),
             DebugMsg::RunStops { run, got: Ok(view) } => {
                 d.data.run_stops = Some((run.clone(), view.stops.clone()));
             }
@@ -777,6 +840,7 @@ impl App {
             | DebugMsg::Trusted(Err(e))
             | DebugMsg::Installed(Err(e))
             | DebugMsg::Runs(Err(e))
+            | DebugMsg::Probes(Err(e))
             | DebugMsg::RunStops { got: Err(e), .. }
             | DebugMsg::Console(Err(e))
             | DebugMsg::Data(Err(e))
@@ -888,6 +952,9 @@ impl App {
             }
             "debug-heap" => {
                 self.graph_pushed(data);
+            }
+            "debug-probes" | "debug-probe-hits" | "debug-investigation" => {
+                self.probe_told(event, data);
             }
             "debug-output" => {
                 let Some(session) = data["session"].as_str() else {
@@ -1029,6 +1096,30 @@ impl App {
         !changed.is_empty()
     }
 
+    /// The marked row of the list of window OS, when the list has the keys: what a menu opens on, and its block.
+    pub(crate) fn debug_row_with_keys(&mut self, os: u64) -> Option<(tafl::AnyObj, mynd::BlockId)> {
+        let docs = self.docs.docs();
+        let list = docs.focused(os).filter(|b| docs.tag(*b) == Some(LIST))?;
+        let docs = self.docs.documents();
+        let row = docs.chosen_item(&mut self.engine, os, DOC)?;
+        let block = self.docs.docs().item_block(list, row.key())?;
+        Some((row, block))
+    }
+
+    /// What the menu of the row O offers: each command and its words.
+    pub(crate) fn debug_row_acts(
+        &mut self,
+        os: u64,
+        o: tafl::AnyObj,
+    ) -> Vec<(&'static str, &'static str)> {
+        let found = self.debug_root(os).and_then(|root| {
+            let d = self.debugger.get_mut(&root)?;
+            let id = d.shown.iter().find(|(_, x)| x.erase() == o)?.0;
+            d.rows().into_iter().find(|r| r.id == id)
+        });
+        found.map_or_else(Vec::new, |row| menu_of(&row))
+    }
+
     /// Enter in one of the two fields; none: the key is not Run and Debug's.
     pub(crate) fn debug_key(&mut self, os: u64, ev: lykill::KeyEvent) -> Option<Changed> {
         use lykill::{KeyCode, Named};
@@ -1044,6 +1135,17 @@ impl App {
         }
         let docs = self.docs.docs();
         let block = docs.focused(os)?;
+        // Enter on a row of the list: a list runs a row's command through the documents, which reach no app code
+        if docs.tag(block) == Some(LIST) {
+            if docs.focus_unseen(os) {
+                return Some(Changed::Nothing);
+            }
+            let row = self
+                .docs
+                .documents()
+                .chosen_item(&mut self.engine, os, DOC)?;
+            return Some(self.debug_press(os, "debug.open-row", Some(row)));
+        }
         let id = match docs.tag(block)? {
             "debug-watch" => "debug.watch-add",
             "debug-function" => "debug.function-add",
@@ -1520,7 +1622,16 @@ impl App {
             }
             ("debug.open-row", Some(row)) => self.debug_open_row(os, row),
             ("debug.remove-row", Some(row)) if row.kind == "data" => self.debug_drop_data(os, row),
+            ("debug.remove-row", Some(row)) if row.kind == "probe" => {
+                self.change_probe(os, &row, true);
+                Ok(Changed::Nothing)
+            }
             ("debug.remove-row", Some(row)) => self.debug_remove_row(os, row),
+            ("debug.enable-row", Some(row)) if row.kind == "probe" => {
+                self.change_probe(os, &row, false);
+                Ok(Changed::Nothing)
+            }
+            ("debug.probe", _) => self.probe_at_cursor(os).map(|()| Changed::Nothing),
             ("debug.edit-row", Some(row)) if row.kind == "fn" => self.debug_edit_function(os, row),
             ("debug.edit-row", Some(row)) if row.kind == "filter" => {
                 self.debug_edit_filter(os, row)
@@ -1762,6 +1873,11 @@ impl App {
                 }
             }
             "choice" | "process" => self.debug_answer(&root, row.path),
+            "probe" => {
+                let file = path_text::decode(&row.path);
+                self.debug_go(os, file.as_ref(), row.line)?;
+            }
+            "fix" => return self.review_fix(os),
             "run" if row.open => d.data.run_stops = None,
             "run" => {
                 let run = row.path;
@@ -2041,6 +2157,12 @@ debug_command!(
     "Debug: restart",
     "Start the session again.",
     bod::Group::at(bod::Menu::Run, 1, 6).short("Restart")
+);
+debug_command!(
+    "debug.probe",
+    "Debug: probe the name at the cursor",
+    "Record the value of the name at the cursor each time the line runs, with no stop.",
+    bod::Group::at(bod::Menu::Run, 3, 3).short("Probe the name at the cursor")
 );
 debug_command!(
     "debug.breakpoint-inline",

@@ -208,7 +208,8 @@ fn the_keys_alone_read_the_exception_and_reach_a_variable() {
         };
         let shows = |app: &mut App, what: &str| app.window_boxes(1).iter().any(|x| x.text == what);
         assert!(!app.window_text(1).contains("last words"));
-        assert!(!shows(&mut app, "Break when this value changes"));
+        // a button is an icon: "eye" breaks on a change, "workflow" draws the objects
+        assert!(!shows(&mut app, "eye"));
         // the head "Start another", then the exception
         press(&mut app, "home");
         press(&mut app, "down");
@@ -222,20 +223,14 @@ fn the_keys_alone_read_the_exception_and_reach_a_variable() {
         assert!(!app.window_text(1).contains("last words"));
         press(&mut app, "down");
         press(&mut app, "down");
-        assert!(shows(&mut app, "Object graph"), "{}", app.window_text(1));
+        assert!(shows(&mut app, "workflow"), "{}", app.window_text(1));
+        assert!(!shows(&mut app, "eye"));
         press(&mut app, "down");
-        assert!(
-            shows(&mut app, "Break when this value changes"),
-            "{}",
-            app.window_text(1)
-        );
-        assert!(!shows(&mut app, "Object graph"));
+        assert!(shows(&mut app, "eye"), "{}", app.window_text(1));
+        assert!(!shows(&mut app, "workflow"));
         press(&mut app, "shift+f10");
-        assert!(
-            app.window_text(1).contains("copy the value"),
-            "{}",
-            app.window_text(1)
-        );
+        let words: Vec<String> = app.menu_rows(1).into_iter().map(|r| r.0).collect();
+        assert!(words.iter().any(|w| w == "Copy expression"), "{words:?}");
         drop((stub, app, rt));
     })
     .unwrap();

@@ -81,6 +81,15 @@ fn marks_of<'a>(
     for (path, doc) in files {
         let name = path_text::encode(path);
         let mut marks = Marks::default();
+        // a probe's ring; a breakpoint of the same line is drawn over it
+        for probe in data
+            .probes
+            .list
+            .iter()
+            .filter(|p| p.enabled && p.path == name)
+        {
+            marks.dots.insert(probe.line as usize, MarkDot::Probe);
+        }
         for point in data.breakpoints.get(&name).into_iter().flatten() {
             // with no session nothing is bound, and nothing says that a breakpoint fails
             let unbound = session.is_some() && unbound.contains(&point.id);

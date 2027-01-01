@@ -118,6 +118,8 @@ pub enum What {
     Past,
     /// The source REFERENCE of the session: a frame whose code is no file.
     Source,
+    /// The change of an agent that passed its run: the text each file would have.
+    Fix,
 }
 
 /// What the page reads: SESSION's REFERENCE from OFFSET (bytes of memory, else instructions).
@@ -884,7 +886,7 @@ impl App {
             What::Memory => BYTES,
             What::Instructions => INSTRUCTIONS,
             // a graph and a past stop have one screen
-            What::Graph | What::Past | What::Source => 0,
+            What::Graph | What::Past | What::Source | What::Fix => 0,
         };
         place.offset = place.offset.saturating_add(by.saturating_mul(step));
         self.debug_code.error.clear();
@@ -952,6 +954,8 @@ impl App {
                     move |got| DebugMsg::Graph { place, got }
                 );
             }
+            // its lines come with the event, not from the hub
+            What::Fix => {}
             What::Source => {
                 let number = place.reference.parse::<i64>().unwrap_or(0);
                 let params = json!({ "session": place.session, "ref": number });
@@ -1021,6 +1025,12 @@ impl App {
         }
         self.draw_code();
         true
+    }
+
+    /// The page draws LINES, which are not read from the hub.
+    pub(super) fn show_lines(&mut self, lines: Vec<String>) {
+        self.debug_code.lines = lines;
+        self.draw_code();
     }
 
     /// The instructions for PLACE. True when the page changed.
@@ -1111,6 +1121,7 @@ impl App {
                         What::Graph => "Objects",
                         What::Past => "Recorded stop",
                         What::Source => "Source",
+                        What::Fix => "Change",
                     };
                     format!("{what} of {}", p.of)
                 },

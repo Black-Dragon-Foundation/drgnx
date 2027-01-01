@@ -56,7 +56,8 @@ impl mynd::Present for DebugRow {
             move |r| {
                 let row = row.get(r);
                 let memory = !row.memory.is_empty();
-                // the head of the breakpoints has its own buttons
+                // the heads of the breakpoints and of the probes have their own buttons
+                let probing = row.kind == "section" && row.path == "probes";
                 let points = row.kind == "section" && row.path == "breakpoints";
                 (
                     row.kind.clone(),
@@ -67,9 +68,11 @@ impl mynd::Present for DebugRow {
                     points,
                     row.kind == "filter" && row.open,
                     row.lit,
+                    probing,
                 )
             },
-            move |ui, (kind, depth, current, more, memory, points, conditional, lit)| {
+            move |ui, (kind, depth, current, more, memory, points, conditional, lit, probing)| {
+                let probing = *probing;
                 let (depth, current, more, memory) = (*depth, *current, *more, *memory);
                 let (points, conditional, lit) = (*points, *conditional, *lit);
                 let kind = kind.clone();
@@ -79,6 +82,16 @@ impl mynd::Present for DebugRow {
                         ui.text(move |r| row.get(r).name)
                             .style(mynd::Style::Section)
                             .cut();
+                        if probing {
+                            ui.spacer();
+                            action(
+                                ui,
+                                "plus",
+                                "Probe the name at the cursor",
+                                "debug.probe",
+                                row,
+                            );
+                        }
                         if points {
                             ui.spacer();
                             action(
@@ -236,6 +249,51 @@ impl mynd::Present for DebugRow {
                         ui.spacer();
                         action(ui, "pencil", "Condition", "debug.edit-row", row);
                         action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
+                    }
+                    "probe" => {
+                        let turn = if current {
+                            "Turn the probe off"
+                        } else {
+                            "Turn the probe on"
+                        };
+                        ui.row(move |ui| {
+                            ui.icon(move |_| {
+                                mynd::Icon(if current { "circle-dot" } else { "circle" })
+                            })
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Info);
+                        })
+                        .centre()
+                        .round(T::RBtn)
+                        .label(turn)
+                        .press("debug.enable-row", Some(row.erase()));
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
+                        ui.spacer();
+                        action(ui, "x", "Remove the probe", "debug.remove-row", row);
+                    }
+                    "hypothesis" => {
+                        let (icon, ink) = match (current, more) {
+                            (true, _) => ("check", T::Ok),
+                            (_, true) => ("x", T::Subtle),
+                            _ => ("circle", T::Muted),
+                        };
+                        ui.icon(move |_| mynd::Icon(icon))
+                            .width(Lp(size::CHEVRON))
+                            .colour(ink);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
+                    }
+                    "fix" => {
+                        ui.tree_lead(|_| 1, |_| 0);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                     }
                     "ibp" => {
                         ui.icon(|_| mynd::Icon("braces"))
@@ -650,6 +708,7 @@ pub(super) fn install(
                     ui.show(row);
                 })
                 .group(DOC)
+                .tag(super::LIST)
                 .height(mynd::Size::Fill(1.0));
             })
             .height(mynd::Size::Fill(1.0))

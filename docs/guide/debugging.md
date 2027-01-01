@@ -89,6 +89,16 @@ stop at, when it names two places or more; a click on a ring sets one, a click o
 on, a ring in red is off, and a grey dot was not taken. The dots are no part of the text: not in a copy, a search or a
 save, and the cursor goes over one in a step. The list says the line and the column, and the word there.
 
+## Probes and what an agent found
+
+A probe records the value of a name each time its line runs and does not stop there. Put the cursor on the name and
+run "Debug: probe the name at the cursor". The Probes list says each name, how often it was hit in the run that is
+recorded, and the last values as bars when they are numbers. The ring in the column shows its line.
+
+While an agent looks into a fault through the debugger, the Investigation list says what it supposes, what it
+confirmed and what it ruled out. When a change of the agent passed its run, its row opens the text that each file
+would have. The list holds what came while the editor ran.
+
 ## Objects and recorded runs
 
 The graph button of a scope or of a local opens a tab with the objects that it reaches, as cards with lines between

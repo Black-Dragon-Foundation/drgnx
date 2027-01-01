@@ -45,6 +45,8 @@ pub enum Dot {
     Waiting,
     /// No breakpoint: the pointer is there, and a press sets one.
     Pale,
+    /// A probe, which records and does not stop: a ring with its middle.
+    Probe,
 }
 
 /// Where a program stands.
@@ -295,6 +297,22 @@ impl Emit<'_> {
                 width: px(1.5).round().max(1.0) as u32,
                 argb: red,
             }),
+            Some(Dot::Probe) => {
+                let ink = colour(Token::Info);
+                out.push(Prim::Ring {
+                    id: piece_id(name, row, DOT, 0),
+                    rect: square(-r, -r, 2.0 * r, 2.0 * r),
+                    radius: px(r),
+                    width: px(1.5).round().max(1.0) as u32,
+                    argb: ink,
+                });
+                out.push(Prim::Quad {
+                    id: piece_id(name, row, DOT, 1),
+                    rect: square(-r / 3.0, -r / 3.0, r / 1.5, r / 1.5),
+                    radius: px(r / 3.0),
+                    fill: ink,
+                });
+            }
             Some(Dot::Condition) => {
                 out.push(disc(red));
                 for (sub, y) in [(1, -2.0), (2, 1.0)] {

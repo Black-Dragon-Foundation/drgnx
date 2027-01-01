@@ -99,6 +99,7 @@ impl App {
             | Target::Kept(_)
             | Target::Piece(..)
             | Target::Step(..)
+            | Target::Debug(_)
             | Target::File(_)
             | Target::Folder(_) => {
                 let item = |b: &&BlockId| docs.kind(**b) == Some("item");
@@ -157,6 +158,16 @@ impl App {
         }
         if let Some((tab, step, row)) = self.step_with_keys(os) {
             return of_row(Target::Step(tab, step), row, rect(row));
+        }
+        if let Some((on, row)) = self.debug_row_with_keys(os) {
+            let at = self.docs.docs().placed(row).map(|p| p.rect);
+            return Some((
+                Found {
+                    on: Target::Debug(on),
+                    ring: Some(row),
+                },
+                At::Row(at.unwrap_or(own)),
+            ));
         }
         let focused = focused?;
         // the selected row of the Explorer, when its list has the keys
@@ -218,6 +229,9 @@ impl App {
             return None;
         }
         let object = object?;
+        if crate::debug::is_row(object) {
+            return Some(Target::Debug(object));
+        }
         if object.downcast::<File>().is_some() {
             return self.explorer_thing(object);
         }
