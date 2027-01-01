@@ -34,7 +34,7 @@ annall = { clean = true, state = true }
 stig = { clean = true, state = true, places = true }
 heiti = { clean = true, state = true, places = true }
 raun = { clean = true, state = true }
-saman = { clean = true, state = true }
+saman = { clean = true, platform = true, state = true }
 hulda = { clean = true, state = true }
 bod = { clean = true, state = true }
 lykill = { clean = true, state = true }
@@ -55,13 +55,13 @@ brokkr = { clean = true, state = true }
 sleipnir = { clean = true, platform = true, state = true, lean = true, state_later = ["no-poll"] }
 hofr = { clean = true, state = true, platform = true }
 jord = { clean = true, state = true, platform = true }
-gleipnir = { clean = true, state = true, lean = true }
-njosn = { clean = true, state = true }
-gleipnir-escape = { clean = true, state = true, state_later = ["no-poll"] }
+gleipnir = { clean = true, platform = true, state = true, lean = true }
+njosn = { clean = true, platform = true, state = true }
+gleipnir-escape = { clean = true, platform = true, state = true, state_later = ["no-poll"] }
 norn = { clean = true, state = true }
 verk = { clean = true, state = true }
-glugg = { clean = true, state = true, lean = true }
-ferja = { clean = true, state = true, lean = true }
+glugg = { clean = true, platform = true, state = true, lean = true }
+ferja = { clean = true, platform = true, state = true, lean = true }
 vor = { clean = true, state = true }
 mimir = { clean = true, state = true }
 ghostty-vt-sys = { clean = true, state = true }
@@ -70,16 +70,16 @@ minni = { clean = true, state = true }
 saga = { clean = true, state = true }
 forseti = { clean = true, state = true }
 vordr = { clean = true, state = true }
-hlaup = { clean = true, state = true }
+hlaup = { clean = true, platform = true, state = true }
 stund = { clean = true, state = true }
 eitri = { clean = true, state = true }
 draugr = { clean = true, state = true, state_later = ["no-poll"] }
 ratatoskr = { clean = true, state = true, lean = true }
 holl = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stofn = { clean = true, state = true }
-kvedja = { clean = true, state = true, lean = true }
-vaka = { clean = true, state = true, lean = true }
-eykt = { clean = true, state = true, lean = true }
+kvedja = { clean = true, platform = true, state = true, lean = true }
+vaka = { clean = true, platform = true, state = true, lean = true }
+eykt = { clean = true, platform = true, state = true, lean = true }
 vitni = { clean = true, state = true }
 hattr = { clean = true, state = true }
 kall = { clean = true, state = true }
@@ -91,7 +91,7 @@ dromi = { clean = true, state = true }
 bok = { clean = true, state = true }
 muninn = { clean = true, state = true }
 skynja = { clean = true, state = true }
-skyggna = { clean = true, state = true }
+skyggna = { clean = true, platform = true, state = true }
 tulkr = { clean = true, state = true }
 leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stjorn = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
@@ -105,30 +105,30 @@ vegvisir = { clean = true, state = true }
 hrafn-embed = { clean = true, state = true }
 hermod = { clean = true, state = true }
 hlidskjalf = { clean = true, state = true }
-vefr = { clean = true, state = true }
+vefr = { clean = true, platform = true, state = true }
 skra = { clean = true, state = true }
 skjal = { clean = true, ui = true, state = true }
 spor = { clean = true, state = true }
 bru = { clean = true, state = true }
 ritari = { clean = true, state = true }
-skel = { clean = true, state = true, lean = true }
+skel = { clean = true, platform = true, state = true, lean = true }
 glitnir = { clean = true, state = true }
 logi = { clean = true, state = true }
 sja = { clean = true, state = true }
 smidja = { clean = true, state = true }
 runstav = { clean = true, state = true }
 tafl = { clean = true, ui = true, state = true }
-mynd = { clean = true, ui = true, state = true }
+mynd = { clean = true, platform = true, ui = true, state = true }
 greidi = { clean = true, ui = true }
 stafr = { clean = true, ui = true, state = true }
 skuggsja = { clean = true, ui = true, state = true }
 erindi = { clean = true, ui = true, state = true }
-drgnx ={ clean = true, ui = true, state = true }
+drgnx ={ clean = true, platform = true, ui = true, state = true }
 skald = { clean = true, state = true }
 vag = { clean = true, state = true }
 rodd = { clean = true, state = true }
 xtask = { clean = true, state = true }
-domr = { clean = true, state = true, state_later = ["no-poll"] }
+domr = { clean = true, platform = true, state = true, state_later = ["no-poll"] }
 heimdall = { clean = true, state = true }
 hrista = { clean = true, state = true }
 plugin-fixtures = { clean = true, state = true }
@@ -1185,7 +1185,7 @@ source = ["/proc/pressure", "pressure/cpu", "pressure/memory", "pressure/io", "c
 readers = ["crates/hub/jord/src/linux/psi.rs"]
 views = ["crates/hub/sleipnir/src/serve/telemetry.rs"]
 # saman's stall judge reads the hub's own pressure before the runner's reader can serve it (std below hub)
-later = ["crates/std/saman/src/stall/evidence.rs"]
+later = ["crates/std/saman/src/platform/evidence.rs"]
 
 # The tree-wide entries of the control-loops rules (rule `one-backoff`): the files whose own backoff waits for its
 # lane's batch to move to `styri::Backoff`.
