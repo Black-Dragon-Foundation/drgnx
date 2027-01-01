@@ -201,6 +201,7 @@ pub async fn serve(
         Params::AgentsConversationList(p) => {
             arm!(answer(agents::agents_list::conversations(f, c, p).await))
         }
+        Params::AgentsEnded(p) => arm!(answer(agents::ended::ended(f, c, p).await)),
         Params::AgentsConversationDelete(p) => {
             arm!(answer(agents::agents_list::delete(f, p).await))
         }

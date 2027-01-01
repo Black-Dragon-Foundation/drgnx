@@ -53,12 +53,17 @@ pub(super) struct Other {
     from: String,
     pub(super) to: String,
     profile: String,
+    /// The question is about a folder that is gone: the folder here that it goes on in, on a yes.
+    into: Option<String>,
 }
 
 impl Other {
     /// Who wrote it, and who reads it from now on.
     pub(super) fn says(&self) -> String {
         let Other { from, to, .. } = self;
+        if self.into.is_some() {
+            return "Its folder is gone.".to_owned();
+        }
         match from.is_empty() {
             true => format!(
                 "The file does not say which service wrote this conversation. {to} will read all of it."
@@ -66,6 +71,20 @@ impl Other {
             false => {
                 format!("This conversation was written with {from}. {to} will read all of it.")
             }
+        }
+    }
+}
+
+impl Other {
+    /// The words of the button that says yes.
+    pub(super) fn yes(&self) -> String {
+        let name = |p: &str| {
+            let name = std::path::Path::new(p).file_name();
+            name.map_or_else(|| p.to_owned(), |n| n.to_string_lossy().into_owned())
+        };
+        match &self.into {
+            Some(into) => format!("Go on in {}", name(into)),
+            None => "Go on".to_owned(),
         }
     }
 }
@@ -1116,17 +1135,27 @@ impl App {
         let call = link.hub().call::<_, Value>(method, &params, DEADLINE);
         let link = link.clone();
         let pool = link.pool().clone();
+        let here = self.feed_at(os).map(|f| f.root().display().to_string());
         pool.spawn("app:agents-go-on", async move {
             let result = call.await.map(|v| {
                 let text = |of: &Value, key: &str| {
                     let text = of.get(key).and_then(Value::as_str);
                     text.unwrap_or_default().to_owned()
                 };
+                let gone = v.get("folder_gone").and_then(Value::as_str);
                 match v.get("needs_yes").filter(|n| !n.is_null()) {
                     Some(n) => Went::Asks(Other {
                         from: text(n, "from"),
                         to: text(n, "to"),
                         profile: text(n, "profile"),
+                        into: None,
+                        params,
+                    }),
+                    None if gone.is_some() && here.is_some() => Went::Asks(Other {
+                        from: String::new(),
+                        to: String::new(),
+                        profile: String::new(),
+                        into: here,
                         params,
                     }),
                     None if method == "agents/resume" => Went::Session(text(&params, "id")),
@@ -1196,7 +1225,17 @@ impl App {
         shows: bool,
     ) -> villa::Result<()> {
         let mut params = other.params;
-        params["yes"] = json!({ "profile": other.profile, "to": other.to });
+        // another folder than its own: it goes on here, and the question who reads it can still come
+        let folder = match other.into {
+            Some(into) => {
+                params["folder"] = into.into();
+                None
+            }
+            None => {
+                params["yes"] = json!({ "profile": other.profile, "to": other.to });
+                folder
+            }
+        };
         self.call_go_on(os, "agents/history/resume", params, folder, shows)
     }
 

@@ -2,7 +2,11 @@
 //! They are read at each question and kept nowhere: the program is their one writer. drgnx takes no lock there and
 //! opens no other file than `PID.json`.
 
+use std::collections::{HashMap, HashSet};
+
 use fylgja::past::{PROGRAMS, Provider, Roots, Running};
+
+use crate::host::Host;
 
 /// A note is a few hundred bytes; a longer file is not one.
 const MAX_NOTE: u64 = 64 * 1024;
@@ -45,6 +49,76 @@ pub fn running(b: &saman::Blocking, roots: &Roots) -> Vec<(Provider, Running)> {
     }
     all.sort_by(|a, b| a.1.session.cmp(&b.1.session));
     all
+}
+
+/// A session of a terminal with the title that the index of the saved ones has for it.
+pub struct Terminal {
+    pub provider: Provider,
+    pub run: Running,
+    pub title: Option<String>,
+}
+
+/// The sessions that run in a terminal now. With `agents.history` off nothing is read. A session of drgnx's own agent
+/// is not one: its program writes a note too.
+pub async fn terminals(front: &dyn Host) -> Vec<Terminal> {
+    let history = front.past().clone();
+    let Some(roots) = history.roots() else {
+        return Vec::new();
+    };
+    let own: HashSet<String> = match front.agent_hub().db() {
+        Some(db) => match crate::session::store::own_ids(db).await {
+            Ok(own) => own.into_iter().map(|o| o.acp).collect(),
+            Err(e) => {
+                tracing::warn!("the sessions in terminals not looked for: {e}");
+                return Vec::new();
+            }
+        },
+        None => HashSet::new(),
+    };
+    let found = crate::clock::blocking(move |b| {
+        let mut live = running(b, &roots);
+        live.retain(|(_, run)| !own.contains(&run.session));
+        if live.is_empty() {
+            return Vec::new();
+        }
+        let titles: HashMap<(String, String), String> = history
+            .sessions()
+            .into_iter()
+            .map(|s| ((s.program.word, s.id), s.title))
+            .collect();
+        live.into_iter()
+            .map(|(provider, run)| {
+                let title = titles
+                    .get(&(provider.name().to_owned(), run.session.clone()))
+                    .cloned();
+                Terminal {
+                    provider,
+                    run,
+                    title,
+                }
+            })
+            .collect()
+    })
+    .await;
+    found.unwrap_or_else(|e| {
+        tracing::warn!("the sessions in terminals not looked for: {e}");
+        Vec::new()
+    })
+}
+
+/// The index in LIVE of the session whose process PEER is, or runs below.
+pub fn below(live: &[Terminal], peer: i32) -> Option<usize> {
+    let mut pid = u32::try_from(peer).ok()?;
+    for _ in 0..8 {
+        if let Some(i) = live.iter().position(|t| t.run.pid == pid) {
+            return Some(i);
+        }
+        pid = stofn::peer::parent_of(i32::try_from(pid).ok()?).ok()?.pid;
+        if pid <= 1 {
+            break;
+        }
+    }
+    None
 }
 
 #[cfg(test)]

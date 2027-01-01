@@ -21,7 +21,7 @@ Claude is `C2`, that of the third one `C3`. In a narrow window the cross at the 
 | blue, with a halo | It works |
 | green | It is done, or ready |
 | grey | It starts, or it waits for something |
-| ring | You stopped it, you took over, it ended, or it runs in its own program |
+| ring | You stopped it, you took over, it ended, or it runs in a terminal and drgnx does not see it at work |
 | red | It failed |
 
 The agents that need you are first. Then come those that run, wait, are done, are stopped, failed and ended. In each of
@@ -296,8 +296,10 @@ again. Agents that run in the hub's jobs go on.
 
 ## An agent of another program
 
-An agent that you start in a terminal comes into the list after `drgnx agents setup` (see [Your agent's
-tools](agents.md)). drgnx cannot stop it: its row says that it runs in its own program.
+A session of Claude Code that runs in a terminal is in the list, with the title of its conversation. Its dot is blue
+while it works and grey while it waits for you there. Another agent that you start in a terminal comes into the list after
+`drgnx agents setup` (see [Your agent's tools](agents.md)). drgnx cannot stop either. With `agents.history` off, drgnx
+reads none of these.
 
 Click the row, or press `Enter` on it, for its page: whose program it is, its folder, and since when it is connected.
 drgnx cannot show its conversation or write to it. "New agent in this folder" opens the form of an agent of drgnx's own

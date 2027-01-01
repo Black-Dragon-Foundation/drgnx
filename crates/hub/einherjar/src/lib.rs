@@ -55,6 +55,7 @@ pub mod before_tool_tool;
 #[cfg(test)]
 mod claude_real;
 pub mod deliver;
+pub mod ended;
 pub mod follow;
 pub mod handoff;
 pub mod history;

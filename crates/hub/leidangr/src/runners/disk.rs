@@ -121,6 +121,8 @@ impl DiskNotice {
 pub struct DiskRegister {
     machines: BTreeMap<String, MachineDisk>,
     sources: Vec<Arc<dyn DiskSource>>,
+    /// The machines whose items came or went and were not taken yet ([`DiskRegister::take_changed`]).
+    changed: BTreeSet<String>,
     next_order: u64,
     /// Orders sent and not answered yet: order → machine and the ids it would evict.
     open: BTreeMap<u64, (String, Vec<String>)>,
@@ -166,6 +168,7 @@ struct ItemRow {
 impl DiskRegister {
     pub fn new() -> DiskRegister {
         DiskRegister {
+            changed: BTreeSet::new(),
             machines: BTreeMap::new(),
             sources: Vec::new(),
             next_order: 1,
@@ -399,6 +402,9 @@ impl DiskRegister {
         for id in dropped {
             m.refused.remove(&id);
         }
+        if !old.keys().eq(m.items.keys()) {
+            self.changed.insert(machine.to_string());
+        }
         m.report = Some(f.clone());
         m.at = now;
         // btrfs: the reclaim counters' stillness, and the balance notice (at most one a day, one "cleared")
@@ -563,7 +569,9 @@ impl DiskRegister {
                 .unwrap_or_default();
             match &e.refused {
                 None => {
-                    m.items.remove(&e.id);
+                    if m.items.remove(&e.id).is_some() {
+                        self.changed.insert(machine.to_string());
+                    }
                     m.refused.remove(&e.id);
                 }
                 // the same refusal again is no new fact: the log holds the first
@@ -864,6 +872,23 @@ impl DiskRegister {
             ..Default::default()
         };
         self.report(HUB_MACHINE, &report, now);
+    }
+
+    /// The machines whose items came or went since the last call.
+    pub fn take_changed(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// [`DiskRegister::take_changed`] says MACHINE at its next call.
+    pub fn mark_changed(&mut self, machine: &str) {
+        self.changed.insert(machine.to_string());
+    }
+
+    /// The ids of MACHINE's items, sorted.
+    pub fn item_ids(&self, machine: &str) -> Vec<String> {
+        self.machines
+            .get(machine)
+            .map_or_else(Vec::new, |m| m.items.keys().cloned().collect())
     }
 
     /// MACHINE's disk (every machine with none named) as `runners/disk` shows it, at NOW.

@@ -35,22 +35,32 @@ pub const GROWN: u64 = 64 << 20;
 /// The private memory that the last [`trim_if_grown`] left (or the least seen since).
 static LEFT: AtomicU64 = AtomicU64::new(0);
 
+/// What the allocator held free after the last [`trim_if_grown`] (or the least seen since): it counts the pages that a
+/// trim gave back too, so only its growth says that there are new ones.
+static FREE_LEFT: AtomicU64 = AtomicU64::new(0);
+
 /// Whether a process of PRIVATE bytes, of which LEFT were left by its last trim, has grown enough to trim again.
 fn grown(private: u64, left: u64) -> bool {
     private >= left.saturating_add(GROWN)
 }
 
-/// [`trim`] when the private memory grew by [`GROWN`] since the last one: what a long-lived process calls at the end of
-/// each of its works, so a large one gives its pages back and a small one costs one read of the process's status.
-/// Whether it trimmed.
+/// [`trim`] when the private memory, or what the allocator holds free, grew by [`GROWN`] since the last one: what a
+/// long-lived process calls at the end of each of its works. The free memory counts by itself, as a work that ends may
+/// free what an earlier trim found in use, with no growth after it. A small work costs two reads. Whether it trimmed.
 pub fn trim_if_grown(b: &saman::Blocking) -> villa::Result<bool> {
     let private = own(b)?.private;
-    if !grown(private, LEFT.load(Ordering::Relaxed)) {
+    let free = || allocator().map_or(0, |(_, free)| free);
+    let now_free = free();
+    if !grown(private, LEFT.load(Ordering::Relaxed))
+        && !grown(now_free, FREE_LEFT.load(Ordering::Relaxed))
+    {
         LEFT.fetch_min(private, Ordering::Relaxed);
+        FREE_LEFT.fetch_min(now_free, Ordering::Relaxed);
         return Ok(false);
     }
     trim()?;
     LEFT.store(own(b)?.private, Ordering::Relaxed);
+    FREE_LEFT.store(free(), Ordering::Relaxed);
     Ok(true)
 }
 /// The trims of this process so far.
@@ -351,6 +361,25 @@ mod tests {
             let left = own(b).unwrap().private;
             assert!(left < start + GROWN / 2, "{start} {grown} {left}");
             assert!(!trim_if_grown(b).unwrap(), "nothing grew since");
+            drop(std::hint::black_box(kept));
+        })
+        .unwrap();
+    }
+
+    // Proves: memory that is freed after a trim found it in use is given back, with no growth of the process.
+    #[test]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn memory_freed_after_a_trim_is_given_back_without_growth() {
+        saman::entry(|b| {
+            let mut blocks: Vec<Vec<u8>> = (0..200_000).map(|_| vec![7u8; 1024]).collect();
+            let kept: Vec<Vec<u8>> = blocks.iter_mut().step_by(64).map(std::mem::take).collect();
+            trim_if_grown(b).unwrap();
+            let held = own(b).unwrap().private;
+            drop(blocks);
+            assert!(trim_if_grown(b).unwrap(), "the freed memory counts");
+            let left = own(b).unwrap().private;
+            assert!(left + GROWN < held, "{held} {left}");
+            assert!(!trim_if_grown(b).unwrap(), "nothing freed since");
             drop(std::hint::black_box(kept));
         })
         .unwrap();

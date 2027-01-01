@@ -39,6 +39,9 @@ pub struct PastSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
     pub turns: u64,
+    /// A program started it with no person at it: counted apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_program: bool,
     /// A drgnx session resumed from it, when one runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<String>,
@@ -165,6 +168,9 @@ pub struct PastResumed {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_yes: Option<PastNeedsYes>,
+    /// The folder the conversation worked in is gone: nothing started; the same call with `folder` goes on elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_gone: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

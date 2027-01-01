@@ -15,7 +15,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$sid", "name": "$string"}}}
 {"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 901, "result": {"session": {"status": "idle"}, "entries": [{"type": "user", "text": "hello"}, {"type": "agent", "text": "You said: hello"}, {"type": "stop", "stop": "EndTurn"}]}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/rows", "params": {"project": "$ROOT/work"}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"instance": "$string", "version": "$number", "project": "$string", "rows": [{"id": "$sid", "name": "$string", "sign": "$string", "number": 1, "folder": "$ROOT/work", "life": {"state": "live"}, "holds": [], "working": false, "files": 0, "requests": [], "queue": [], "outside": false, "needs_you": false}], "others": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"instance": "$string", "version": "$number", "project": "$string", "rows": [{"id": "$sid", "name": "$string", "sign": "$string", "number": 1, "folder": "$ROOT/work", "life": {"state": "live"}, "holds": [], "working": false, "files": 0, "requests": [], "queue": [], "needs_you": false}], "others": []}}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/profiles", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"profiles": {"$contains": [{"name": "mock-claude", "installed": true}]}}}}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/forget", "params": {"session": "$sid"}}}

@@ -7,7 +7,7 @@ use super::matrix::Unit;
 use super::timeline::BudgetScope;
 use super::{invalid, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Id};
+use crate::types::{AbsPath, Bounded, Cursor, Id};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,9 @@ pub struct Rows {
     pub rows: Vec<AgentRow>,
     /// The other projects where an agent needs you.
     pub others: Vec<Elsewhere>,
+    /// A session in a terminal that starts or ends may not show by itself: the hub could not watch a folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unwatched: bool,
 }
 
 /// Another project where agents need you.
@@ -97,8 +100,12 @@ pub struct AgentRow {
     pub queue: Vec<RowQueued>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// An agent of another program that is connected to the hub.
-    pub outside: bool,
+    /// What the conversation of a terminal is about, when its program says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The program, of a conversation that runs in a terminal and that drgnx can read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<super::past::Program>,
     /// A question waits, or the budget is used up.
     pub needs_you: bool,
 }
@@ -134,6 +141,37 @@ pub enum RowLife {
     Ended {
         reason: RowEnded,
     },
+    /// An agent of another program: it runs in its own terminal or connects from there.
+    Outside {
+        at: RowWhere,
+        now: RowNow,
+    },
+}
+
+/// Where an agent of another program runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowWhere {
+    Terminal,
+    /// With no terminal, kept by its program.
+    Background,
+}
+
+/// What an agent of another program does, as its program says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowNow {
+    Works,
+    Waits,
+    Ready,
+    Unknown,
+}
+
+impl AgentRow {
+    /// It is an agent of another program.
+    pub fn is_outside(&self) -> bool {
+        matches!(self.life, RowLife::Outside { .. })
+    }
 }
 
 /// Why the conversation is swapped.
@@ -391,6 +429,75 @@ pub struct Conversation {
     pub lives: bool,
 }
 
+/// `agents/ended`: the ended conversations of a project (none given: all), of drgnx and of the other programs in one
+/// order, the newest first and those of which nobody knows the agent after all others.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct EndedParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<AbsPath>,
+    /// Only conversations that hold every word of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<Bounded<String, 512>>,
+    /// How many at most: 1 to 200; 50 when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `project` and `query` come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct EndedList {
+    #[schemars(length(max = 200))]
+    pub conversations: Vec<EndedOne>,
+    /// How many there are, without those that a program started.
+    pub count: u32,
+    /// How many of them a program started.
+    pub by_program: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// Saved conversations of other programs are off (`agents.history`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// The programs whose conversations were not all read.
+    pub unread: Vec<Unread>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EndedOne {
+    /// A session of drgnx, or `WORD:ID`.
+    pub id: String,
+    /// The program that wrote it; none for one of drgnx.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<super::past::Program>,
+    pub sign: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// The agent; empty when nobody knows it.
+    pub name: String,
+    pub title: String,
+    /// When it was last written (seconds since the epoch).
+    pub at: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_program: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Unread {
+    pub program: super::past::Program,
+    pub why: String,
+    /// The program's own command that lists its conversations.
+    pub command: String,
+}
+
 /// `agents/conversation/delete`: exactly one of SESSIONS, PROJECT and ALL.  COUNT is the number of conversations the
 /// question showed; with another number nothing is deleted.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -517,6 +624,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false, program: Never at "the Agents panel, \"Earlier conversations\"",
             doc: "the saved conversations of a project, of no project (none) or all, the newest first",
+        ),
+        method!(
+            "agents/ended", AgentsEnded(EndedParams) -> EndedList,
+            size: Small,
+            classes: [User], writes: false, program: Never at "the Agents panel, \"All conversations\"",
+            doc: "the ended conversations of a project or of all, of drgnx and of the other programs, the newest first, in pages",
         ),
         method!(
             "agents/conversation/delete", AgentsConversationDelete(DeleteParams) -> Deleted,

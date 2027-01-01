@@ -2673,7 +2673,11 @@ impl Queue {
             st.prefs.insert(sid, Machine::parse(Some(&machine)));
         }
         // the graph of the last run's end is the baseline: what the hub starts with is then a change from it
-        st.graph = k.graph;
+        (st.graph, st.graph_stored) = super::graph::split(k.graph);
+        // what the register does not hold any more goes at the first look
+        for machine in st.graph_stored.keys() {
+            st.disk.mark_changed(machine);
+        }
     }
 
     /// The unit list the latest job of stage ID listed at the tree TREE_KEY: the units with their dependencies. None: none

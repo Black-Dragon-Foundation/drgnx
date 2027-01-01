@@ -130,6 +130,8 @@ pub struct Meta {
     pub updated: Option<String>,
     /// The user's prompts (tool results are not turns).
     pub turns: u32,
+    /// A program started it with no person at it (`claude -p`, an SDK).
+    pub by_program: bool,
 }
 
 /// A title is at most this many characters.
@@ -151,6 +153,7 @@ pub struct Reader {
     summary: Option<String>,
     first_prompt: Option<String>,
     turns: u32,
+    by_program: bool,
     services: BTreeSet<String>,
     /// A tool call's id → its entry, for the result that comes later.
     tools: HashMap<String, usize>,
@@ -226,6 +229,7 @@ impl Reader {
             summary: None,
             first_prompt: None,
             turns: 0,
+            by_program: false,
             services: BTreeSet::new(),
             tools: HashMap::new(),
         }
@@ -294,6 +298,7 @@ impl Reader {
             started: self.started.clone(),
             updated: self.updated.clone(),
             turns: self.turns,
+            by_program: self.by_program,
         }
     }
 

@@ -6445,7 +6445,9 @@ reads the queue (running jobs and their slots and reservations, waiting jobs and
 and `Queue::graph_tick` (after every `tick`) turns each appearing or vanishing edge into an `Event`, written to
 `graph_event` and never held in memory. `graph::at_db(c, t, max_rows)` replays the rows up to `t` one by one and holds
 the live edge set only, so its memory is the graph's, not the table's: `Kept::graph` is the graph the events leave (the
-baseline after a restart), and `Queue::graph_at(Some(t))` replays on the store thread, which every write waits for, so
+baseline after a restart). The queue holds that graph in two parts: the jobs' (built only when `graph_facts` changed) and
+each machine's disk items (compared only for a machine that `DiskRegister::take_changed` names, so a look with no
+change reads no item; `graph::with_stored` puts the parts together when the whole is asked). `Queue::graph_at(Some(t))` replays on the store thread, which every write waits for, so
 more than `REPLAY_MAX_ROWS` rows up to `t` is refused. `Prune` drops events older than 14 days, step by step, and moves the edges true at the cut to one second before it, so a replay
 stays right. A slot's number stays with its job while the job runs on that runner: `graph::slots` reads it from the last graph
 (so also after a restart), and a new job takes the lowest free number. A job that comes or goes so writes its own edges only.

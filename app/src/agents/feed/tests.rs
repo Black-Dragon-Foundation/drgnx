@@ -19,6 +19,7 @@ fn answer(instance: &str, version: u64, rows: &[(&str, &str)]) -> Result<Rows, S
         project: None,
         rows: rows.iter().map(|(id, name)| row(id, name)).collect(),
         others: Vec::new(),
+        unwatched: false,
     })
 }
 

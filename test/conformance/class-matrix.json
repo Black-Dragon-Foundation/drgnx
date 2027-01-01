@@ -11,6 +11,7 @@
   "agents/conversation/clean": ["user", "never"],
   "agents/conversation/delete": ["user", "never"],
   "agents/conversation/list": ["user", "never"],
+  "agents/ended": ["user", "never"],
   "agents/do": ["user", "asks"],
   "agents/entries/subscribe": ["user", "free"],
   "agents/entries/unsubscribe": ["user", "free"],

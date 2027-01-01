@@ -24,7 +24,7 @@ pub(crate) fn agent(id: &str, name: &str, more: &Value) -> Value {
     let mut row = json!({
         "id": id, "name": name, "sign": "C", "number": 1, "folder": "/srv/aurora",
         "life": {"state": "live"}, "holds": [], "turn": 1, "working": true, "since": 1_700_000_000.0,
-        "files": 0, "requests": [], "queue": [], "outside": false, "needs_you": false,
+        "files": 0, "requests": [], "queue": [], "needs_you": false,
     });
     let fields = row.as_object_mut().expect("a row");
     fields.extend(more.as_object().expect("its fields").clone());

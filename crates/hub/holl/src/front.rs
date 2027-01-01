@@ -1479,6 +1479,7 @@ impl Front {
             | Params::UndoTold(_)
             | Params::UndoUntell(_)
             | Params::AgentsConversationList(_)
+            | Params::AgentsEnded(_)
             | Params::AgentsConversationDelete(_)
             | Params::AgentsConversationClean(_)
             | Params::AgentsTalkOpen(_)

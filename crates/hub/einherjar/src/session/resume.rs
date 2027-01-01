@@ -12,6 +12,7 @@ use stjorn::cleared::{Draft, Facts, Out};
 pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
     crate::agents_list::finish_deletes(front).await;
     drop_cut_copies(front).await;
+    list_rowless(hub, front).await;
     // side by side: a launch copies its own session's files before it starts, and waits for no other
     tokio::join!(keep_scratches(hub), restore_rows(hub, front));
 }
@@ -97,6 +98,98 @@ async fn drop_cut_copies(front: &dyn Host) {
     if let Err(e) = done {
         tracing::warn!("the cut-off copies not looked at: {e}");
     }
+}
+
+/// A whole kept folder that no row names is listed again, as an ended conversation: an update that was undone, or a
+/// new store, took its row. A deleted conversation has no folder ([`crate::agents_list`]), so none comes back.
+async fn list_rowless(hub: &super::super::Hub, front: &dyn Host) {
+    let (Some(db), Some(dirs)) = (hub.db(), front.dirs().get()) else {
+        return;
+    };
+    let all = dirs.hub.join("agent-files");
+    let named = db
+        .read(|c| {
+            let mut q = c.prepare("select sid from asession")?;
+            let ids = q.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(ids.collect::<Result<std::collections::HashSet<_>, _>>()?)
+        })
+        .await;
+    let named = match named {
+        Ok(named) => named,
+        Err(e) => {
+            tracing::warn!("the kept folders with no session not looked for: {e}");
+            return;
+        }
+    };
+    let found = crate::clock::blocking(move |b| {
+        let Ok(rd) = eitri::fs::read_dir(b, &all) else {
+            return Vec::new();
+        };
+        rd.flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.path().extension().is_none())
+            .filter_map(|e| {
+                let sid = e.file_name().into_string().ok()?;
+                let talk = (!named.contains(&sid))
+                    .then(|| fylgja::past::kept_talk(b, &e.path()))
+                    .flatten()?;
+                Some((sid, talk))
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    let found = match found {
+        Ok(found) => found,
+        Err(e) => {
+            tracing::warn!("the kept folders with no session not looked for: {e}");
+            return;
+        }
+    };
+    for (sid, talk) in found {
+        if let Err(e) = list_kept(db, front, &sid, talk).await {
+            tracing::warn!(sid, "a kept conversation not listed again: {e}");
+        }
+    }
+}
+
+/// The row of the kept conversation TALK in the folder SID, ended. Its mark is 0, which no file has, so the terminal's
+/// own conversation stays listed beside it.
+async fn list_kept(
+    db: &urdr::Handle,
+    front: &dyn Host,
+    sid: &str,
+    talk: fylgja::past::KeptTalk,
+) -> Result<(), urdr::Error> {
+    let program = talk.provider.name();
+    let at = now_ms();
+    let record = store::Record {
+        sid: sid.to_owned(),
+        name: talk.title,
+        profile: crate::past::profile_for(front, talk.provider).unwrap_or_else(|| program.into()),
+        role: "chat".into(),
+        cwd: talk.cwd.unwrap_or_default(),
+        task: None,
+        job: None,
+        acp: talk.id.clone(),
+        locked: false,
+        parent: None,
+        at: at as f64 / 1000.0,
+    };
+    store::record(db, record).await?;
+    let row = life::Row {
+        life: life::Life::Ended {
+            reason: life::EndReason::UserStop,
+            at,
+        },
+        since: at,
+        rev: 1,
+        ..life::Row::new()
+    };
+    store::write(db, sid, &row, None).await?;
+    let meta = serde_json::json!({
+        "copy": talk.file.to_string_lossy(),
+        "from": {"program": program, "id": talk.id, "mark": 0},
+    });
+    store::write_meta(db, sid, &meta).await
 }
 
 /// REC's cell made from its row in `asession`, the one place a cell is made from a row (the hub's start, and a door
@@ -800,10 +893,11 @@ pub(super) fn last_user_message(
     entries: &[Entry],
     channel: &str,
 ) -> Option<crate::work::asks::LastMessage> {
-    let e = entries
-        .iter()
-        .rev()
-        .find(|e| e.kind == EntryType::User && e.rest.get("origin").is_none())?;
+    let e = entries.iter().rev().find(|e| {
+        e.kind == EntryType::User
+            && e.rest.get("origin").is_none()
+            && e.rest.get("before").is_none()
+    })?;
     Some(crate::work::asks::LastMessage {
         text: e.rest.get("text").and_then(Value::as_str)?.to_string(),
         channel: channel.to_string(),

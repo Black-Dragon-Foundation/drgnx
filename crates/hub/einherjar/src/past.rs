@@ -15,7 +15,7 @@ use runstav::methods::past::{
 use runstav::registry::Class;
 use runstav::wire::Error;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use stofn::errors::{internal, invalid as err, refuse};
@@ -29,7 +29,7 @@ pub use dromi::{Grant, checked_file};
 /// The hub's index and roots as the settings have them: `<state>/hub/history.db` and the home's CLIs that
 /// `agents.history-providers` lists; with `agents.history` off the index is deleted and the answer is
 /// false.
-async fn ready(f: &dyn Host) -> Result<bool, Error> {
+pub(crate) async fn ready(f: &dyn Host) -> Result<bool, Error> {
     let dirs = f
         .dirs()
         .get()
@@ -109,6 +109,8 @@ struct Watch {
     /// What the OS watches now: the folder, and whether the whole tree under it. Each is a subscriber of the process's
     /// one OS watch (`eitri::watch`); it ends as it drops.
     on: HashMap<(PathBuf, bool), OsWatch>,
+    /// The last [`Watch::set`] could not watch one of them.
+    failed: bool,
 }
 
 impl Watch {
@@ -116,6 +118,7 @@ impl Watch {
         Ok(Watch {
             tx,
             on: HashMap::new(),
+            failed: false,
         })
     }
 
@@ -139,11 +142,18 @@ impl Watch {
         if let Some(r) = &roots.claude {
             each(r.join("projects"));
         }
+        // the notes of the sessions that run
+        for program in PROGRAMS {
+            if let (Some(notes), Some(r)) = (program.notes(), roots.root(program.provider())) {
+                each(r.join(notes));
+            }
+        }
         if let Some(r) = &roots.codex {
             each(r.join("sessions"));
             each(r.join("archived_sessions"));
         }
         let mut moved = false;
+        self.failed = false;
         let before = self.on.len();
         // a watch that is no longer wanted ends as it drops
         self.on.retain(|k, _| want.contains(k));
@@ -174,6 +184,7 @@ impl Watch {
                     moved = true;
                 }
                 Err(e) => {
+                    self.failed = true;
                     tracing::info!(dir = %dir.display(), "past sessions: a folder is not watched: {e}")
                 }
             }
@@ -182,11 +193,67 @@ impl Watch {
     }
 }
 
+/// What the list was last told of the sessions that run in terminals. No session is kept for the list: it reads them
+/// again when it is asked. This says only when to ask.
+struct Terminals {
+    tx: tokio::sync::mpsc::UnboundedSender<Seen>,
+    told: BTreeMap<String, (Now, bool)>,
+    /// The processes whose end is waited for: a program that is killed leaves its note.
+    awaited: HashSet<u32>,
+}
+
+impl Terminals {
+    async fn tell(&mut self, f: &dyn Host) {
+        let live = crate::running::terminals(f).await;
+        let now: BTreeMap<String, (Now, bool)> = live
+            .iter()
+            .map(|t| {
+                let id = format!("{}:{}", t.provider.name(), t.run.session);
+                (id, (t.run.now, t.run.background))
+            })
+            .collect();
+        if now != self.told {
+            let ids: BTreeSet<String> = self.told.keys().chain(now.keys()).cloned().collect();
+            f.agent_hub().list.changed(ids);
+            self.told = now;
+        }
+        self.awaited
+            .retain(|pid| live.iter().any(|t| t.run.pid == *pid));
+        for t in &live {
+            let pid = t.run.pid;
+            let Ok(process) = i32::try_from(pid) else {
+                continue;
+            };
+            if !self.awaited.insert(pid) {
+                continue;
+            }
+            let tx = self.tx.clone();
+            crate::clock::spawn("past:terminal-ends", async move {
+                if let Err(e) = draugr::exit::ended(process, None).await {
+                    tracing::debug!(
+                        pid,
+                        "the end of a program in a terminal not waited for: {e}"
+                    );
+                    return;
+                }
+                if tx.send(Seen::Files(Vec::new())).is_err() {
+                    tracing::debug!("past sessions: the watch ended");
+                }
+            });
+        }
+    }
+}
+
 /// The hub keeps the index current: a full scan at the start and when the OS lost events (or the settings changed),
 /// and for each session file the OS names a scan of its folder, after the quiet of a burst of writes. Nothing looks on
 /// a timer.
 pub async fn follow(f: Arc<dyn Host>) {
     let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let mut terminals = Terminals {
+        tx: tx.clone(),
+        told: BTreeMap::new(),
+        awaited: HashSet::new(),
+    };
     let mut watch = match Watch::start(tx) {
         Ok(w) => Some(w),
         Err(e) => {
@@ -221,6 +288,8 @@ pub async fn follow(f: Arc<dyn Host>) {
                             Ok((w, changed)) => {
                                 watch = Some(w);
                                 all |= changed;
+                                f.past()
+                                    .set_unwatched(watch.as_ref().is_some_and(|w| w.failed));
                             }
                             Err(e) => tracing::warn!("past sessions: {e}"),
                         }
@@ -231,8 +300,9 @@ pub async fn follow(f: Arc<dyn Host>) {
                         scan_named(&*f, std::mem::take(&mut named)).await
                     };
                     annall::done(done, "past scan");
+                    terminals.tell(&*f).await;
                 }
-                Ok(false) => {}
+                Ok(false) => terminals.tell(&*f).await,
                 Err(e) => tracing::warn!("past sessions: {}", e.message),
             }
             all = false;
@@ -290,8 +360,20 @@ pub async fn search(f: &dyn Host, c: &Caller, p: PastSearch) -> Result<PastHits,
     if !ready(f).await? {
         return Err(off());
     }
+    let hits = hits(f, p.query.0).await?;
+    // best first; a hit is named by its place in that order
+    let (hits, info) = runstav::page::page_offset(hits, &page, &scope)?;
+    Ok(PastHits {
+        hits,
+        next: info.next,
+        remaining: info.remaining,
+    })
+}
+
+/// The hits for QUERY, best first, without those that a conversation of drgnx stands for. The caller has asked
+/// [`ready`].
+pub(crate) async fn hits(f: &dyn Host, query: String) -> Result<Vec<PastHit>, Error> {
     let me = f.past().clone();
-    let query = p.query.0;
     let hits = crate::clock::blocking(move |b| me.search(b, &query))
         .await
         .map_err(|e| internal(format!("the search: {e}")))?
@@ -317,13 +399,7 @@ pub async fn search(f: &dyn Host, c: &Caller, p: PastSearch) -> Result<PastHits,
             s.live.is_some() || !(ours.contains(&s.id) || ours.contains(&key))
         })
         .collect();
-    // best first; a hit is named by its place in that order
-    let (hits, info) = runstav::page::page_offset(hits, &page, &scope)?;
-    Ok(PastHits {
-        hits,
-        next: info.next,
-        remaining: info.remaining,
-    })
+    Ok(hits)
 }
 
 /// The conversations that drgnx's sessions stand for, which are not listed a second time: the id of each session's own,
@@ -521,7 +597,10 @@ pub async fn seen_by(f: &dyn Host, c: &Caller, list: &mut Value) -> Result<(), E
         && !rows.is_empty()
     {
         let saved = saved(f).await?;
-        rows.retain(|r| r["id"].as_str().is_none_or(|id| !saved.contains(id)));
+        // a row of a terminal names its program
+        rows.retain(|r| {
+            r["program"].is_null() && r["id"].as_str().is_none_or(|id| !saved.contains(id))
+        });
     }
     Ok(())
 }
@@ -652,6 +731,17 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
             .clone()
             .ok_or_else(|| err("the session's directory is not known: Resume in terminal"))?,
     };
+    let at = PathBuf::from(&cwd);
+    let there = crate::clock::blocking(move |b| eitri::fs::is_dir(b, at))
+        .await
+        .map_err(internal)?;
+    if !there {
+        return Ok(PastResumed {
+            session: None,
+            needs_yes: None,
+            folder_gone: Some(cwd),
+        });
+    }
     let profile = match p.profile {
         Some(b) => b.0,
         None => profile_for(f, provider)
@@ -678,9 +768,11 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
                 to,
                 profile,
             }),
+            folder_gone: None,
         });
     }
     let sid = crate::session::new_sid()?;
+    let original = (file.clone(), session.cwd.clone().map(PathBuf::from));
     let grant = Grant {
         provider,
         root,
@@ -720,9 +812,19 @@ pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResum
     };
     let from = json!({"program": provider.name(), "id": session.id, "mark": copy.mark});
     note_copy(f, &sid, &copy.at, from).await;
+    // the text stays here when the program deletes its own file
+    match talk_entries(f, provider, original.0, original.1).await {
+        Ok(entries) => {
+            if let Some(s) = f.agent_hub().find_cell(&sid).ok().and_then(|c| c.process()) {
+                s.earlier(entries, copy.left_out);
+            }
+        }
+        Err(e) => tracing::warn!(sid, "the earlier messages not written: {e:?}"),
+    }
     Ok(PastResumed {
         session: Some(started.id),
         needs_yes: None,
+        folder_gone: None,
     })
 }
 

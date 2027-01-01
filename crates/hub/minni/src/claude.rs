@@ -115,6 +115,8 @@ impl Reader {
         if self.id.is_none() {
             self.id = owned(v, "sessionId");
         }
+        // `cli` is a person's; `sdk-cli` (`claude -p`), `sdk-ts` and `sdk-py` are programs'
+        self.by_program |= str_at(v, "entrypoint").is_some_and(|e| e.starts_with("sdk"));
         if self.cwd.is_none() {
             self.cwd = owned(v, "cwd");
         }

@@ -896,7 +896,15 @@ impl Inner {
             self.spawn_queued(id, start);
         }
         self.evict(fx.evict, &mut pending);
+        let ended = !fx.outcomes.is_empty();
         self.outcomes(b, fx.outcomes);
+        // the end of a job is the end of a work that no call ends: its free pages go back here
+        if ended
+            && let Err(e) = draugr::heap::trim_if_grown(b)
+            && e.kind() != villa::Kind::Unavailable
+        {
+            tracing::warn!("the memory of this process: {}", e.message());
+        }
         // the batch's follow-on work is done: a test clock's barrier may go on
         drop(holds);
     }

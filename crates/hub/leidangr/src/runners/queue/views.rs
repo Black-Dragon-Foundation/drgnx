@@ -661,7 +661,6 @@ impl Queue {
                 }
             }
         }
-        f.stored = st.graph_stored.clone();
         f.evicting = st.disk.open_orders();
         f
     }
@@ -674,24 +673,28 @@ impl Queue {
 
     /// [`Queue::graph_tick_in`] over ST, whose jobs are the store's memory.
     pub(super) fn graph_in(&self, st: &mut Core, now: u64) {
-        // the disk items are read every minute, the rest on every look
-        let due = now.saturating_sub(st.graph_disk_at) >= 60;
-        if due {
-            let disks = st.disk.view(None, now);
-            st.graph_stored = disks
-                .iter()
-                .flat_map(|d| {
-                    d.items
-                        .iter()
-                        .map(move |(item, _)| (item.id.clone(), d.machine.clone()))
-                })
-                .collect();
-            st.graph_disk_at = now;
+        // each part is compared by itself: only a machine whose items the register changed, so a job that changes
+        // looks at no disk item
+        let mut events = vec![];
+        for machine in st.disk.take_changed() {
+            let new = st.disk.item_ids(&machine);
+            st.graph_disk_looked += new.len() as u64;
+            let old = st.graph_stored.remove(&machine).unwrap_or_default();
+            events.extend(super::graph::stored_diff(&machine, &old, &new, now));
+            if !new.is_empty() {
+                st.graph_stored.insert(machine, new);
+            }
         }
         let facts = Self::graph_facts(st);
-        let new = super::graph::build(&facts);
-        let events = super::graph::diff(&st.graph, &new, now);
-        st.graph = new;
+        if st.graph_facts.as_ref() != Some(&facts) {
+            st.graph_built += 1;
+            let new = super::graph::build(&facts);
+            events.extend(super::graph::diff(&st.graph, &new, now));
+            st.graph = new;
+            st.graph_facts = Some(facts);
+        }
+        super::graph::in_diff_order(&mut events);
+        st.graph_events += events.len() as u64;
         if events.is_empty() {
             return;
         }
@@ -808,7 +811,7 @@ impl Queue {
 
     /// The graph now. A past time is the store's ([`Queue::graph_at`]).
     pub(super) fn graph_now_in(&self, st: &mut Core) -> super::graph::Graph {
-        st.graph.clone()
+        super::graph::with_stored(&st.graph, &st.graph_stored)
     }
 
     /// The progress guard stopped job ID (WHY: `stuck (stall)`) and kept its report at REPORT: one hub notice says so

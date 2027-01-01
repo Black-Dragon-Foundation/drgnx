@@ -274,7 +274,7 @@ create table if not exists session (
   key text primary key, provider text not null, sid text not null, path text not null unique, cwd text,
   title text not null, branch text, started text, updated text, turns integer not null, size integer not null,
   mtime integer not null, off integer not null, entries integer not null, lines integer not null,
-  unknown integer not null);
+  unknown integer not null, by_program integer not null);
 create virtual table if not exists turn using fts5(key unindexed, idx unindexed, text);
 ";
 
@@ -282,13 +282,13 @@ fn create() -> String {
     SCHEMA.to_string()
 }
 
-/// The past sessions' index: derived (read again from the transcripts, no backup). Number 2: the first schema 1 had no
-/// format-drift columns, so a file of that number is below the base and is made again.
+/// The past sessions' index: derived (read again from the transcripts, no backup). Number 3: a file of a lower number is
+/// below the base and is made again (2 had no `by_program`, 1 no format-drift columns).
 pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     file: "hub/history.db",
     place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/history.db"),
     class: urdr::schema::Class::Derived,
-    base: 2,
+    base: 3,
     create,
     steps: &[],
     refill: urdr::schema::Refill::OwnerPass,
@@ -440,6 +440,8 @@ pub struct History {
     list: Mutex<Vec<PastSession>>,
     /// Files opened to read since the start.
     reads: std::sync::atomic::AtomicU64,
+    /// A folder that keeps sessions could not be watched.
+    unwatched: std::sync::atomic::AtomicBool,
 }
 
 /// What the scan reads and where it writes, as `configure` and `off` last said.
@@ -546,6 +548,16 @@ impl History {
     /// The past sessions as last read from the index, newest first.
     pub fn sessions(&self) -> Vec<PastSession> {
         lock(&self.list).clone()
+    }
+
+    /// A change of another program's sessions is not seen by itself: a folder could not be watched.
+    pub fn unwatched(&self) -> bool {
+        self.unwatched.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_unwatched(&self, unwatched: bool) {
+        self.unwatched
+            .store(unwatched, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn reads(&self) -> u64 {
@@ -983,6 +995,70 @@ pub fn entries_at(
     Ok(minni::parse_whole(provider, &bytes).into_entries())
 }
 
+/// A conversation as a kept folder of the hub (`agent-files/SID`) holds it.
+pub struct KeptTalk {
+    pub provider: Provider,
+    pub file: PathBuf,
+    pub id: String,
+    pub title: String,
+    pub cwd: Option<String>,
+}
+
+/// The conversation in the kept folder DIR, from the newest of its files (a fork is newer than what it was made from).
+pub fn kept_talk(b: &saman::Blocking, dir: &Path) -> Option<KeptTalk> {
+    let mut newest: Option<(std::time::SystemTime, Provider, PathBuf)> = None;
+    let places = [
+        ("claude-project", Provider::Claude),
+        ("login/sessions", Provider::Codex),
+    ];
+    for (own, provider) in places {
+        let mut left = vec![dir.join(own)];
+        while let Some(d) = left.pop() {
+            let Ok(rd) = eitri::fs::read_dir(b, &d) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let Ok(kind) = e.file_type() else {
+                    continue;
+                };
+                let path = e.path();
+                if kind.is_dir() && e.file_name() != "subagents" {
+                    left.push(path);
+                } else if kind.is_file()
+                    && path.extension().is_some_and(|x| x == "jsonl")
+                    && let Ok(at) = eitri::fs::symlink_metadata(b, &path).and_then(|m| m.modified())
+                    && newest.as_ref().is_none_or(|(n, ..)| at > *n)
+                {
+                    newest = Some((at, provider, path));
+                }
+            }
+        }
+    }
+    let (_, provider, file) = newest?;
+    let mut bytes = Vec::new();
+    open_ro(b, &file)
+        .ok()?
+        .take(MAX_FILE)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let meta = minni::parse_whole(provider, &bytes).meta();
+    let id = meta
+        .id
+        .or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned()))?;
+    let title = meta
+        .title
+        .as_deref()
+        .map(crate::transcript::redact)
+        .unwrap_or_else(|| "(untitled)".into());
+    Some(KeptTalk {
+        provider,
+        file,
+        id,
+        title,
+        cwd: meta.cwd,
+    })
+}
+
 /// Who answered in the conversation in the file at PATH, as far as it says.
 pub fn services_at(
     b: &saman::Blocking,
@@ -1041,11 +1117,12 @@ fn index_one(
         .unwrap_or_else(|| "(untitled)".into());
     tx.execute(
         "insert into session (key, provider, sid, path, cwd, title, branch, started, updated, turns, size, mtime, off,
-           entries, lines, unknown) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+           entries, lines, unknown, by_program)
+           values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          on conflict(key) do update set path = ?4, cwd = ?5, title = ?6, branch = ?7, started = ?8, updated = ?9,
            turns = ?10, size = ?11, mtime = ?12, off = ?13, entries = ?14, lines = ?15,
-           unknown = ?16",
-        (
+           unknown = ?16, by_program = ?17",
+        urdr::sql::params![
             &key,
             f.provider.name(),
             &sid,
@@ -1062,7 +1139,8 @@ fn index_one(
             entries.len() as i64,
             rd.lines() as i64,
             rd.unknown() as i64,
-        ),
+            meta.by_program,
+        ],
     )?;
     Ok(Indexed {
         key,
@@ -1074,7 +1152,7 @@ fn index_one(
     })
 }
 
-const COLUMNS: &str = "provider, sid, title, cwd, branch, started, updated, turns";
+const COLUMNS: &str = "provider, sid, title, cwd, branch, started, updated, turns, by_program";
 
 fn session_of(r: &urdr::sql::Row<'_>) -> urdr::sql::Result<PastSession> {
     let provider: String = r.get(0)?;
@@ -1087,6 +1165,7 @@ fn session_of(r: &urdr::sql::Row<'_>) -> urdr::sql::Result<PastSession> {
         started: r.get(5)?,
         updated: r.get(6)?,
         turns: r.get::<_, i64>(7)? as u64,
+        by_program: r.get(8)?,
         live: None,
     })
 }
@@ -1160,7 +1239,7 @@ fn search_in(db: &Connection, query: &str) -> villa::Result<Vec<PastHit>> {
         ))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let rows = st
-        .query_map([&q], |r| Ok((session_of(r)?, r.get::<_, String>(8)?)))
+        .query_map([&q], |r| Ok((session_of(r)?, r.get::<_, String>(9)?)))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     for (s, snippet) in rows.flatten() {
         if hits.len() >= 50 {

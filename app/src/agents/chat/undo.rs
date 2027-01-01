@@ -200,7 +200,7 @@ impl App {
             let Some(row) = row else {
                 continue;
             };
-            if row.outside {
+            if row.is_outside() {
                 continue;
             }
             if c.drawn.open {

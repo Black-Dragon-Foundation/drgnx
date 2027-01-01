@@ -45,7 +45,7 @@ pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
         let mut rows = vec![works("Codex", 3, "Editing src/gateway.rs")?];
         if scene == "outside" {
             let more =
-                json!({ "id": OUTSIDE, "outside": true, "folder": ROOT, "since": NOW - 1800.0 });
+                json!({ "id": OUTSIDE, "life": { "state": "outside", "at": "terminal", "now": "unknown" }, "folder": ROOT, "since": NOW - 1800.0 });
             rows.push(agent("Claude", 30, more)?);
         }
         Ok(rows)
@@ -98,8 +98,12 @@ fn ours(session: &str, (name, sign, number): (&str, &str, u32), title: &str, ago
 }
 
 fn theirs(provider: &str, id: &str, title: &str, updated: &str) -> Value {
+    let (name, sign) = match provider {
+        "codex" => ("Codex", "X"),
+        _ => ("Claude", "C"),
+    };
     json!({ "snippet": "", "session": {
-        "provider": provider, "id": id, "title": title, "cwd": ROOT, "updated": updated, "turns": 4,
+        "program": {"word": provider, "name": name, "sign": sign}, "id": id, "title": title, "cwd": ROOT, "updated": updated, "turns": 4,
     } })
 }
 

@@ -98,6 +98,21 @@ fn a_past_claude_session_goes_on_as_a_fork_of_a_copy() {
         );
         let after = eitri::fs::read_to_string_async(&file).await.unwrap();
         assert_eq!(before, after, "the CLI's own file is not written");
+        // what it had in the terminal is in the conversation here, marked, then the line
+        let kept = fx
+            .front
+            .core
+            .agents
+            .get_page(&sid, None, None)
+            .unwrap()
+            .entries;
+        let line = kept.iter().position(|e| {
+            e.rest.get("text").and_then(serde_json::Value::as_str)
+                == Some("From a terminal. It goes on here")
+        });
+        let line = line.expect("the line");
+        assert!(line > 0, "{kept:?}");
+        assert!(kept[..line].iter().all(|e| e.rest.get("before").is_some()));
         fx.front.end_now().await;
     })
 }
@@ -212,6 +227,35 @@ async fn mock_got(fx: &Fx, method: &str, n: usize) {
     assert!(got.is_ok(), "{got:?}");
 }
 
+// Proves: a kept conversation whose row is gone is listed again at the start, ended.
+#[test]
+fn a_kept_folder_with_no_row_is_listed_again() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        past_session(&fx).await;
+        let sid = went_on(&fx).await;
+        let db = fx.front.core.agents.db().unwrap();
+        let kept = kept_of(&fx, "lost");
+        let from = copy_of(&fx, &sid);
+        let to = kept.join("claude-project");
+        eitri::fs::create_dir_all_async(&to).await.unwrap();
+        let text = eitri::fs::read_to_string_async(&from).await.unwrap();
+        eitri::fs::write_async(&to.join(format!("{ID}.jsonl")), text)
+            .await
+            .unwrap();
+        einherjar::session::resume_all(&fx.front.core.agents, &*fx.front).await;
+        let row = einherjar::session::store::read(db, "lost")
+            .await
+            .unwrap()
+            .expect("a row again");
+        assert!(matches!(
+            row.life,
+            einherjar::session::life::Life::Ended { .. }
+        ));
+        fx.front.end_now().await;
+    })
+}
+
 /// A session that went on in a copy closes, and a job wakes it: what was written in the copy is still there. The
 /// original is copied one time.
 #[test]
@@ -290,16 +334,65 @@ fn a_copy_that_is_gone_shows_the_original_and_starts_nothing_empty() {
 /// session is saved with drgnx: the page "Earlier conversations" has each conversation once.
 #[test]
 fn a_conversation_that_drgnx_ran_is_listed_once() {
+    use runstav::methods::agent_rows::EndedParams;
+    // Proves too: `agents/ended` counts what a program started apart, merges both kinds and is the user's alone.
+    let ended = || -> EndedParams { serde_json::from_value(json!({})).unwrap() };
     saman::block_on_current(async move {
         let fx = Fx::open().await;
         past_session(&fx).await;
         let all = || -> PastSearch { serde_json::from_value(json!({"query": ""})).unwrap() };
         let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
         assert_eq!(hits.len(), 1, "nobody went on with it: {hits:?}");
+        let file = fx.front.core.past.sessions();
+        assert!(!file[0].by_program, "{file:?}");
+        let cwd = fx.work();
+        let folder: String = cwd
+            .to_str()
+            .unwrap()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let other = "5f0c1e2a-0000-4000-8000-0000000000bb";
+        let text = claude_lines(other, cwd.to_str().unwrap(), "a script asks")
+            + &format!(
+                "{}\n",
+                json!({"type": "user", "sessionId": other, "entrypoint": "sdk-cli"})
+            );
+        let by_script = fx.dir.path().join("home/.claude/projects").join(folder);
+        eitri::fs::write_async(&by_script.join(format!("{other}.jsonl")), text)
+            .await
+            .unwrap();
+        scan_now(&*fx.front).await.unwrap();
+        let all_ended = crate::agents::ended::ended(&*fx.front, &user(), ended())
+            .await
+            .unwrap();
+        assert_eq!(
+            (all_ended.count, all_ended.by_program),
+            (1, 1),
+            "{all_ended:?}"
+        );
+        let agent = Caller {
+            class: runstav::registry::Class::Agent,
+            ..user()
+        };
+        assert!(
+            crate::agents::ended::ended(&*fx.front, &agent, ended())
+                .await
+                .is_err()
+        );
+        eitri::fs::remove_file_async(&by_script.join(format!("{other}.jsonl")))
+            .await
+            .unwrap();
+        scan_now(&*fx.front).await.unwrap();
         let sid = went_on(&fx).await;
         fx.front.core.agents.kill(&sid).await.unwrap();
         let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
         assert!(hits.is_empty(), "it is one of drgnx's now: {hits:?}");
+        let one = crate::agents::ended::ended(&*fx.front, &user(), ended())
+            .await
+            .unwrap();
+        let ids: Vec<&str> = one.conversations.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, [sid.as_str()], "{one:?}");
         // the terminal wrote more: both are listed
         let file = fx.front.core.past.sessions();
         assert_eq!(file.len(), 1);
@@ -318,6 +411,62 @@ fn a_conversation_that_drgnx_ran_is_listed_once() {
         scan_now(&*fx.front).await.unwrap();
         let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
         assert_eq!(hits.len(), 1, "the terminal went on: {hits:?}");
+        fx.front.end_now().await;
+    })
+}
+
+/// Proves: a session that runs in a terminal is a row with the state its note says and the title of the index, under
+/// `WORD:SESSION`; a caller that is no user gets no such row.
+#[test]
+fn a_session_in_a_terminal_is_a_row_for_the_user_alone() {
+    use runstav::methods::agent_rows::{RowLife, RowNow, RowWhere, RowsParams};
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        past_session(&fx).await;
+        let me = std::process::id();
+        let start =
+            crate::clock::blocking(move |b| draugr::starttime::running_start_time(b, me as i32))
+                .await
+                .unwrap()
+                .unwrap();
+        let sessions = fx.dir.path().join("home/.claude/sessions");
+        eitri::fs::create_dir_all_async(&sessions).await.unwrap();
+        let cwd = fx.work();
+        for (word, now) in [
+            ("busy", RowNow::Works),
+            ("waiting", RowNow::Waits),
+            ("idle", RowNow::Ready),
+            ("a new word", RowNow::Unknown),
+        ] {
+            let note = json!({"pid": me, "procStart": start.to_string(), "sessionId": ID,
+                "status": word, "cwd": cwd});
+            eitri::fs::write_async(&sessions.join(format!("{me}.json")), note.to_string())
+                .await
+                .unwrap();
+            let all = crate::agents::agents_list::rows(
+                &*fx.front,
+                serde_json::from_value::<RowsParams>(json!({})).unwrap(),
+            )
+            .await
+            .unwrap();
+            let row = all
+                .rows
+                .iter()
+                .find(|r| r.id == format!("claude:{ID}"))
+                .unwrap_or_else(|| panic!("no row: {:?}", all.rows));
+            let at = RowWhere::Terminal;
+            assert_eq!(row.life, RowLife::Outside { at, now }, "{word}");
+            assert_eq!(row.title.as_deref(), Some("count the apples"));
+            let agent = Caller {
+                class: runstav::registry::Class::Agent,
+                ..user()
+            };
+            let mut seen = json!(all.rows);
+            crate::agents::past::seen_by(&fx.front, &agent, &mut seen)
+                .await
+                .unwrap();
+            assert!(!seen.to_string().contains(ID), "{seen}");
+        }
         fx.front.end_now().await;
     })
 }

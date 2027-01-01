@@ -64,6 +64,30 @@ impl Home {
     }
 }
 
+// Proves: a kept folder of the hub gives its conversation's id, title and folder, not a subagent's.
+#[test]
+fn a_kept_folder_tells_its_conversation() {
+    saman::entry(|b| {
+        let h = Home::new(b);
+        let kept = h.write(
+            b,
+            "kept/claude-project/s1.jsonl",
+            &claude_lines("s1", "/w/orchard", "prune the pears"),
+        );
+        h.write(
+            b,
+            "kept/claude-project/s1/subagents/agent-a.jsonl",
+            &claude_lines("a", "/w/other", "count them"),
+        );
+        let talk = crate::past::kept_talk(b, &h.home.join("kept")).unwrap();
+        assert_eq!((talk.id.as_str(), talk.file), ("s1", kept));
+        assert_eq!(talk.cwd.as_deref(), Some("/w/orchard"));
+        assert_eq!(talk.title, "prune the pears");
+        assert!(crate::past::kept_talk(b, &h.home.join("none")).is_none());
+    })
+    .unwrap();
+}
+
 fn gemini_text() -> String {
     format!(
         "{}\n{}\n{}\n",

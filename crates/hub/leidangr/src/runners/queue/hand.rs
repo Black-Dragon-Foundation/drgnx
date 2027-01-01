@@ -579,6 +579,11 @@ impl Queue {
         self.hand(move |_, q, st| q.graph_now_in(st))
     }
 
+    /// How often the graph's part of the jobs was built, the disk items compared and the events made.
+    pub fn graph_counts_on_owner(&self) -> (u64, u64, u64) {
+        self.hand(move |_, _, st| (st.graph_built, st.graph_disk_looked, st.graph_events))
+    }
+
     pub fn graph_tick_on_owner(&self, now: u64) {
         self.sync_clock(now);
         self.hand(move |_, q, st| q.graph_tick_in(st, now))

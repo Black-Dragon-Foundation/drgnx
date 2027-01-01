@@ -196,7 +196,7 @@ fn of_an_agent(session: &str) -> bool {
 
 /// Whether the agent ROW takes a message at all.
 pub(super) fn takes_text(row: &AgentRow) -> bool {
-    !row.outside && !matches!(row.life, RowLife::Ended { .. })
+    !row.is_outside() && !matches!(row.life, RowLife::Ended { .. })
 }
 
 impl App {
