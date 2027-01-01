@@ -14,6 +14,7 @@ mod trim_tests;
 #[cfg(test)]
 pub(crate) const PROC: &str = "/proc";
 /// The descriptors this process holds, as the kernel lists them.
+#[cfg(feature = "test-hooks")]
 pub(crate) const OWN_DESCRIPTORS: &str = "/proc/self/fd";
 /// The kernel's account of the memory.
 pub(crate) const MEMINFO: &str = "/proc/meminfo";
