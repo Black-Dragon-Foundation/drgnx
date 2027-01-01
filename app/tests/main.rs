@@ -5,6 +5,7 @@
 
 mod common;
 mod cursor;
+mod platform;
 
 mod agent;
 mod agents;

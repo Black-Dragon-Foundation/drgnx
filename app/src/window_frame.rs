@@ -21,14 +21,13 @@ use smidja::{Parts, Ref, WinId};
 
 use crate::drag::{Active, Held};
 use crate::frame::{App, Changed, WindowAct};
+use crate::platform::DESKTOPS_OWN;
 use crate::turn::Desktop;
 
 /// How wide the band at an edge is: the room between the window's edge and its cards, so it lies over no scroll bar.
 const BAND: Lp = Lp(6.0);
 /// How far a corner reaches along each of its two edges.
 const CORNER: Lp = Lp(16.0);
-/// macOS has a title bar and a band of its own (`skel`'s `macos/resize.rs`), which take their presses first.
-const DESKTOPS_OWN: bool = cfg!(target_os = "macos");
 
 /// A place in the title row that moves the window.
 #[derive(Clone, Copy, PartialEq, Eq)]

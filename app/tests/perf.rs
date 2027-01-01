@@ -3,6 +3,7 @@
 //! raster, which paints straight into the window's buffer, and the commit, on a `ritari` display (`NH_RECORDER`).
 //! test-pattern: time one call with the real clock and hold it to the bar.
 
+use crate::platform::{faults, resident};
 use std::ffi::CString;
 use std::io::Write as _;
 use std::os::fd::BorrowedFd;
@@ -40,18 +41,6 @@ fn huge(b: &saman::Blocking, dir: &Path) -> PathBuf {
     }
     writeln!(out, "{END}").unwrap();
     file
-}
-
-/// The resident memory of this process, bytes.
-fn resident(b: &saman::Blocking) -> u64 {
-    let status = eitri::fs::read_sys_to_string(b, "/proc", "/proc/self/status").unwrap();
-    let kib = status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))
-        .and_then(|l| l.split_whitespace().next())
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap();
-    kib * 1024
 }
 
 /// An editor over the project DIR, drawn once, with a window of SIZE.
@@ -146,14 +135,6 @@ impl Took {
     fn ui(&self) -> Duration {
         self.build + self.show
     }
-}
-
-/// The pages that this thread took new from the system so far.
-fn faults(b: &saman::Blocking) -> u64 {
-    let stat = eitri::fs::read_sys_to_string(b, "/proc", "/proc/thread-self/stat").unwrap();
-    // the name (field 2) may hold blanks: the fields are counted from its end; the count is field 10
-    let (_, rest) = stat.rsplit_once(')').unwrap();
-    rest.split_whitespace().nth(7).unwrap().parse().unwrap()
 }
 
 /// A window on a recorder's display, driven as the run loop drives it, but with the raster on this thread: each part of

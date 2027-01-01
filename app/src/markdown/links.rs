@@ -390,11 +390,7 @@ impl App {
         }
         self.io.run("app:open-address", move |b| {
             // by its name: the start finds it in the folders of `PATH`
-            let program = if cfg!(target_os = "macos") {
-                "open"
-            } else {
-                "xdg-open"
-            };
+            let program = crate::platform::OPENER;
             let env = draugr::env::build(
                 &[
                     "PATH",

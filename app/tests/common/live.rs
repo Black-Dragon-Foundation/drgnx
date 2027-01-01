@@ -142,9 +142,7 @@ impl Watched<'_> {
 
     /// Whether the editor is no more: its process is gone, or only its exit status is left.
     pub fn ended(&self, b: &saman::Blocking) -> bool {
-        let status = format!("/proc/{}/status", self.ed.pid());
-        eitri::fs::read_sys_to_string(b, "/proc", &status)
-            .map_or(true, |s| s.lines().any(|l| l.starts_with("State:\tZ")))
+        crate::platform::ended(b, self.ed.pid())
     }
 
     /// The editor's log, or why there is none.
@@ -162,21 +160,7 @@ impl Watched<'_> {
     /// recorder has: the frame callbacks that wait, and the last commits.
     pub fn evidence(&self, b: &saman::Blocking) -> String {
         let last = |lines: Vec<String>, n: usize| lines[lines.len().saturating_sub(n)..].join("\n");
-        let threads: Vec<String> = eitri::fs::read_dir(b, format!("/proc/{}/task", self.ed.pid()))
-            .map(|tasks| {
-                tasks
-                    .flatten()
-                    .filter_map(|t| eitri::fs::read(b, t.path().join("status")).ok())
-                    .map(|status| {
-                        String::from_utf8_lossy(&status)
-                            .lines()
-                            .filter(|l| l.starts_with("Name:") || l.starts_with("State:"))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let threads = crate::platform::threads(b, self.ed.pid());
         let log = self.log(b).map_or_else(
             |e| e,
             |text| last(text.lines().map(str::to_string).collect(), 80),

@@ -804,7 +804,7 @@ mod window {
 
     /// Where the editor's descriptor FD points.
     fn open_as(b: &saman::Blocking, ed: &raun::proc::TestChild, fd: i32) -> PathBuf {
-        eitri::fs::read_link(b, format!("/proc/{}/fd/{fd}", ed.pid())).unwrap()
+        crate::platform::open_as(b, ed.pid(), fd)
     }
 
     /// Proves: an editor that `drgnx` let go of writes to `/dev/null` from its window's opening on, so neither it nor a

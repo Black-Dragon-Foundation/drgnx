@@ -104,8 +104,8 @@ fn a_narrow_title_row_keeps_room_to_move_the_window() {
     .unwrap();
 }
 
-/// The moves and the resizes that a press starts. macOS has them from its own title bar and band.
-#[cfg(not(target_os = "macos"))]
+/// The moves and the resizes that a press starts. A system that has them from its own title bar and band
+/// (`drgnx::platform::DESKTOPS_OWN`) runs none of them.
 mod gestures {
     use super::*;
     use crate::thumb::{motion, pointer};
@@ -184,6 +184,9 @@ mod gestures {
 
     #[test]
     fn a_press_on_the_title_row_that_moves_moves_the_window() {
+        if drgnx::platform::DESKTOPS_OWN {
+            return;
+        }
         saman::entry(|b| {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
@@ -233,6 +236,9 @@ mod gestures {
 
     #[test]
     fn a_double_click_on_the_title_row_changes_the_size() {
+        if drgnx::platform::DESKTOPS_OWN {
+            return;
+        }
         saman::entry(|b| {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
@@ -271,6 +277,9 @@ mod gestures {
 
     #[test]
     fn the_right_button_asks_for_the_desktops_menu() {
+        if drgnx::platform::DESKTOPS_OWN {
+            return;
+        }
         saman::entry(|b| {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
@@ -296,6 +305,9 @@ mod gestures {
         const D: u32 = NHSHELL_EDGE_BOTTOM;
         const L: u32 = NHSHELL_EDGE_LEFT;
         const R: u32 = NHSHELL_EDGE_RIGHT;
+        if drgnx::platform::DESKTOPS_OWN {
+            return;
+        }
         saman::entry(|b| {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
@@ -336,6 +348,9 @@ mod gestures {
 
     #[test]
     fn an_edge_that_the_desktop_holds_has_no_band() {
+        if drgnx::platform::DESKTOPS_OWN {
+            return;
+        }
         saman::entry(|b| {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
@@ -361,6 +376,9 @@ mod gestures {
 
     #[test]
     fn the_band_is_as_wide_on_a_display_of_scale_two() {
+        if drgnx::platform::DESKTOPS_OWN {
+            return;
+        }
         saman::entry(|b| {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
