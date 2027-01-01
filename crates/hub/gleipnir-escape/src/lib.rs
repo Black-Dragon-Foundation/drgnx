@@ -10,6 +10,7 @@
 //! names it uses.
 
 pub mod fixture;
+pub mod platform;
 pub mod report;
 pub mod row;
 pub mod run;

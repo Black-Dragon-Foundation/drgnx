@@ -10,6 +10,7 @@
 //! - a canary's text anywhere in the output or the result file fails the row.
 
 use crate::fixture::{Canary, Fixture};
+use crate::platform::{find_children, matching_pids};
 use crate::row::{After, KillWho, Layer, Need, Platform, Raw, Row, Setup, TierName};
 use crate::{ProbeLine, errno_from_name};
 use draugr::StdChild as Child;
@@ -82,8 +83,8 @@ pub enum Outcome {
 
 /// Why the row cannot run here, if it cannot. Anything not in [`Skip`] is no reason.
 pub fn skip_reason(row: &Row, host: &Host) -> Option<Skip> {
-    let linux = cfg!(target_os = "linux");
-    let macos = cfg!(target_os = "macos");
+    let linux = crate::platform::LINUX;
+    let macos = crate::platform::MACOS;
     let needs = |n: Need| row.needs.contains(&n);
     if (row.platform() == Platform::Macos || needs(Need::Macos)) && !macos {
         return Some(Skip::NeedsMacos);
@@ -496,7 +497,7 @@ pub fn build_spec(
     row: &Row,
     bin: &Path,
 ) -> villa::Result<Value> {
-    build_spec_for(b, fx, row, bin, cfg!(target_os = "linux"))
+    build_spec_for(b, fx, row, bin, crate::platform::LINUX)
 }
 
 /// [`build_spec`] for a Linux or a macOS target, so the macOS defaults are tested on Linux too.
@@ -680,51 +681,6 @@ fn browser_layer_argv(
     let runs_them = if control { &mut agent } else { &mut browser };
     runs_them.extend(probes);
     Ok((browser, agent))
-}
-
-/// The most a `/proc/<pid>/stat` read takes.
-const PROC_FILE_CAP: u64 = 1 << 16;
-
-fn find_children(b: &saman::Blocking, pid: u32) -> Vec<u32> {
-    let Ok(dir) = eitri::fs::read_dir(b, "/proc") else {
-        return vec![];
-    };
-    let mut out = Vec::new();
-    for e in dir.flatten() {
-        let Some(child) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
-            continue;
-        };
-        let Ok(stat) = eitri::read_string(b, &e.path().join("stat"), PROC_FILE_CAP) else {
-            continue;
-        };
-        // "pid (comm) S ppid …": the comm may hold spaces and parentheses, so cut at the last ')'.
-        let ppid = stat
-            .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
-            .and_then(|p| p.parse::<u32>().ok());
-        if ppid == Some(pid) {
-            out.push(child);
-        }
-    }
-    out.sort();
-    out
-}
-
-/// The pids whose command line holds NEEDLE (a zombie has an empty one: it is gone).
-fn matching_pids(b2: &saman::Blocking, needle: &str) -> Vec<i32> {
-    let Ok(dir) = eitri::fs::read_dir(b2, "/proc") else {
-        return Vec::new();
-    };
-    dir.flatten()
-        .filter_map(|e| {
-            let pid = e.file_name().to_str()?.parse::<i32>().ok()?;
-            let line = eitri::fs::read(b2, e.path().join("cmdline")).ok()?;
-            String::from_utf8_lossy(&line)
-                .replace('\0', " ")
-                .contains(needle)
-                .then_some(pid)
-        })
-        .collect()
 }
 
 fn cmdline_matches(b2: &saman::Blocking, needle: &str) -> bool {

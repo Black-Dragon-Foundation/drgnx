@@ -358,7 +358,7 @@ fn every_syscall_name_runs_to_a_result() {
         // mount on a path that does not exist: ENOENT unfiltered, EPERM under the sandbox's filter. These are Linux
         // syscalls; off Linux (macOS, Android) the probe makes none of them and says ENOSYS, and only Linux rows use them.
         let (l, _) = probe(b, &["syscall", "mount-missing"]);
-        let want: &[&str] = if cfg!(target_os = "linux") {
+        let want: &[&str] = if gleipnir_escape::platform::LINUX {
             &["ENOENT", "EPERM"]
         } else {
             &["ENOSYS"]
@@ -373,9 +373,11 @@ fn every_syscall_name_runs_to_a_result() {
 }
 
 /// `bind-tcp` and `socket` (Task 15, for the reduced tier's network rows).
-#[cfg(target_os = "linux")]
 #[test]
 fn bind_and_socket_probes() {
+    if !gleipnir_escape::platform::LINUX {
+        return;
+    }
     saman::entry(|b| {
         let (l, code) = probe(
             b,

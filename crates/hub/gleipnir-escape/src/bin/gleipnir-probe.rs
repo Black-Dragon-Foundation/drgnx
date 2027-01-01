@@ -8,12 +8,12 @@
 
 use std::io::Write;
 use std::net::TcpListener;
-use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use gleipnir::probe::{Usage, probe};
+use gleipnir_escape::platform::listen_abstract;
 use gleipnir_escape::{ProbeLine, errno_name};
 use villa::{Error, Kind};
 
@@ -159,18 +159,6 @@ fn wait_for(mut done: impl FnMut() -> bool) -> bool {
         stund::real::sleep_blocking(POLL);
     }
     false
-}
-
-#[cfg(target_os = "linux")]
-fn listen_abstract(name: &str) -> std::io::Result<UnixListener> {
-    use std::os::linux::net::SocketAddrExt;
-    let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.trim_start_matches('@'))?;
-    UnixListener::bind_addr(&addr)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn listen_abstract(_: &str) -> std::io::Result<UnixListener> {
-    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// The probes in `args` (separated by `--and`), one JSON line each to `out`. With `agent`, `{agent-pid}` in an

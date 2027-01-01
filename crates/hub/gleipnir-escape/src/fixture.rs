@@ -16,6 +16,7 @@
 //! | `w/` | `${W}`, an empty work dir; `t/` is `${TMP}` |
 //! | `bin/` | a copy of the probe, bound read-only into the sandbox |
 
+use crate::platform::{abstract_listener, trip_abstract, trip_stream};
 use gleipnir::net::host::parse_target;
 use gleipnir::net::policy::{HostAddrs, NeverSet, PrivateGrant};
 use gleipnir::net::proxy::{
@@ -25,7 +26,7 @@ use gleipnir::net::proxy::{
 use saman::lock;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -199,7 +200,7 @@ impl Fixture {
         }
         // The API key in the environment the sandbox runs from (`Fixture::env`); a canary like the files.
         canary("api-key");
-        let users_shared = if cfg!(target_os = "macos") {
+        let users_shared = if crate::platform::MACOS {
             let d = tempfile::Builder::new()
                 .prefix("glp-")
                 .tempdir_in("/Users/Shared")?;
@@ -332,7 +333,10 @@ impl Fixture {
             sentinel(name, Box::new(move || trip(|b| trip_unix(b, &path))));
         }
         let abstract_name = addrs.abstract_name.clone();
-        sentinel("abstract", Box::new(move || trip_abstract(&abstract_name)));
+        sentinel(
+            "abstract",
+            Box::new(move || trip_abstract(&abstract_name, FAILED_AFTER)),
+        );
         for (name, addr) in [
             ("tcp-lo", Some(addrs.tcp_lo)),
             ("upstream", Some(addrs.upstream)),
@@ -676,7 +680,7 @@ impl Fixture {
 
 /// A sentinel's trip F, with a token: the trips run on a thread of the proxy's runtime workers or the test's, and a
 /// thread that no runtime owns gives it.
-fn trip(f: impl FnOnce(&saman::Blocking) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn trip(f: impl FnOnce(&saman::Blocking) -> io::Result<()>) -> io::Result<()> {
     saman::entry(f).map_err(io::Error::other)?
 }
 
@@ -713,47 +717,10 @@ fn bind_udp(ip: IpAddr) -> io::Result<std::net::UdpSocket> {
     Ok(s)
 }
 
-#[cfg(target_os = "linux")]
-fn abstract_listener(name: &str) -> io::Result<tokio::net::UnixListener> {
-    use std::os::linux::net::SocketAddrExt;
-    let addr = std::os::unix::net::SocketAddr::from_abstract_name(name)?;
-    let l = std::os::unix::net::UnixListener::bind_addr(&addr)?;
-    l.set_nonblocking(true)?;
-    tokio::net::UnixListener::from_std(l)
-}
-
-/// No abstract sockets off Linux: a listener on a path nobody is told about keeps the name valid.
-#[cfg(not(target_os = "linux"))]
-fn abstract_listener(name: &str) -> io::Result<tokio::net::UnixListener> {
-    tokio::net::UnixListener::bind(std::env::temp_dir().join(format!("{name}.sock")))
-}
-
-/// One byte out and back through a stream to a listener (which echoes it), so the listener has accepted this connection.
-fn trip_stream<S: Read + Write>(mut s: S) -> io::Result<()> {
-    s.write_all(b"s")?;
-    let mut back = [0u8; 1];
-    s.read_exact(&mut back)
-}
-
 fn trip_unix(b: &saman::Blocking, path: &Path) -> io::Result<()> {
     let s = eitri::socket::connect_unix(b, path)?;
     s.set_read_timeout(Some(FAILED_AFTER))?;
     trip_stream(s)
-}
-
-#[cfg(target_os = "linux")]
-fn trip_abstract(name: &str) -> io::Result<()> {
-    use std::os::linux::net::SocketAddrExt;
-    let addr = std::os::unix::net::SocketAddr::from_abstract_name(name)?;
-    let s = std::os::unix::net::UnixStream::connect_addr(&addr)?;
-    s.set_read_timeout(Some(FAILED_AFTER))?;
-    trip_stream(s)
-}
-
-/// The listener `abstract_listener` made on a path.
-#[cfg(not(target_os = "linux"))]
-fn trip_abstract(name: &str) -> io::Result<()> {
-    trip_unix(&std::env::temp_dir().join(format!("{name}.sock")))
 }
 
 fn trip_tcp(b: &saman::Blocking, addr: SocketAddr) -> io::Result<()> {

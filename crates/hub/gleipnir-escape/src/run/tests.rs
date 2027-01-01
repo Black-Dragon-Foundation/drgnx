@@ -113,7 +113,7 @@ fn an_unlisted_skip_reason_is_a_fail() {
     );
     // bwrap and the reduced tier are Linux's: no other host has everything this row needs (macOS has no bwrap,
     // Landlock or seccomp; Android has no backend at all), so there it is skipped whatever the host's flags say.
-    if !cfg!(target_os = "linux") {
+    if !crate::platform::LINUX {
         assert_eq!(skip_reason(&needy, &host), Some(Skip::NeedsLinux));
         return;
     }
@@ -597,7 +597,7 @@ fn macos_rows_cover_mac_sb_10_and_skip_elsewhere() {
         };
         for r in &rows {
             assert_eq!(r.platform(), Platform::Macos, "{}", r.row);
-            if !cfg!(target_os = "macos") {
+            if !crate::platform::MACOS {
                 assert_eq!(skip_reason(r, &host), Some(Skip::NeedsMacos), "{}", r.row);
             }
             // Every refusing expectation names Seatbelt's errnos or none; a Linux-only errno would never match there.
@@ -752,7 +752,7 @@ fn browser_rows_cover_the_table_and_skip_below_abi_9() {
         };
         for r in &rows {
             let skip = skip_reason(r, &host);
-            if !cfg!(target_os = "linux") {
+            if !crate::platform::LINUX {
                 assert_eq!(skip, Some(Skip::NeedsLinux), "{}", r.row);
             } else if r.needs.contains(&Need::Browser) {
                 assert_eq!(
@@ -868,7 +868,7 @@ fn a_host_open_row_skips_only_where_the_host_filter_blocks() {
         x32: true,
         host_open: false,
     };
-    if cfg!(target_os = "linux") {
+    if crate::platform::LINUX {
         assert_eq!(skip_reason(&r, &host), Some(Skip::HostFilterBlocks));
         host.host_open = true;
         assert_eq!(skip_reason(&r, &host), None);

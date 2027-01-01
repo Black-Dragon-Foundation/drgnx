@@ -27,5 +27,10 @@ rustix.workspace = true
 libc.workspace = true
 tempfile.workspace = true
 
+# Linux's test: a platform folder (docs/develop/standards/platform.md)
+[[test]]
+name = "web_proxy_rows"
+path = "tests/linux/web_proxy_rows.rs"
+
 [lints]
 workspace = true
