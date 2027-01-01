@@ -98,7 +98,8 @@ impl Fx {
         target: Target,
     ) -> gleipnir::Spec {
         let env = self.env();
-        let ctx = context_for(b, &env, None);
+        let mut ctx = context_for(b, &env, None);
+        super::open_for(b, &mut ctx, &env, shape);
         let scratch = scratch_dir(b, &env, &shape.sid).unwrap();
         let on = crate::On { b, tier, target };
         let spec = session_spec(b, on, &env, &ctx, plan, shape, &scratch)
@@ -641,6 +642,62 @@ fn a_project_chat_keeps_its_claude_project_folder_apart_from_yours() {
             );
         }
         assert!(reduced.binds.iter().all(|b| b.dest != yours));
+    })
+    .unwrap();
+}
+
+/// A chat that goes on in a copy of your past conversation: the launch after it closed (a wake, an exit, an idle close)
+/// builds the spec with the same grant. What was written in the copy meanwhile is still there, and a conversation that
+/// you went on with in your terminal is not copied over it.
+#[test]
+fn a_second_launch_keeps_what_was_written_in_the_copy() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let project = fx.p("proj");
+        eitri::fs::create_dir_all(b, &project).unwrap();
+        let yours = fx.p("home/.claude/projects").join(claude_folder(&project));
+        eitri::fs::create_dir_all(b, yours.join("A/subagents")).unwrap();
+        let files = ["A.jsonl", "A/subagents/agent-1.jsonl"];
+        for file in files {
+            eitri::fs::write(b, yours.join(file), "yours\n").unwrap();
+        }
+        let (plan, mut shape) = chat_launch(b, &env, &fx.plan(".claude"), "C1", &project).unwrap();
+        shape.resume = Some(crate::Grant {
+            provider: minni::Provider::Claude,
+            root: fx.p("home/.claude"),
+            file: yours.join("A.jsonl"),
+            route: runstav::methods::past::PastRoute::Copy,
+        });
+        // the hub makes the copy at the start of the session, before its first launch
+        let kept = crate::kept_dir(&runstav::paths::state_dir(&env).join("hub"), "C1");
+        let grant = shape.resume.clone().unwrap();
+        crate::keep_past(b, &grant, &kept).unwrap();
+        let own = kept.join("claude-project");
+        let bound = |spec: &gleipnir::Spec| {
+            spec.binds
+                .iter()
+                .filter(|x| x.dest == yours)
+                .map(|x| x.source.clone())
+                .collect::<Vec<_>>()
+        };
+        let first = fx.spec_on(b, &plan, &shape, Tier::Full, Target::LinuxBwrap);
+        assert_eq!(bound(&first), std::slice::from_ref(&own));
+        for file in files {
+            eitri::fs::write(b, own.join(file), "yours\nin drgnx\n").unwrap();
+            eitri::fs::write(b, yours.join(file), "yours\nin the terminal\n").unwrap();
+        }
+        // a wake, with the grant and, after a restart of the hub, without it; the original can be gone by then
+        eitri::fs::remove_file(b, yours.join("A.jsonl")).unwrap();
+        for grant in [Some(grant), None] {
+            shape.resume = grant;
+            let spec = fx.spec_on(b, &plan, &shape, Tier::Full, Target::LinuxBwrap);
+            assert_eq!(bound(&spec), std::slice::from_ref(&own));
+            for file in files {
+                let now = eitri::fs::read_to_string(b, own.join(file)).unwrap();
+                assert_eq!(now, "yours\nin drgnx\n", "{file}");
+            }
+        }
     })
     .unwrap();
 }

@@ -553,11 +553,14 @@ pub async fn by_start_request(
     .await
 }
 
-/// The ids that the programs of drgnx's sessions gave their conversations.
-pub async fn own_ids(db: &urdr::Handle) -> Result<std::collections::HashSet<String>, urdr::Error> {
+/// The ids that the programs of drgnx's sessions gave their conversations, each with the copy that the session goes on
+/// in, when it goes on in one.
+pub async fn own_ids(db: &urdr::Handle) -> Result<Vec<(String, Option<String>)>, urdr::Error> {
     db.read(|c| {
-        let mut q = c.prepare("select acp from asession where acp is not null")?;
-        let ids = q.query_map([], |r| r.get(0))?;
+        let mut q = c.prepare(
+            "select acp, json_extract(meta, '$.copy') from asession where acp is not null",
+        )?;
+        let ids = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(ids.collect::<Result<_, _>>()?)
     })
     .await

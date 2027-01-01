@@ -259,6 +259,11 @@ When the program of an agent ends by itself, the panel shows the last lines that
 
 ## Earlier conversations
 
+"Go on" copies a saved conversation one time and works in the copy. The original stays as it is. The copy is your data
+in drgnx's state folder (`hub/agent-files`). A restart of the computer keeps it, and only "Delete" of the conversation
+takes it away. When the copy is gone, the original is in this list again, and the session in the panel says so and
+starts nothing new in its place.
+
 The menu with the three dots at the top of the list has "Earlier conversations" (command `agent.earlier`). It shows the
 conversations that ended: those of drgnx, also when their agent is not in the list any more, and those of Claude Code and
 Codex. The newest is first. Write in the field to search their text.

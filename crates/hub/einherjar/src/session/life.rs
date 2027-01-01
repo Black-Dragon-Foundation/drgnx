@@ -426,6 +426,8 @@ impl Default for Policy {
 pub enum LaunchFail {
     /// Its profile is gone: no retry.
     ProfileGone { name: String },
+    /// The copy that the conversation went on in is gone (WHY): no retry, and nothing new in its place.
+    CopyGone { why: String },
     /// The agent did not start or would not resume (WHY): retried.
     Refused { why: String },
     /// The recorded conversation cannot be restored (WHY): the next attempt starts a new one, told NOTICE first.  Of a
@@ -941,7 +943,9 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
                     LaunchFail::ProfileGone { name } => {
                         end(row, core, EndReason::ProfileGone { name }, now)
                     }
-                    LaunchFail::Refused { why } | LaunchFail::Unrestorable { why, .. } => {
+                    LaunchFail::Refused { why }
+                    | LaunchFail::CopyGone { why }
+                    | LaunchFail::Unrestorable { why, .. } => {
                         end(row, core, EndReason::ResumeFailed { tries, why }, now)
                     }
                 };
@@ -949,7 +953,7 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             // a resume is tried again at its backoff; one whose profile is gone, or past the last try, waits for the
             // user, the session kept
             let wait = match &why {
-                LaunchFail::ProfileGone { .. } => None,
+                LaunchFail::ProfileGone { .. } | LaunchFail::CopyGone { .. } => None,
                 _ => RESUME_BACKOFF.get(tries as usize - 1),
             };
             let Some(wait) = wait else {

@@ -11,6 +11,7 @@ use stjorn::cleared::{Draft, Facts, Out};
 /// row is loaded by [`load_cell`], the one function that makes a cell from its row.
 pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
     crate::agents_list::finish_deletes(front).await;
+    drop_cut_copies(front).await;
     crate::agents_list::label_unlabelled(front).await;
     // the sessions that ended `agents.ended-days` ago leave the list first
     if let Some(db) = hub.db() {
@@ -30,6 +31,32 @@ pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
             continue;
         }
         load_cell(hub, front, row).await;
+    }
+}
+
+/// A copy of a past conversation that a stop of the hub cut off (`agent-files/SID.part`) is removed. A whole folder
+/// stays, also one with no row: after an update that was undone, or a new store, it holds the only copy of what the
+/// user wrote.
+async fn drop_cut_copies(front: &dyn Host) {
+    let Some(dirs) = front.dirs().get() else {
+        return;
+    };
+    let all = dirs.hub.join("agent-files");
+    let done = crate::clock::blocking(move |b| {
+        let Ok(rd) = eitri::fs::read_dir(b, &all) else {
+            return;
+        };
+        for e in rd.flatten() {
+            if e.path().extension().is_some_and(|x| x == "part")
+                && let Err(e) = eitri::fs::remove_dir_all(b, e.path())
+            {
+                tracing::warn!("a cut-off copy not removed: {e}");
+            }
+        }
+    })
+    .await;
+    if let Err(e) = done {
+        tracing::warn!("the cut-off copies not looked at: {e}");
     }
 }
 
@@ -349,6 +376,10 @@ impl Session {
     }
 }
 
+/// What a session says when the copy that it went on in is gone.
+const COPY_GONE: &str = "The copy of this conversation is gone from drgnx's state folder. The original is in \
+    Earlier conversations again: press Go on there.";
+
 /// Why one attempt of a launch did not give a running session.
 enum Failed {
     /// The attempt failed (WHY, as the row's step takes it): the row steps, and the next attempt, if any, follows.
@@ -454,6 +485,21 @@ impl SessionCell {
                 )));
             }
         };
+        // a conversation that went on in a copy is nowhere else: without it nothing starts in its place
+        if how == life::How::Resume
+            && let Some(copy) = meta.get("copy").and_then(Value::as_str)
+        {
+            let copy = PathBuf::from(copy);
+            let there = crate::clock::blocking(move |b| eitri::fs::present(b, copy)).await;
+            if matches!(there, Ok(false)) {
+                return Err(Failed::Attempt(
+                    life::LaunchFail::CopyGone {
+                        why: COPY_GONE.to_owned(),
+                    },
+                    invalid("sid", COPY_GONE),
+                ));
+            }
+        }
         // a restart cut its sent turn off: the transcript says so before the queue goes on
         let interrupted = cell.row().turn == life::TurnMark::Interrupted;
         let Some(profile) = find_profile(front, &profile_name) else {
