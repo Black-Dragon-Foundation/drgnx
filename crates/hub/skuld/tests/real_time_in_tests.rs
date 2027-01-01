@@ -636,7 +636,9 @@ fn no_real_time_in_test_code() {
 /// gone, and `judge_one_answer_over_5000_tied_records`, a performance budget, came.
 ///
 /// 38, 2027-01-01: `measure_deny_over_many_paths`, a performance budget of what the deny list costs, came.
-const TIMING_ROWS_AT_MOST: usize = 38;
+///
+/// 35, 2027-01-01: three rows named tests of holl's `view` folder, which is not compiled, and left.
+const TIMING_ROWS_AT_MOST: usize = 35;
 
 #[test]
 fn the_timing_lane_list_only_shrinks() {

@@ -3,6 +3,8 @@
 //! process of its own is a `[[test]]` of its own in Cargo.toml, with the reason there, and is named in `APART`.
 
 mod parity;
+// makes a deny list of its own, which only `test-hooks` gives: a build of norn alone (the timing lane) has none
+#[cfg(feature = "test-hooks")]
 mod parsed;
 mod plugin_hooks;
 mod schema;

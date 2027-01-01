@@ -584,7 +584,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 
 # gleipnir's and the other timing rows (test/timing-rust.txt) run here, never in a traced stage: a traced stage's
 # recorder adds its own cost to every notified call (recorded keys, section 12 Q4). In no pipeline and not in the gate:
-# the rows are report-only.
+# a red row makes the stage red.
 [[stage]]
 name = "timing-rust"
 toolchain = "ci-rust"
@@ -592,9 +592,10 @@ git = "ro"
 preset = "cargo"
 deps = true
 lane = "timing"
-run = ["bash", "test/timing-rust.sh", "--inside"]
+run = ["bash", "test/timing-rust.sh", "--inside", "--grammars", "{art:hub-grammars}"]
 parser = "exit"
 caches = ["sccache"]
+uses = [{ artifact = "hub-grammars", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 
 
