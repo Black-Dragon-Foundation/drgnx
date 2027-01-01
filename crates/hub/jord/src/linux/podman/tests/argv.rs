@@ -202,10 +202,10 @@ fn no_source_makes_or_mounts_a_key_socket() {
         // the files that may name a needle, by their path from `crates/hub`
         let local_key_server = ["leidangr/src/exec/keys.rs", "leidangr/src/exec/tests.rs"];
         // the one writer of the socket-create attribute: the recorder's helper labels the njosn socket for the traced
-        // container (`helper/label.rs`, its tests); no other file names the attribute
+        // container (`linux/helper/label.rs`, its tests); no other file names the attribute
         let label_writer = [
-            "sleipnir/src/helper/label.rs",
-            "sleipnir/src/helper/label/tests/rk.rs",
+            "sleipnir/src/linux/helper/label.rs",
+            "sleipnir/src/linux/helper/label/tests/rk.rs",
         ];
         let allowed = local_key_server
             .iter()
@@ -245,7 +245,7 @@ fn no_source_makes_or_mounts_a_key_socket() {
         assert_eq!(calls.len(), 1, "the label wraps one bind: {calls:#?}");
         let (file, line, at) = &calls[0];
         assert!(
-            file.ends_with("sleipnir/src/helper/recorder.rs"),
+            file.ends_with("sleipnir/src/linux/helper/recorder.rs"),
             "{file}:{line}"
         );
         assert!(at.contains("listen_unix(b, &sock)"), "{file}:{line}: {at}");
