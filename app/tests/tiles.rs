@@ -136,6 +136,8 @@ fn the_agents_panel_hides_and_shows_by_key_and_by_button() {
         let d = tempfile::tempdir().unwrap();
         let ex = saman::Executor::new(1).unwrap();
         let mut app = two_windows(b, &ex, d.path());
+        // wide enough that the panel stands in window A and does not fold
+        configure(&mut app, A, (1600, 900));
         open(&mut app, b, d.path(), A, "one.txt");
         draw(&mut app, b, A);
         let (all, other) = (app.cards(A).len(), app.cards(B).len());
