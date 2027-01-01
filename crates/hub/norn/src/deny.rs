@@ -8,7 +8,6 @@
 //! Pure Rust over `std::fs` (no `/proc`): the same on Linux, macOS and Android.
 
 use std::borrow::Cow;
-use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1684,6 +1683,7 @@ fn versioned<'a>(json: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
     use proptest::prelude::*;

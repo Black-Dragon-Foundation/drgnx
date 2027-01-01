@@ -76,7 +76,7 @@ eitri = { clean = true, state = true }
 draugr = { clean = true, state = true, state_later = ["no-poll"] }
 ratatoskr = { clean = true, state = true, lean = true }
 holl = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
-stofn = { clean = true, state = true }
+stofn = { platform = true, clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
 vaka = { clean = true, state = true, lean = true }
 eykt = { clean = true, state = true, lean = true }
