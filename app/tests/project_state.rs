@@ -15,6 +15,7 @@ use crate::common;
 use crate::cursor::start_of;
 use crate::explorer::{Wire, app_at, pool, until};
 use crate::moved::keys;
+use crate::packs::{followed, moved};
 use crate::pane::{read_done, until_app};
 use crate::start::{app_with, folder};
 use crate::thumb::views;
@@ -227,6 +228,99 @@ fn an_installed_language_is_not_asked_for_again_and_a_removed_one_is_lacking_aga
         drop((app, stub, rt));
     })
     .unwrap();
+}
+
+// The user's case: the extension's folder was there and only the parser was missing. The shelf says `installed`.
+#[test]
+fn one_without_its_parser_is_asked_for_and_one_install_clears_both_projects() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let stub = Wire::start(&rt);
+        stub.answer("extensions/shelf", made_shelf("installed", true));
+        stub.answer("extensions/missing", made_lacks(&["mu"]));
+        stub.answer("extensions/install", made_shelf("installed", false));
+        let (alpha, beta) = (
+            folder(b, dir.path(), "alpha"),
+            folder(b, dir.path(), "beta"),
+        );
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        open_two(b, &mut app, &alpha, &beta);
+        app.run_id(b, 1, "extensions.open", serde_json::Value::Null);
+        says_in(b, &rt, &mut app, 1, QUESTION, true);
+        stub.answer("extensions/missing", made_lacks(&[]));
+        app.run_id(b, 1, "extensions.sheet-go", serde_json::Value::Null);
+        for (os, root) in [(1, &alpha), (2, &beta)] {
+            open_file(b, &rt, &mut app, os, root, "a.txt");
+            says_in(b, &rt, &mut app, os, NO_COLOURS, false);
+        }
+        app.run_id(b, 1, "extensions.choose", serde_json::Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        let all = app.window_text(1);
+        assert!(!all.contains(QUESTION), "{all}");
+        drop((app, stub, rt));
+    })
+    .unwrap();
+}
+
+// The command line, or another editor: the packs' store changes, and the new shelf says it is there.
+#[test]
+fn an_install_from_outside_the_window_takes_the_strip_away() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut stub = Wire::start(&rt);
+        stub.answer("extensions/shelf", made_shelf("absent", false));
+        stub.answer("extensions/missing", made_lacks(&["mu"]));
+        let root = folder(b, dir.path(), "proj");
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, &root).unwrap();
+        followed(&rt, &mut stub);
+        // the first change of the store: the editor learns what stands
+        moved(&stub, 1);
+        open_file(b, &rt, &mut app, 1, &root, "a.txt");
+        says_in(b, &rt, &mut app, 1, NO_COLOURS, true);
+        rt.block_on(until(&mut stub, "extensions/shelf"));
+        stub.answer("extensions/shelf", made_shelf("installed", false));
+        stub.answer("extensions/missing", made_lacks(&[]));
+        moved(&stub, 2);
+        says_in(b, &rt, &mut app, 1, NO_COLOURS, false);
+        drop((app, stub, rt));
+    })
+    .unwrap();
+}
+
+const QUESTION: &str = "Install the languages of this project?";
+const NO_COLOURS: &str = "has no colours yet";
+
+/// The shelf with one made language, `mu`, as STATE says it.
+fn made_shelf(state: &str, parser_missing: bool) -> serde_json::Value {
+    json!({ "rows": [{ "id": "mu", "name": "Madeup", "ours": true, "state": state, "size": 1,
+        "needs_compiler": false, "parser_missing": parser_missing }] })
+}
+
+fn made_lacks(ids: &[&str]) -> serde_json::Value {
+    let of =
+        |id: &&str| json!({ "id": id, "name": id, "files": 1, "size": 1, "needs_compiler": false });
+    json!({ "languages": ids.iter().map(of).collect::<Vec<_>>() })
+}
+
+/// Waits until window OS says WORDS, or no more says them.
+fn says_in(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    app: &mut App,
+    os: u64,
+    words: &str,
+    there: bool,
+) {
+    until_app(b, rt, app, |app: &mut App| {
+        common::turn(app, b, os);
+        common::draw(app, b, os);
+        app.window_text(os).contains(words) == there
+    });
 }
 
 /// The user types into the file that shows in window 1.

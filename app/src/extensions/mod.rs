@@ -396,11 +396,16 @@ impl App {
                     None => "This drgnx has no list of extensions.".to_owned(),
                 };
                 let installed: std::collections::BTreeSet<String> = (x.all.iter())
+                    // there as `extensions/missing` counts it: one with no parser is still lacking
                     .filter(|l| {
-                        !matches!(
-                            l.stands,
-                            Stands::Available | Stands::Working | Stands::Failed
-                        )
+                        !l.no_parser
+                            && !matches!(
+                                l.stands,
+                                Stands::Available
+                                    | Stands::Working
+                                    | Stands::Failed
+                                    | Stands::Unbuilt
+                            )
                     })
                     .map(|l| l.id.clone())
                     .collect();

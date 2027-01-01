@@ -31,14 +31,14 @@ fn refused(names: &[&str]) -> Value {
 }
 
 /// The hub says that it could not tell what changed in the store `packs`, so the editor reads it all again.
-fn moved(stub: &Wire, version: u64) {
+pub(crate) fn moved(stub: &Wire, version: u64) {
     stub.push(&json!({"event": "bus/resync", "data": {
         "store": "packs", "reason": "behind",
         "head": {"store": "packs", "instance_id": "i1", "version": version}}}));
 }
 
 /// Waits until the editor follows the store `packs`.
-fn followed(rt: &saman::Executor, stub: &mut Wire) {
+pub(crate) fn followed(rt: &saman::Executor, stub: &mut Wire) {
     rt.drive(async {
         loop {
             let r = until(stub, "bus/subscribe").await;
