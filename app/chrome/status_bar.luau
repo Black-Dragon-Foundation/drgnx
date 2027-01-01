@@ -216,7 +216,7 @@ ui.present("StatusBar", function(ui, s)
       ui.switch(function() return (s.right_panel and "shown" or "hidden") .. (s.needs_you > 0 and " waits" or "") end,
                 function(ui, key)
         local shown = key:find("shown", 1, true) ~= nil
-        local waits = not shown and s.needs_you > 0
+        local waits = not shown and key:find(" waits", 1, true) ~= nil
         local label = shown and "Hide the agents panel" or "Show the agents panel"
         seg(ui, { role = "button", label = label, press = "agent.toggle", tag = "agents-button" }, function(ui)
           if waits then

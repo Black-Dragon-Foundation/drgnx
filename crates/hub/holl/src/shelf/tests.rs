@@ -130,7 +130,7 @@ fn download(b: &saman::Blocking, root: &Path, platform: &str, hash: Option<&str>
     write(
         "pack.toml",
         &format!(
-            "schema = 1\nsummary = \"made up\"\n[[grammars]]\nname = \"made-up\"\n\
+            "schema = 1\nsummary = \"made up\"\n[files]\nextensions = [\"mu\"]\n[[grammars]]\nname = \"made-up\"\n\
              repo = \"https://example.org/grammar\"\ncommit = \"{PARSER}\"\n"
         ),
     );

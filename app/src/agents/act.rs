@@ -427,6 +427,10 @@ impl App {
             .map_err(|r| villa::Error::refused(r.to_string()))?;
             self.docs.documents().want_list(os, &list::panel(os));
         }
+        // a panel that hid gives its keys to the tile that the window's focus is at now
+        if !self.agents_shown(os) {
+            self.keys_follow_tile(os);
+        }
         Ok(())
     }
 

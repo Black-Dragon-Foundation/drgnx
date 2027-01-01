@@ -141,9 +141,11 @@ impl App {
                     let (Some(t), Some(g)) = (tab, d.active_group(w)) else {
                         return Ok(());
                     };
-                    // beside the focused group when the layout has room; else the tab stays in it
-                    if let Err(why) =
-                        d.move_tab(t, MoveTarget::NewGroup(g, Side::Right), Origin::User)
+                    // beside the focused group when the layout has room; else the tab stays in it. The only tab of a tile
+                    // stays: a move to its own edge would show the text in two tiles
+                    if d.tabs_of(g).len() > 1
+                        && let Err(why) =
+                            d.move_tab(t, MoveTarget::NewGroup(g, Side::Right), Origin::User)
                     {
                         tracing::debug!("the markup's tab stays in its group: {why}");
                     }

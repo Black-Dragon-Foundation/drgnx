@@ -485,6 +485,8 @@ impl App {
             if held.is_none()
                 && let Some(tab) = tab
                 && let Some(g) = d.window(w).map(|x| x.center.active_group)
+                // alone in its tile it stays: a move to its own edge would leave that tile empty above it
+                && d.tabs_of(g).len() > 1
             {
                 let below = MoveTarget::NewGroup(g, Side::Down);
                 if let Err(why) = d.move_tab(tab, below, smidja::Origin::User) {

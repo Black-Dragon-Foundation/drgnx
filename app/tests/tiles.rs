@@ -136,7 +136,10 @@ fn the_agents_panel_hides_and_shows_by_key_and_by_button() {
         let d = tempfile::tempdir().unwrap();
         let ex = saman::Executor::new(1).unwrap();
         let mut app = two_windows(b, &ex, d.path());
+        // wide enough that the panel stands in window A and does not fold
+        configure(&mut app, A, (1600, 900));
         open(&mut app, b, d.path(), A, "one.txt");
+        read_done(b, &ex, &mut app, &d.path().join("one.txt"));
         draw(&mut app, b, A);
         let (all, other) = (app.cards(A).len(), app.cards(B).len());
         command(&mut app, b, A, "agent.focus");
@@ -145,11 +148,14 @@ fn the_agents_panel_hides_and_shows_by_key_and_by_button() {
         draw(&mut app, b, B);
         assert_eq!(app.cards(A).len(), all - 1, "hidden");
         assert_eq!(app.cards(B).len(), other, "the other window keeps it");
+        assert!(!app.agents_have_keys(A), "the keys left the panel");
+        assert!(app.keys_in(A).is_some(), "the file has the keys");
         keys(&mut app, b, &["ctrl+home", "z"]);
         draw(&mut app, b, A);
+        let shown = app.window_text(A);
         assert!(
-            app.window_text(A).contains("ztext"),
-            "the keys are in the file"
+            shown.contains("Not saved"),
+            "the keys are in the file: {shown}"
         );
 
         let button = app

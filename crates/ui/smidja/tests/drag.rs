@@ -23,7 +23,8 @@ fn px(lp: f32, scale: f32) -> i32 {
 /// Two groups side by side (a.rs, b.rs in the first; c.rs in the second) and the bottom shown, at SCALE.
 fn scene(scale: f32) -> (Draft, WinId, GroupId, GroupId, TabId) {
     let (mut wb, w) = wb_1920();
-    wb.set_window_size(w, WinSize::Px { w: 1920, h: 1080 }, scale)
+    // wide enough for a split of the second tile: a drop mark shows only where the model takes the tab
+    wb.set_window_size(w, WinSize::Px { w: 2560, h: 1080 }, scale)
         .unwrap();
     let a = open(&mut wb, w, file("a.rs"), How::Pin);
     open(&mut wb, w, file("b.rs"), How::Pin);
@@ -169,10 +170,9 @@ fn drop_targets_group_new_split_bottom_outside_tear_out() {
         // its bottom quarter: a new group below
         let (_, cmd) = drop_at(&wb, w, &c, from, (c2.x + c2.w / 2, c2.y + c2.h - 4));
         assert_eq!(cmd, mv(MoveTarget::NewGroup(g2, Side::Down)));
-        // the bottom panel's card
+        // the bottom panel takes no file, so its card shows no mark
         let (zone, cmd) = drop_at(&wb, w, &c, from, mid(bottom));
-        assert_eq!(zone, Some((MoveTarget::Bottom, Some(bottom))));
-        assert_eq!(cmd, mv(MoveTarget::Bottom));
+        assert_eq!((zone, cmd), (None, None));
         // outside the OS window: torn out, nothing lit
         let (zone, cmd) = drop_at(&wb, w, &c, from, (-40, c1.y));
         assert_eq!(zone, Some((MoveTarget::NewOsWindow, None)));
@@ -220,7 +220,9 @@ fn one_card(g: GroupId) -> Cards {
 #[test]
 fn each_edge_makes_a_tile_at_its_side_and_the_strip_takes_the_tab_in() {
     for scale in [1.0, 2.0] {
-        let (wb, w, g1, g2, a) = scene(scale);
+        let (mut wb, w, g1, g2, a) = scene(scale);
+        // the tile of the dragged tab keeps another one, so it stays
+        open_in(&mut wb, w, file("d.rs"), How::Pin, g1);
         let c = cards(scale, g1, g2);
         let c2 = card(&c, CardId::Group(g2));
         let from = (g1, a);
