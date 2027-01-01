@@ -58,11 +58,7 @@ pub enum Source {
 
 /// This machine as the pins name platforms (`linux-x64`, `darwin-arm64`, …).
 pub fn platform_key() -> String {
-    let os = if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
-    };
+    let os = crate::platform::OS_WORD;
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
