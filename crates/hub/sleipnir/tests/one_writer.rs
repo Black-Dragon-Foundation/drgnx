@@ -25,7 +25,7 @@ const PROPERTIES: [&str; 12] = [
 const READERS: [&str; 4] = [
     "jord/src/linux/probe.rs",
     "jord/src/linux/progress.rs",
-    "sleipnir/src/bench.rs",
+    "sleipnir/src/linux/bench.rs",
     "sleipnir/src/platform/linux/modes.rs",
 ];
 
