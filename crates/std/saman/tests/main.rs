@@ -6,6 +6,7 @@ mod await_holding;
 mod conformance;
 mod crew;
 mod ordered;
+#[path = "platform/task_dump.rs"]
 mod task_dump;
 mod thread_end;
 mod tree;

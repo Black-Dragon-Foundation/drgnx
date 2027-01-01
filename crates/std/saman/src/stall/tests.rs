@@ -97,7 +97,7 @@ fn a_pagemap_entry_is_present_by_bit_63_alone() {
 fn the_page_of_code_that_runs_is_present() {
     let here = the_page_of_code_that_runs_is_present as *const () as usize as u64;
     let present = pc_present(here);
-    if cfg!(target_os = "linux") {
+    if crate::platform::PROC {
         assert_eq!(present, Some(true));
     } else {
         assert_eq!(present, None);

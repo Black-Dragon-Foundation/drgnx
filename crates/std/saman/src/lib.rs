@@ -46,6 +46,7 @@ pub mod crew;
 pub mod ordered;
 pub mod owner;
 pub mod plane;
+mod platform;
 mod serial;
 pub mod stall;
 pub mod supervise;

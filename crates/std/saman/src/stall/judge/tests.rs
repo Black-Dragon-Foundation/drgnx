@@ -714,17 +714,6 @@ fn a_pressure_file_gives_the_time_some_task_waited_in_total() {
     assert_eq!(parse_pressure_total("full total=9\n"), None);
 }
 
-#[test]
-fn the_own_cgroup_folder_is_read_from_proc_self_cgroup() {
-    assert_eq!(
-        cgroup_dir("0::/user.slice/app.scope\n").as_deref(),
-        Some("/sys/fs/cgroup/user.slice/app.scope")
-    );
-    // in a container with its own cgroup namespace the hub's folder is the root of the mount
-    assert_eq!(cgroup_dir("0::/\n").as_deref(), Some("/sys/fs/cgroup"));
-    assert_eq!(cgroup_dir("12:cpu:/x\n"), None);
-}
-
 /// The hub's cgroup first; the host's `/proc/pressure` only for a file that is missing.
 #[test]
 fn the_pressure_is_the_hubs_cgroup_and_the_hosts_only_where_that_is_missing() {

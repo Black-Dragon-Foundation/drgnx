@@ -1,4 +1,4 @@
-//! The readers of the judge's evidence ([`super::judge::Evidence`]): the kernel's files, read at each look of the stall
+//! The readers of the judge's evidence ([`crate::stall::judge::Evidence`]): the kernel's files, read at each look of the stall
 //! check and at the verdict.
 //!
 //! Linux reads `schedstat` of each worker, the hub's cgroup (`cpu.stat`, `cpu.pressure`, `io.pressure`) with
@@ -6,9 +6,12 @@
 //! system calls); with none, the evidence is [`Evidence::Unavailable`], and the judge reads that as not proven: a warning,
 //! never a fail.
 
-use super::judge::{self, Evidence, Worker};
-use super::{Duration, Instant, Mutex, OnceLock, ThreadNow};
+use crate::stall::judge::{self, Evidence, Worker};
+use crate::stall::{ThreadNow, pc_of, pc_present, syscall_of, threads_now};
 use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use stund::real::Instant;
 
 /// Where the evidence comes from on this OS.
 pub trait Source: Send + Sync {
@@ -98,7 +101,7 @@ fn pressure_now() -> Option<judge::Pressure> {
 }
 
 fn workers_now() -> Vec<(i64, Duration, Duration)> {
-    super::threads_now()
+    threads_now()
         .iter()
         .filter_map(|t| {
             let (cpu, wait) = judge::parse_schedstat(&super::proc_read(t.tid, "schedstat")?)?;
@@ -139,7 +142,7 @@ impl Source for Linux {
             return Evidence::Unavailable;
         }
         let now = stund::real::instant();
-        let threads: Vec<ThreadNow> = super::threads_now();
+        let threads: Vec<ThreadNow> = threads_now();
         let (base_workers, base_throttle, base_io) = {
             let looks = crate::lock(looks());
             let Some(base) = looks
@@ -160,7 +163,7 @@ impl Source for Linux {
             .iter()
             .filter_map(|t| {
                 let (_, cpu, wait) = *current.iter().find(|(tid, _, _)| *tid == t.tid)?;
-                let pc = super::pc_of(t.tid);
+                let pc = pc_of(t.tid);
                 let (bcpu, bwait) = base_workers
                     .iter()
                     .find(|(tid, _, _)| *tid == t.tid)
@@ -173,9 +176,9 @@ impl Source for Linux {
                     on_cpu: cpu.saturating_sub(bcpu),
                     run_wait: wait.saturating_sub(bwait),
                     // where the worker is now: the readers of a held poll, for a worker that no poll names
-                    call: super::syscall_of(t.tid),
+                    call: syscall_of(t.tid),
                     pc,
-                    pc_present: pc.and_then(super::pc_present),
+                    pc_present: pc.and_then(pc_present),
                 })
             })
             .collect();

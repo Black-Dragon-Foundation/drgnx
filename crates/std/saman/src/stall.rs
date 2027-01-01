@@ -87,20 +87,6 @@ thread_local! {
     static MINE: RefCell<Option<Arc<Slot>>> = const { RefCell::new(None) };
 }
 
-/// The kernel's id of this thread: `/proc/thread-self` links to `<pid>/task/<tid>`.
-#[cfg(target_os = "linux")]
-pub(crate) fn tid() -> i64 {
-    std::fs::read_link("/proc/thread-self")
-        .ok()
-        .and_then(|p| p.file_name()?.to_str()?.parse().ok())
-        .unwrap_or(0)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn tid() -> i64 {
-    0
-}
-
 /// This thread's slot, registered at its first poll.
 fn mine() -> Arc<Slot> {
     MINE.with(|m| {
@@ -194,9 +180,10 @@ pub fn holders(held: Duration) -> Vec<(String, i64, String, u128)> {
 // ---- the evidence of a late runtime: what the kernel says (the judge is `judge`) ----
 
 pub mod dump;
-pub mod evidence;
 pub mod judge;
-mod kept;
+pub(crate) use crate::platform::tid;
+use crate::platform::{PROC, kept, proc_read};
+pub use crate::platform::{evidence, maps_now};
 pub use judge::{Evidence, HeldPoll, Look, Pressure, Verdict, Worker, judge};
 pub use kept::keep as keep_kernel_files;
 
@@ -312,7 +299,7 @@ pub fn entry_present(entry: u64) -> bool {
 /// Whether the page of PC is mapped in this process now (`/proc/self/pagemap`, bit 63 only); none off Linux or when the
 /// entry cannot be read, never a guess.
 pub fn pc_present(pc: u64) -> Option<bool> {
-    if !cfg!(target_os = "linux") {
+    if !PROC {
         return None;
     }
     Some(entry_present(kept::page_entry(
@@ -368,21 +355,6 @@ pub fn parse_maps(text: &str) -> Vec<Mapping> {
             })
         })
         .collect()
-}
-
-/// This process's mappings now; none off Linux.
-pub fn maps_now() -> Option<Vec<Mapping>> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    use std::io::Read;
-    let mut text = String::new();
-    // procfs, not a disk (see `proc_read`)
-    std::fs::File::open("/proc/self/maps")
-        .ok()?
-        .read_to_string(&mut text)
-        .ok()?;
-    Some(parse_maps(&text))
 }
 
 /// Whether PC is in the hub's own code: a range that runs code and maps a file (the binary or a shared library).
@@ -471,21 +443,6 @@ pub fn file_call(nr: i64) -> Option<&'static str> {
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     const CALLS: &[(i64, &str)] = &[];
     CALLS.iter().find(|(n, _)| *n == nr).map(|(_, name)| *name)
-}
-
-/// The kernel's file F of thread TID (`/proc/self/task/TID/F`); none off Linux or when the thread has ended.
-fn proc_read(tid: i64, f: &str) -> Option<String> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    // procfs, not a disk: a file of the kernel's, read through the handle (saman is below eitri, which owns file reads)
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(format!("/proc/self/task/{tid}/{f}"))
-        .ok()?
-        .read_to_string(&mut text)
-        .ok()?;
-    Some(text)
 }
 
 /// The verdict of the judge for a canary late by LATE with budget THRESHOLD, from what the kernel says now: the polls held

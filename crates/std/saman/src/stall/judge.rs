@@ -701,17 +701,7 @@ pub fn parse_pressure(text: &str) -> Option<f64> {
         .ok()
 }
 
-/// The folder of the process's own cgroup (v2) from `/proc/self/cgroup`: `0::/path` is `/sys/fs/cgroup/path`; none for a
-/// cgroup v1 host or a file that names none.
-pub fn cgroup_dir(proc_cgroup: &str) -> Option<String> {
-    let path = proc_cgroup.lines().find_map(|l| l.strip_prefix("0::"))?;
-    let path = path.trim();
-    Some(if path == "/" || path.is_empty() {
-        "/sys/fs/cgroup".to_owned()
-    } else {
-        format!("/sys/fs/cgroup{path}")
-    })
-}
+pub use crate::platform::cgroup_dir;
 
 /// The pressure from the files read: the hub's cgroup first (`cpu.pressure`, `io.pressure` in its folder), the host's
 /// `/proc/pressure` files only when a cgroup file is missing (in a container the host's is not the hub's).

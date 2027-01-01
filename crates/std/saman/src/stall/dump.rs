@@ -306,23 +306,7 @@ impl Drop for Reader {
 /// What the text says on a build with no trace.
 const NOT_BUILT_IN: &str = "task dump: not built in (Linux builds carry `--cfg tokio_unstable` from .cargo/config.toml, and a RUSTFLAGS in the environment replaces it)";
 
-/// Whether the walk of a stack takes no lock here: glibc 2.35 and later, whose `_dl_find_object` finds the unwind table of
-/// an address with none (the unwinder's own lock is for tables that a program registers, and this one registers none).
-pub fn walks_without_a_lock() -> bool {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        // SAFETY: gnu_get_libc_version returns a static NUL-ended string.
-        let text = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-        let text = text.to_string_lossy();
-        let mut parts = text.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-        (major, minor) >= (2, 35)
-    }
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    {
-        false
-    }
-}
+pub use crate::platform::walks_without_a_lock;
 
 /// Every named task and where it waits, as text; see [`crate::Handle::task_dump`].
 pub(crate) fn text(b: &Blocking, runtime: &tokio::runtime::Handle, bounds: Bounds) -> String {
@@ -499,130 +483,8 @@ fn place(ip: usize, maps: &[super::Mapping]) -> String {
     target_env = "gnu",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-mod walk {
-    use super::Trace;
-    use std::ffi::{c_int, c_void};
-    use std::ops::Range;
-
-    pub const BUILT_IN: bool = true;
-
-    /// The most frames kept of one wait.
-    const DEPTH: usize = 96;
-
-    /// No page of memory is smaller than this on the targets.
-    const PAGE: usize = 4096;
-
-    /// POLL run under tokio's `trace_with`: its result, and the frames of each of tokio's waits that it reached, down to the
-    /// function ROOT.
-    pub fn traced<R>(root: *const (), poll: impl FnOnce() -> R) -> (R, Vec<Trace>) {
-        let mut waits = Vec::new();
-        let out = tokio::runtime::dump::trace_with(poll, |leaf| {
-            waits.push(frames(leaf.trace_leaf_addr, root));
-        });
-        (out, waits)
-    }
-
-    /// The return addresses between tokio's function LEAF and ROOT. It runs on a worker: addresses only, never a name.
-    fn frames(leaf: *const c_void, root: *const ()) -> Trace {
-        let mut out = Trace::with_capacity(DEPTH);
-        let mut inside = false;
-        // SAFETY: the unsynchronized walk reads this thread's own stack and changes nothing that another thread reads. The
-        // lock that it leaves out orders the crate's name reader, which is not called here.
-        unsafe {
-            backtrace::trace_unsynchronized(|frame| {
-                let function = frame.symbol_address().cast_const();
-                if std::ptr::eq(function, root.cast()) {
-                    return false;
-                }
-                if inside {
-                    out.push(frame.ip() as usize);
-                }
-                inside |= std::ptr::eq(function, leaf);
-                out.len() < DEPTH
-            });
-        }
-        out
-    }
-
-    /// The unwind tables read into memory, and the unwinder's one-time set-up, on the calling thread. It waits for the disk.
-    pub fn read_tables() {
-        // the two ends of each piece: no page has neither
-        for piece in tables().chunks(PAGE) {
-            std::hint::black_box((piece.first().copied(), piece.last().copied()));
-        }
-        // SAFETY: as in `frames`.
-        unsafe { backtrace::trace_unsynchronized(|_| false) };
-    }
-
-    /// The unwind tables of the module (the program, in each build of ours) that this code is in; empty when it has none.
-    pub fn tables() -> &'static [u8] {
-        let mut found: &'static [u8] = &[];
-        // SAFETY: the loader calls `look` on this thread, before it returns, with this pointer to `found`.
-        unsafe { libc::dl_iterate_phdr(Some(look), (&raw mut found).cast()) };
-        found
-    }
-
-    /// The loader's callback: FOUND gets the tables when the module of INFO is the one that this code is in.
-    unsafe extern "C" fn look(
-        info: *mut libc::dl_phdr_info,
-        _size: libc::size_t,
-        found: *mut c_void,
-    ) -> c_int {
-        // SAFETY: the loader gives a whole record, whose program headers are in memory while the call lasts.
-        let (base, headers) = unsafe {
-            let info = &*info;
-            if info.dlpi_phdr.is_null() {
-                return 0;
-            }
-            let count = usize::from(info.dlpi_phnum);
-            (
-                info.dlpi_addr,
-                std::slice::from_raw_parts(info.dlpi_phdr, count),
-            )
-        };
-        let here = (look as *const ()).addr() as u64;
-        let Some(at) = range(base, headers, here) else {
-            return 0;
-        };
-        let start = at.start as usize as *const u8;
-        let len = (at.end - at.start) as usize;
-        // SAFETY: FOUND is the slice of `tables`, which nothing else uses during the call. The bytes are of a segment that
-        // the loader mapped from the file to be read only, in the module that runs this code: it is never unloaded.
-        unsafe { *found.cast::<&'static [u8]>() = std::slice::from_raw_parts(start, len) };
-        1
-    }
-
-    /// Where the unwind tables are in a module loaded at BASE with these program HEADERS: from the start of the index
-    /// (`.eh_frame_hdr`) to the end of its segment, which holds the table (`.eh_frame`) after it. None for a module that has
-    /// no index, or that the address HERE is not in.
-    fn range(base: u64, headers: &[libc::Elf64_Phdr], here: u64) -> Option<Range<u64>> {
-        let segment = |at: u64| {
-            headers
-                .iter()
-                .filter(|h| h.p_type == libc::PT_LOAD)
-                .map(|h| h.p_vaddr..h.p_vaddr + h.p_filesz)
-                .find(|segment| segment.contains(&at))
-        };
-        segment(here.checked_sub(base)?)?;
-        let index = headers.iter().find(|h| h.p_type == libc::PT_GNU_EH_FRAME)?;
-        let end = segment(index.p_vaddr)?.end;
-        Some(base + index.p_vaddr..base + end)
-    }
-
-    /// The functions at the return address IP, the innermost first, each with its place in the source when that is known.
-    pub fn names(ip: usize) -> Vec<String> {
-        let mut out = Vec::new();
-        // the address is after the call: `resolve` itself goes one byte back, into it
-        backtrace::resolve(ip as *mut c_void, |symbol| {
-            let Some(name) = symbol.name() else { return };
-            out.push(match (symbol.filename(), symbol.lineno()) {
-                (Some(file), Some(line)) => format!("{name:#} at {}:{line}", file.display()),
-                _ => format!("{name:#}"),
-            });
-        });
-        out
-    }
-}
+#[path = "../platform/walk.rs"]
+mod walk;
 
 /// A build with no trace: no task is ever asked.
 #[cfg(not(all(
@@ -631,21 +493,18 @@ mod walk {
     target_env = "gnu",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-mod walk {
-    use super::Trace;
+#[path = "../platform/no_walk.rs"]
+mod walk;
 
-    pub const BUILT_IN: bool = false;
-
-    pub fn traced<R>(_root: *const (), poll: impl FnOnce() -> R) -> (R, Vec<Trace>) {
-        (poll(), Vec::new())
-    }
-
-    pub fn read_tables() {}
-
-    pub fn names(_ip: usize) -> Vec<String> {
-        Vec::new()
-    }
-}
+#[cfg(all(
+    test,
+    tokio_unstable,
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "../platform/dump_tests.rs"]
+mod linux_tests;
 
 #[cfg(test)]
 mod tests {
@@ -660,75 +519,5 @@ mod tests {
         );
         assert_eq!(place(0x5615_0012_3456, &maps), "drgnx+0x123456 (no name)");
         assert_eq!(place(0x1000, &maps), "a function with no name");
-    }
-
-    /// The range is the index of the unwinder (its first byte is the version, 1) and more than the index alone.
-    #[cfg(all(
-        tokio_unstable,
-        target_os = "linux",
-        target_env = "gnu",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    #[test]
-    fn the_unwind_tables_of_this_program_are_found() {
-        let tables = walk::tables();
-        assert_eq!(tables.first(), Some(&1));
-        // the index has 8 bytes for each function, after a head of 12: the table that it points to is larger
-        let functions = u32::from_ne_bytes(tables[8..12].try_into().unwrap()) as usize;
-        assert!(functions > 0);
-        assert!(
-            tables.len() > 2 * (12 + 8 * functions),
-            "{} bytes for {functions} functions",
-            tables.len()
-        );
-    }
-
-    /// The stall of the workers during a dump: each walk waited for the disk to read the unwind tables. While their reader
-    /// is at work (the test has its place), a task is asked for no walk, and says that it was polled. A reader that ended
-    /// before the end of the tables does not count: the next dump reads them itself, and has the frames.
-    #[cfg(all(
-        tokio_unstable,
-        target_os = "linux",
-        target_env = "gnu",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    #[test]
-    fn no_task_walks_its_stack_before_the_unwind_tables_are_read() {
-        /// Ends a failure only.
-        const WAIT: Duration = Duration::from_secs(20);
-        crate::entry(|b| {
-            let ex = crate::Executor::new(1).unwrap();
-            let (tx, rx) = channel();
-            let _task = ex.spawn(
-                "parked",
-                crate::stall::Named::new("parked".into(), async move {
-                    tx.send(()).unwrap_or_default();
-                    tokio::sync::Notify::new().notified().await;
-                }),
-            );
-            assert_eq!(crate::recv_timeout(b, &rx, WAIT), Ok(()));
-
-            let reader = TABLES.reader().expect("no reader is at work");
-            let unread = Bounds {
-                tables: Duration::ZERO,
-                answers: WAIT,
-                names: Duration::ZERO,
-            };
-            let text = ex.handle().task_dump(b, unread);
-            assert!(
-                text.contains("\ntask `parked`: polled; where it waits is not known"),
-                "{text}"
-            );
-
-            drop(reader);
-            let read = Bounds {
-                tables: WAIT,
-                ..unread
-            };
-            let text = ex.handle().task_dump(b, read);
-            assert!(text.contains("\ntask `parked`: waits: 1\n"), "{text}");
-            ex.shutdown_background();
-        })
-        .unwrap();
     }
 }

@@ -5,8 +5,8 @@
 //! the same process. So [`keep`] opens them just before the process is hardened, and the judge's readers read them here.
 //!
 //! - They are opened for reading only and close-on-exec: no child gets one.
-//! - What they say of an address stays in the judge ([`super::HeldPoll`]). A line for a person has the call's number and name
-//!   only ([`super::call_words`]).
+//! - What they say of an address stays in the judge ([`crate::stall::HeldPoll`]). A line for a person has the call's number
+//!   and name only ([`crate::stall::call_words`]).
 //! - A thread that starts after [`keep`] has no kept file: in a hardened process its call is not known.
 //! - A kept file is the thread's, not the number's: when the thread ends it reads nothing, also when the kernel gives its
 //!   number to another thread.
@@ -50,7 +50,7 @@ pub fn keep() {
 }
 
 /// The text of `/proc/self/task/TID/syscall` now.
-pub(super) fn call_text(tid: i64) -> Option<String> {
+pub(crate) fn call_text(tid: i64) -> Option<String> {
     let kept = KEPT.get().and_then(|k| {
         let (_, file) = k.calls.iter().find(|(t, _)| *t == tid)?;
         // one line: a number, six arguments and two addresses
@@ -62,7 +62,7 @@ pub(super) fn call_text(tid: i64) -> Option<String> {
 }
 
 /// The entry of page PAGE in `/proc/self/pagemap` now.
-pub(super) fn page_entry(page: u64) -> Option<u64> {
+pub(crate) fn page_entry(page: u64) -> Option<u64> {
     let mut entry = [0u8; 8];
     let read = |file: &File, entry: &mut [u8; 8]| file.read_exact_at(entry, page * 8).ok();
     match KEPT.get().and_then(|k| k.pagemap.as_ref()) {
