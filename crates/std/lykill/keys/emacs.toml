@@ -993,6 +993,10 @@ command = "agent.focus"
 keys = "C-c a"
 
 [[bind]]
+command = "agent.toggle"
+keys = "C-c B"
+
+[[bind]]
 command = "agent.new"
 keys = "C-c n"
 

@@ -60,6 +60,10 @@ pub(super) fn draw(
             let first = app.group_ids(WINDOW).first().copied();
             app.set_drop_mark(first.map(|g| (g, words)));
         }
+        // the agents panel is hidden: the tiles have its width, and the status bar keeps its button
+        "hidden" => {
+            app.run_id(b, WINDOW, "agent.toggle", serde_json::Value::Null);
+        }
         // the pointer is on the tab that does not show: its close button comes
         "hover" => {
             app.run_id(b, WINDOW, "settings.open", serde_json::Value::Null);

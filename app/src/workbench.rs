@@ -1084,6 +1084,11 @@ impl App {
                 hold,
                 empty,
                 panel: self.views.left_view(os).is_some(),
+                right_panel: draft.side_overlay(win) == Some(Region::Right)
+                    || (draft.window(win).is_some_and(|w| w.right.visible)
+                        && draft
+                            .fold(win)
+                            .is_some_and(|f| f.right != smidja::SideFold::Folded)),
                 ..StatusBar::default()
             },
             left: DockHeader {

@@ -6,6 +6,11 @@ keys](typing.md#turn-on-the-emacs-keys), `C-c a` goes to the panel, `C-c n` star
 and `C-g` closes or denies. All windows of a project show the same
 agents. Each window has its own selection.
 
+**Show or hide the agents panel** (command `agent.toggle`, `Ctrl Alt B`; with the Emacs keys `C-c B`) hides the panel
+or shows it again. The x in its head and the button at the right of the status bar do the same. The agents go on while
+the panel is hidden, and what you typed there stays. The button says how many agents wait for an answer. A hidden panel
+stays hidden after a restart, in each window on its own.
+
 In a narrow window the panel is a strip with one button. The number on the button says how many agents need you. The
 button and `Ctrl L` open the panel over the file. `Esc`, or a click beside the panel, closes it, and the keys go back to
 where they were.

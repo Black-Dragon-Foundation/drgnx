@@ -210,5 +210,21 @@ ui.present("StatusBar", function(ui, s)
         end)
       end)
     end
+    -- the mirror of the button at the left: it shows or hides the agents panel. While the panel is hidden, it says how
+    -- many agents wait for an answer
+    ui.when(function() return not s.empty end, function(ui)
+      ui.switch(function() return (s.right_panel and "shown" or "hidden") .. (s.needs_you > 0 and " waits" or "") end,
+                function(ui, key)
+        local shown = key:find("shown", 1, true) ~= nil
+        local waits = not shown and s.needs_you > 0
+        local label = shown and "Hide the agents panel" or "Show the agents panel"
+        seg(ui, { role = "button", label = label, press = "agent.toggle", tag = "agents-button" }, function(ui)
+          if waits then
+            ui.text(function() return tostring(s.needs_you) end, { style = "small", colour = "warn" })
+          end
+          ui.icon("panel-right", { width = 14, height = 14, colour = waits and "warn" or "muted" })
+        end)
+      end)
+    end)
   end)
 end)

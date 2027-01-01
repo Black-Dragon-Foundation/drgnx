@@ -175,7 +175,7 @@ impl App {
         }
         let lp = self.lp_at(os, at);
         let (cmd, arg) = self.docs.docs().press_at(os, lp)?;
-        if !matches!(cmd.0, "tab.activate" | "tab.close") {
+        if !matches!(cmd.0.as_str(), "tab.activate" | "tab.close") {
             return None;
         }
         let tab = arg?.downcast::<Tab>()?;

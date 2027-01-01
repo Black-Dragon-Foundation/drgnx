@@ -384,6 +384,31 @@ mod tests {
         }
     }
 
+    /// Catches: the list that ships names no ending for a language that the user knows only by it.
+    #[test]
+    fn the_shipped_list_is_found_by_a_file_ending() {
+        let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../etc/extensions-list");
+        saman::entry(|b| {
+            let keys_of_ours = skald::signature::RELEASE_KEYS;
+            let seen = skald::list::Seen::default();
+            let taken = skald::store::open_list(b, &at, keys_of_ours, seen).unwrap();
+            let all: Vec<Language> = taken
+                .list
+                .rows
+                .iter()
+                .map(|r| Language {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    endings: r.endings.clone(),
+                    ..Language::default()
+                })
+                .collect();
+            let got = list(&all, Tab::Available, ".scm", "", &BTreeSet::new());
+            assert_eq!(keys(&got), ["Languages", "query"]);
+        })
+        .unwrap();
+    }
+
     /// Catches: an announced extension among ours, with a button that installs it, or with no address.
     #[test]
     fn an_announced_one_stands_under_ours_with_its_address() {

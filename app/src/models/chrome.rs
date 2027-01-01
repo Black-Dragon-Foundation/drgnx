@@ -74,6 +74,8 @@ tafl::model! {
         pub empty: bool,
         /// The left panel shows: the words of its button.
         pub panel: bool,
+        /// The agents panel shows, also as a drawer.
+        pub right_panel: bool,
         /// The name of the folder or file the window opens now (empty: it waits for nothing).
         pub opening: String,
         /// `Changed on disk`, `Branch changed` or `4 lines changed on disk`, of the file that shows or of others.
