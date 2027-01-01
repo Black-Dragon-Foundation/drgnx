@@ -1742,7 +1742,7 @@ impl Project {
 pub const META_BASE_ROOT: &str = "base_root";
 
 /// `max_user_watches`: the user's inotify budget.
-const MAX_USER_WATCHES: &str = "/proc/sys/fs/inotify/max_user_watches";
+use crate::platform::MAX_USER_WATCHES;
 
 /// The checkout GIVEN is in, when it is a linked worktree of the project whose main checkout is MAIN: its root and
 /// its own git directory (read with no link followed, and no git run in it). None: the main checkout, or no checkout.

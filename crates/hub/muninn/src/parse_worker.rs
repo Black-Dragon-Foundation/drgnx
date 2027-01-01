@@ -104,7 +104,7 @@ impl Sandboxed {
 /// the worker dies, and the hub reads the file as text) and 64 open files. macOS refuses the field (Seatbelt has no
 /// such limit to set), so a macOS worker has only the request deadline: documented in `docs/develop/packs.md`.
 fn rlimits() -> Option<gleipnir::Rlimits> {
-    cfg!(target_os = "linux").then(|| gleipnir::Rlimits {
+    crate::platform::CAPS_RESOURCES.then(|| gleipnir::Rlimits {
         address_space: Some(1 << 30),
         data: None,
         cpu_seconds: None,
@@ -117,7 +117,7 @@ fn rlimits() -> Option<gleipnir::Rlimits> {
 /// The compiler's resource caps, wider than the worker's: a large `parser.c` takes gigabytes to compile. The first
 /// values; the largest shipped grammars are to be measured. macOS refuses the field.
 fn build_rlimits() -> Option<gleipnir::Rlimits> {
-    cfg!(target_os = "linux").then(|| gleipnir::Rlimits {
+    crate::platform::CAPS_RESOURCES.then(|| gleipnir::Rlimits {
         address_space: Some(8 << 30),
         data: None,
         cpu_seconds: None,
@@ -129,7 +129,7 @@ fn build_rlimits() -> Option<gleipnir::Rlimits> {
 /// git's resource caps: its index of a large pack takes memory, and no one file may pass the tree's limit. First values.
 /// macOS refuses the field.
 fn fetch_rlimits() -> Option<gleipnir::Rlimits> {
-    cfg!(target_os = "linux").then(|| gleipnir::Rlimits {
+    crate::platform::CAPS_RESOURCES.then(|| gleipnir::Rlimits {
         address_space: Some(8 << 30),
         data: None,
         cpu_seconds: None,
@@ -711,7 +711,7 @@ impl Sandboxed {
         args: Vec<String>,
         shape: impl FnOnce(&mut gleipnir::Spec),
     ) -> Result<(draugr::Spec, Option<OwnedFd>), String> {
-        let program = if cfg!(target_os = "linux") {
+        let program = if crate::platform::HELPER_INSIDE {
             gleipnir::HELPER_INSIDE.to_owned()
         } else {
             read.push(self.exe.clone());
@@ -796,7 +796,7 @@ impl Sandboxed {
         // the worker's stdin is the protocol's request end (a sandboxed one-shot reads /dev/null)
         dspec.stdin_null = false;
         // only Linux runs a fetched grammar in a way that a stop reaches
-        let stands = colours || (stands && cfg!(target_os = "linux"));
+        let stands = colours || (stands && crate::platform::WORKER_STOPS);
         match Self::spawned(dspec, status, colours, stands) {
             Ok(mut started) => {
                 started.kill = and_end(started.kill, copies);
@@ -894,7 +894,7 @@ impl Sandboxed {
                     Box::new(move || saman::lock(&tail).stderr_tail())
                 },
                 still: if stands {
-                    stops_the_leaf_of(pid)
+                    crate::platform::stops_the_leaf_of(pid)
                 } else {
                     Box::new(|_, _| Ok(()))
                 },
@@ -1047,79 +1047,6 @@ fn sandboxed(b: &saman::Blocking, env: &runstav::paths::Env) -> Result<Sandboxed
         )
     })?;
     Ok(Sandboxed::new(b, sb, env, exe))
-}
-
-/// Stops and continues the one process of a worker below ROOT, the sandbox's first: each process of the sandbox has
-/// one child, and the worker itself refuses to start any before it loads the library, so it is the leaf and holds every
-/// thread of the library. It is found once, at the first call (after the worker said that it is ready), and held by a
-/// descriptor of the process, so that a signal reaches no other.
-#[cfg(target_os = "linux")]
-fn stops_the_leaf_of(root: i32) -> hrafn::chunk::worker::Still {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _};
-    let mut worker: Option<OwnedFd> = None;
-    Box::new(move |b, still| {
-        let fd = match &mut worker {
-            Some(fd) => fd,
-            none => {
-                let pid = leaf_below(b, root)?;
-                // SAFETY: pidfd_open(2) reads no memory of this process.
-                let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-                let Ok(fd @ 0..) = i32::try_from(fd) else {
-                    let e = std::io::Error::last_os_error();
-                    return Err(format!("the worker cannot be held: {e}"));
-                };
-                // SAFETY: a descriptor that was opened just now and has no other owner.
-                none.insert(unsafe { OwnedFd::from_raw_fd(fd) })
-            }
-        };
-        let signal = if still { libc::SIGSTOP } else { libc::SIGCONT };
-        // SAFETY: pidfd_send_signal(2) on an owned descriptor, with no siginfo.
-        let sent = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                fd.as_raw_fd(),
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-        if sent != 0 {
-            let e = std::io::Error::last_os_error();
-            return Err(format!("the worker cannot be stopped or continued: {e}"));
-        }
-        Ok(())
-    })
-}
-
-/// Elsewhere there is no sandbox that runs a fetched grammar, so there is no worker to stop.
-#[cfg(not(target_os = "linux"))]
-fn stops_the_leaf_of(_root: i32) -> hrafn::chunk::worker::Still {
-    Box::new(|_, _| Err("a worker of colours does not stand still here".to_owned()))
-}
-
-/// The last process of the chain of single children that starts at ROOT.
-#[cfg(target_os = "linux")]
-fn leaf_below(b: &saman::Blocking, root: i32) -> Result<i32, String> {
-    let fail = |e: std::io::Error| format!("the worker's process was not found: {e}");
-    let mut pid = root;
-    // the sandbox puts two or three processes before the worker
-    for _ in 0..8 {
-        let mut below = Vec::new();
-        for task in eitri::fs::read_dir(b, format!("/proc/{pid}/task")).map_err(fail)? {
-            let list = task.map_err(fail)?.path().join("children");
-            let list = eitri::fs::read_to_string(b, list).map_err(fail)?;
-            below.extend(
-                list.split_whitespace()
-                    .filter_map(|p| p.parse::<i32>().ok()),
-            );
-        }
-        match below[..] {
-            [] => return Ok(pid),
-            [one] => pid = one,
-            _ => return Err("the worker has started a process".to_owned()),
-        }
-    }
-    Err("the worker's process was not found".to_owned())
 }
 
 /// The launcher of the hub's fetched packs' workers: under this binary's sandbox (the full tier) or, where there is

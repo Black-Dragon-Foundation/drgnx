@@ -8,7 +8,7 @@
 use std::path::Path;
 
 /// The sysfs root the hub reads.
-pub const SYS: &str = "/sys";
+pub const SYS: &str = crate::platform::SYS;
 
 /// The root the hub reads for the battery, the load and the disk floor: [`SYS`], and with `test-hooks` the stand-in
 /// `DRGNX_TEST_POWER_ROOT` names, so a test hub never depends on the build machine (its disk filling past the floor
@@ -21,26 +21,10 @@ pub fn root() -> std::path::PathBuf {
     std::path::PathBuf::from(SYS)
 }
 
-/// On battery, by this platform's rule. ROOT is the sysfs root. On macOS only [`SYS`] means the machine (`pmset`):
-/// any other ROOT is a test's stand-in sysfs (`--test-power-root`), read by the sysfs rule there too, so the battery
-/// rows hold on a Mac as on Linux. Both rules read files or run `pmset`, so the caller shows the token.
+/// On battery, by this platform's rule, with ROOT as the sysfs root. Both rules read files or run `pmset`, so the
+/// caller shows the token.
 pub fn on_battery(b: &saman::Blocking, root: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        if root != Path::new(SYS) {
-            return sysfs_on_battery(b, root);
-        }
-        crate::proc::Command::new("pmset")
-            .args(["-g", "ps"])
-            .output(b)
-            .is_ok_and(|o| pmset_on_battery(&String::from_utf8_lossy(&o.stdout)))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // the sysfs rule reads files: the token is shown for it, though its reads take none yet
-        _ = b;
-        sysfs_on_battery(b, root)
-    }
+    crate::platform::on_battery(b, root)
 }
 
 /// The sysfs rule: a `Mains` supply exists and none of them is online.

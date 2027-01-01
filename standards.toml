@@ -89,7 +89,7 @@ las = { clean = true, state = true }
 kanna = { platform = true, clean = true, state = true, lean = true }
 dromi = { platform = true, clean = true, state = true }
 bok = { clean = true, state = true }
-muninn = { clean = true, state = true }
+muninn = { platform = true, clean = true, state = true }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }
 tulkr = { clean = true, state = true }

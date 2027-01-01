@@ -2416,18 +2416,10 @@ fn our_own_second_engine_does_not_hold_the_first() {
 /// The engine's own video memory, as the device's driver counts it: what one of RIG's servers holds.
 const OWN_MIB: u64 = 1748;
 
-/// RIG's servers that run now (not its `--list-devices` probes), from `/proc`.
-fn servers_of(b: &saman::Blocking, rig: &Rig) -> u64 {
-    let log = rig.log.display().to_string();
-    let Ok(dir) = eitri::fs::read_dir(b, "/proc") else {
-        return 0;
-    };
-    dir.filter_map(Result::ok)
-        .filter_map(|d| eitri::fs::read(b, d.path().join("cmdline")).ok())
-        .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
-        .filter(|c| c.contains(&log) && !c.contains("--list-devices"))
-        .count() as u64
-}
+// the running servers are read from `/proc` (none where there is no such tree)
+#[path = "linux/engine.rs"]
+mod procs;
+use procs::servers_of;
 
 /// The second clue of the OOM of 2026-11-28: "1750 MiB of video memory was taken since the engine started", and the
 /// engine itself held 1748 MiB. The baseline predated the engine's own memory (kept across "the engine died in a

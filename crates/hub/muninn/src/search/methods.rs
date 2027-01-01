@@ -116,7 +116,7 @@ struct Open {
 }
 
 /// `max_user_watches`: the user's inotify budget.
-const MAX_USER_WATCHES: &str = "/proc/sys/fs/inotify/max_user_watches";
+use crate::platform::MAX_USER_WATCHES;
 
 /// The open projects, one slot each: a project's open, close or delete holds its own slot, never the others'.
 type Projects = Arc<slots::Slots<Open>>;
@@ -729,7 +729,7 @@ impl Hub {
         WatchStatus {
             // a `/proc` read never waits on a disk (the concurrency standard): no token
             max_user_watches: eitri::read_under_string(
-                Path::new("/proc"),
+                Path::new(crate::platform::PROC),
                 Path::new(MAX_USER_WATCHES),
                 64,
             )

@@ -374,7 +374,7 @@ impl Machine {
     /// This machine: the GPUs sysfs lists (vendor ids), their memory, `nvidia-smi` for NVIDIA, `/sys/class/kfd` for the
     /// AMD cards' gfx targets.
     pub fn read(b: &saman::Blocking) -> Machine {
-        Machine::read_from(b, Path::new("/sys"))
+        Machine::read_from(b, Path::new(crate::platform::SYS))
     }
 
     /// This machine for the hub: [`Machine::read`], and with `test-hooks` the machine the tree `DRGNX_TEST_SYS` names

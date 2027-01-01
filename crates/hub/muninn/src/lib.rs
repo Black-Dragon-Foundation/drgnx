@@ -37,6 +37,7 @@ pub mod host;
 pub mod index;
 pub mod infill;
 pub mod parse_worker;
+mod platform;
 pub mod process;
 pub mod search;
 pub mod workbench;

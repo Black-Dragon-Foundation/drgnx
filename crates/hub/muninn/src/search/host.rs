@@ -34,21 +34,7 @@ pub fn floor(total: u64) -> u64 {
 
 /// The 1-minute load average and the online CPUs; none when unknown (never busy then).
 fn load(b: &saman::Blocking, root: &Path) -> Option<(f64, u32)> {
-    #[cfg(target_os = "macos")]
-    if root == Path::new(super::power::SYS) {
-        let o = crate::proc::Command::new("sysctl")
-            .args(["-n", "vm.loadavg", "hw.logicalcpu"])
-            .output(b)
-            .ok()?;
-        return sysctl_load(&String::from_utf8_lossy(&o.stdout));
-    }
-    let avg = if root == Path::new(super::power::SYS) {
-        eitri::fs::read_to_string(b, "/proc/loadavg").ok()?
-    } else {
-        eitri::fs::read_to_string(b, root.join("loadavg")).ok()?
-    };
-    let online = eitri::fs::read_to_string(b, root.join("devices/system/cpu/online")).ok()?;
-    Some((first_load(&avg)?, cpu_count(&online)?))
+    crate::platform::load(b, root, first_load, cpu_count)
 }
 
 /// `/proc/loadavg`'s first field.
@@ -66,14 +52,6 @@ fn cpu_count(list: &str) -> Option<u32> {
         };
     }
     Some(n)
-}
-
-/// `sysctl -n vm.loadavg hw.logicalcpu`: `{ 1.23 1.10 1.00 }` then the CPUs.
-#[cfg(target_os = "macos")]
-fn sysctl_load(text: &str) -> Option<(f64, u32)> {
-    let mut lines = text.lines();
-    let avg = lines.next()?.trim().trim_start_matches('{');
-    Some((first_load(avg)?, lines.next()?.trim().parse().ok()?))
 }
 
 /// Free (to this user) and total bytes of STATE's filesystem; a stand-in ROOT's `statvfs` file holds `AVAIL TOTAL`.

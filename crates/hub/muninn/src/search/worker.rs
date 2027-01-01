@@ -156,11 +156,7 @@ fn peak_rss() -> Option<u64> {
     }
     // SAFETY: the call succeeded, so the struct is filled.
     let max = u64::try_from(unsafe { usage.assume_init() }.ru_maxrss).ok()?;
-    Some(if cfg!(target_os = "macos") {
-        max
-    } else {
-        max << 10
-    })
+    Some(crate::platform::maxrss_bytes(max))
 }
 
 fn lower_priority() {
