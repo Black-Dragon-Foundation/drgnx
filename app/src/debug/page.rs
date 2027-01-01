@@ -223,6 +223,16 @@ impl mynd::Present for DebugRow {
                         action(ui, "pencil", "Condition", "debug.edit-row", row);
                         action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
                     }
+                    "ibp" => {
+                        ui.icon(|_| mynd::Icon("braces"))
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Error);
+                        ui.text(move |r| row.get(r).name)
+                            .style(mynd::Style::Code)
+                            .cut();
+                        ui.spacer();
+                        action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
+                    }
                     "data" => {
                         ui.icon(|_| mynd::Icon("eye"))
                             .width(Lp(size::CHEVRON))
@@ -496,12 +506,37 @@ fn asking(ui: &mut mynd::Ui, h: Obj<Head>, fields: Fields) {
         move |r| h.get(r).ask == "text",
         move |ui| field(ui, fields.answer, "Your answer", "debug-answer"),
     );
+    ui.when(
+        move |r| h.get(r).ask == "secret",
+        move |ui| {
+            ui.column(move |ui| {
+                ui.field_box(move |ui| {
+                    ui.input(fields.answer)
+                        .secret()
+                        .hint("Password")
+                        .label("Password")
+                        .tag("debug-secret")
+                        .group("debug-secret")
+                        .plain()
+                        .width(mynd::Size::Fill(1.0));
+                });
+            })
+            .pad(Pad::xy(size::S2, size::S1));
+        },
+    );
     ui.switch(
-        move |r| h.get(r).ask,
-        |ui, ask| {
-            let ask = ask.clone();
+        move |r| (h.get(r).ask, fields.answer.get(r).is_empty()),
+        |ui, (ask, empty)| {
+            let (ask, empty) = (ask.clone(), *empty);
             ui.row(move |ui| {
                 match ask.as_str() {
+                    "secret" => {
+                        let mut start = ui.command_button("debug.ask-ok");
+                        start.primary().small();
+                        if empty {
+                            start.disabled();
+                        }
+                    }
                     "trust" => {
                         ui.command_button("debug.trust").primary().small();
                     }

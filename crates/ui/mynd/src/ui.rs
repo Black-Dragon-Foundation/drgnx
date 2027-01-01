@@ -353,6 +353,11 @@ impl BlockRef<'_> {
     pub fn ring_width(&mut self, lp: f32) -> &mut Self {
         self.mods(|m| m.ring_width = Some(lp))
     }
+    /// A field of a password: it shows a dot for each character, and its text is not copied, not undone, not read by
+    /// an agent or a screen reader, and not told to the input method.
+    pub fn secret(&mut self) -> &mut Self {
+        self.mods(|m| m.secret = true)
+    }
     /// The field draws no ring of its own.
     pub fn plain(&mut self) -> &mut Self {
         self.mods(|m| m.plain = true)

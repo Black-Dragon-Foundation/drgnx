@@ -460,6 +460,11 @@ pub trait ShellBackend {
     /// Returns the number of the window's newest field: it grows each time the host turns text input on, and the records
     /// of that field carry it ([`crate::event::TextEv::enable`]).
     fn text_input_enable(&mut self, window: WindowId, on: bool) -> ShellResult<u32>;
+    /// Whether the field of `window` that takes text is one of a password: the input method is told so. A backend
+    /// with no way to say it does nothing.
+    fn text_input_secret(&mut self, _window: WindowId, _secret: bool) -> ShellResult {
+        Ok(())
+    }
     /// The cursor rectangle in the window (logical pixels); sent to the input method only when it changed.
     fn text_input_cursor(
         &mut self,

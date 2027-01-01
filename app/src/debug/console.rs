@@ -15,6 +15,7 @@ use serde_json::Value;
 use smidja::{FocusTarget, How, MoveTarget, OpenOpts, Ref, Region, Side, TabId};
 use tafl::{List, Obj, Origin, State};
 
+use super::suggest::{Suggest, SuggestRow};
 use crate::frame::{App, Changed};
 
 pub(crate) const PAGE: &str = "debug-console";
@@ -385,6 +386,9 @@ struct View {
     times: bool,
     /// The project whose lines and field it has.
     root: Option<PathBuf>,
+    /// The suggestions of "Evaluate" (`suggest.rs`).
+    suggestions: List<SuggestRow>,
+    suggest: Suggest,
 }
 
 /// The consoles of the windows.
@@ -395,9 +399,22 @@ pub(crate) struct Consoles {
     open: BTreeMap<u64, u64>,
 }
 
+impl Consoles {
+    pub(super) fn suggest(&mut self, os: u64) -> Option<&mut Suggest> {
+        self.views.get_mut(&os).map(|v| &mut v.suggest)
+    }
+
+    pub(super) fn suggest_list(&mut self, os: u64) -> Option<(List<SuggestRow>, &mut Suggest)> {
+        let view = self.views.get_mut(&os)?;
+        Some((view.suggestions, &mut view.suggest))
+    }
+}
+
 fn install(docs: &mut mynd::Documents, name: &str, view: &View, eval: Option<State<String>>) {
     let (h, wide, narrow) = (view.head, view.wide, view.narrow);
+    let suggestions = view.suggestions;
     docs.present::<ConsoleRow>();
+    docs.present::<SuggestRow>();
     docs.register(name, move |ui, _| {
         ui.room(&[NARROW], &[], move |ui, now| {
             ui.pane_head(move |ui| {
@@ -426,7 +443,10 @@ fn install(docs: &mut mynd::Documents, name: &str, view: &View, eval: Option<Sta
             if let Some(eval) = eval {
                 ui.when(
                     move |r| h.get(r).stopped,
-                    move |ui| super::page::field(ui, eval, "Evaluate", "debug-eval"),
+                    move |ui| {
+                        super::suggest::list(ui, suggestions);
+                        super::page::field(ui, eval, "Evaluate", "debug-eval");
+                    },
                 );
             }
         })
@@ -513,6 +533,8 @@ impl App {
                 shown: [Vec::new(), Vec::new()],
                 times: false,
                 root: None,
+                suggestions: e.list::<SuggestRow>(),
+                suggest: Suggest::default(),
             };
             self.debug_consoles.views.insert(os, view);
         }
@@ -531,6 +553,18 @@ impl App {
         };
         view.root = root;
         install(self.docs.documents(), name, view, eval);
+    }
+
+    /// The windows that show a console.
+    pub(super) fn console_windows(&self) -> HashSet<u64> {
+        self.debug_consoles.open.values().copied().collect()
+    }
+
+    /// The project of the console of window OS and its field "Evaluate".
+    pub(super) fn console_eval(&self, os: u64) -> Option<(PathBuf, State<String>)> {
+        let root = self.debug_consoles.views.get(&os)?.root.clone()?;
+        let eval = self.debugger.get(&root)?.eval;
+        Some((root, eval))
     }
 
     pub(crate) fn unbind_console(&mut self, tab: u64) {
@@ -617,6 +651,14 @@ impl App {
     ) -> villa::Result<Changed> {
         if id == "debug.console" {
             self.open_console(os, true)?;
+            return Ok(self.all_dirty());
+        }
+        if id == "debug.suggest-take" {
+            let at = arg.and_then(|a| {
+                let s = self.debug_consoles.suggest(os)?;
+                s.shown.iter().position(|(_, o)| o.erase() == a)
+            });
+            self.take_suggestion(os, at);
             return Ok(self.all_dirty());
         }
         let Some(root) = self.debug_root(os) else {

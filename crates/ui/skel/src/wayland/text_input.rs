@@ -45,6 +45,8 @@ struct WinState {
     /// The rectangle the compositor holds (reset when focus is lost).
     sent_rect: Option<[i32; 4]>,
     surrounding: Option<(String, i32, i32)>,
+    /// The field is one of a password.
+    secret: bool,
     /// How many times the host turned text input on: the number of its newest field.
     enables: u32,
 }
@@ -150,7 +152,12 @@ impl Inner {
             o.set_surrounding_text(s.0.clone(), s.1, s.2);
             o.set_text_change_cause(ChangeCause::Other);
         }
-        o.set_content_type(ContentHint::None, ContentPurpose::Normal);
+        if w.secret {
+            let hint = ContentHint::HiddenText | ContentHint::SensitiveData;
+            o.set_content_type(hint, ContentPurpose::Password);
+        } else {
+            o.set_content_type(ContentHint::None, ContentPurpose::Normal);
+        }
         w.sent_rect = w.rect;
         if let Some([x, y, w, h]) = w.rect {
             o.set_cursor_rectangle(x, y, w, h);
@@ -192,6 +199,16 @@ impl TextInput {
     }
 
     /// The host turns text input for `window` on or off.  Whether a request went out is the result.
+    /// The next field that `window` enables is one of a password, or is not.
+    pub fn secret(&self, window: u64, secret: bool) -> ShellResult<bool> {
+        let mut i = lock(&self.inner);
+        if i.obj.is_none() {
+            return Err(ShellError::Unsupported);
+        }
+        i.wins.entry(window).or_default().secret = secret;
+        Ok(false)
+    }
+
     pub fn enable(&self, window: u64, on: bool) -> ShellResult<bool> {
         let mut i = lock(&self.inner);
         if i.obj.is_none() {

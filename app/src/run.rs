@@ -535,6 +535,12 @@ impl Desktop for ShellDesk<'_> {
             })
     }
 
+    fn text_secret(&mut self, window: u64, secret: bool) {
+        if let Err(e) = self.shell.backend().text_input_secret(window, secret) {
+            tracing::debug!("the window {window}'s input method was not told of a password: {e:?}");
+        }
+    }
+
     fn text_surrounding(&mut self, window: u64, text: &str, cause: skel::ime::Cause) {
         let end = text.chars().count();
         let around = skel::ime::Surrounding {

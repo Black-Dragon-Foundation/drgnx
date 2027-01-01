@@ -124,6 +124,7 @@ impl Documents {
             Kind::Text { .. } => AkRole::Label,
             Kind::Icon(_) | Kind::Picture(_) => AkRole::Image,
             Kind::Button { .. } => AkRole::Button,
+            Kind::Input { .. } if n.mods.secret => AkRole::PasswordInput,
             Kind::Input { .. } => AkRole::TextInput,
             Kind::Canvas { .. } => AkRole::Canvas,
             Kind::Each { .. } if n.mods.role == Some(Role::Menu) => AkRole::Menu,
@@ -202,7 +203,9 @@ impl Documents {
         if let Some(key) = &n.mods.keycap {
             node.set_keyboard_shortcut(key.as_str());
         }
-        if let Kind::Input { state } = &n.kind {
+        if let Kind::Input { state } = &n.kind
+            && !n.mods.secret
+        {
             node.set_value(e.peek(*state));
         }
         if let Some(&(i, len)) = places.get(&b) {

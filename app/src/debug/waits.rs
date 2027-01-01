@@ -67,7 +67,7 @@ impl App {
     }
 
     /// The words of line LINE of the file PATH, when a tab shows its text.
-    fn code_of_line(&mut self, path: &str, line: u32) -> Option<String> {
+    pub(super) fn code_of_line(&mut self, path: &str, line: u32) -> Option<String> {
         let mut open = self.file_texts();
         let doc = open.find(|(p, _)| path_text::encode(p) == path)?.1;
         let text = self.docs.docs().text_doc(doc, |d| {

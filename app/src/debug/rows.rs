@@ -148,6 +148,8 @@ pub struct Data {
     pub open: BTreeSet<i64>,
     pub children: BTreeMap<i64, Vec<DebugChild>>,
     pub breakpoints: BTreeMap<String, Vec<Point>>,
+    /// The instruction breakpoints of a session (`machine.rs`).
+    pub instructions: super::machine::Instrs,
     /// The output of each session (`console.rs`).
     pub logs: super::console::Logs,
     pub folded: BTreeSet<String>,
@@ -515,6 +517,11 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
                 r.more = p.waiting && p.after.is_some();
                 out.push(r);
             }
+        }
+        for p in super::machine::shown(data) {
+            let mut r = row("ibp", p.n, &p.address);
+            r.num = i64::try_from(p.n).unwrap_or(0);
+            out.push(r);
         }
     }
     if session.is_none() && !data.runs.is_empty() {

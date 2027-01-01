@@ -1196,15 +1196,19 @@ impl Debug {
         let root = self
             .root_of(id)
             .ok_or_else(|| villa::Error::invalid(format!("no debug session {id}")))?;
+        let takes = |caps: &Value| {
+            let can = caps.get("supportsInstructionBreakpoints");
+            can.and_then(Value::as_bool) == Some(true)
+        };
         let Some(op) = op else {
-            return Ok(self.instr_view(&root, id).await);
+            let mut v = self.instr_view(&root, id).await;
+            if let Ok((_, caps)) = self.handle_caps(id) {
+                v["supported"] = json!(takes(&caps));
+            }
+            return Ok(v);
         };
         let (h, caps) = self.handle_caps(id)?;
-        if caps
-            .get("supportsInstructionBreakpoints")
-            .and_then(Value::as_bool)
-            != Some(true)
-        {
+        if !takes(&caps) {
             return Err(villa::Error::invalid(
                 "this adapter has no instruction breakpoints",
             ));

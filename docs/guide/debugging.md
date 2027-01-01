@@ -34,7 +34,8 @@ A start can ask first. The view shows the question:
 - An input of the configuration: type the answer and press Enter, or press one of the choices.
 - A process to attach to: press it in the list.
 
-The editor has no hidden field yet, so it does not ask for a password.
+A password shows a dot for each character. It is not copied, not undone, not kept and not shown to an agent, a screen
+reader or the input method, and "Start" is off while the field is empty.
 
 ## In a stop
 

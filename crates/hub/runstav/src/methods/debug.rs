@@ -913,6 +913,9 @@ pub struct DebugBreakpointsView {
     pub functions: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added: Option<u64>,
+    /// An instruction view that was asked for: the adapter can stop at an instruction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported: Option<bool>,
 }
 
 /// `debug/data-breakpoint`: a session's data breakpoints (Break on Value Change). `add` watches variable NAME of the

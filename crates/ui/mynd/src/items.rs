@@ -970,6 +970,11 @@ impl Emit<'_> {
                         std::borrow::Cow::Owned(format!("{}{p}{after}", &text[..from]))
                     },
                 );
+                // a password shows a dot for each of its characters
+                let typed = n.mods.secret.then(|| shown.clone());
+                let shown = typed.as_deref().map_or(shown, |t| {
+                    std::borrow::Cow::Owned("\u{2022}".repeat(t.chars().count()))
+                });
                 let xs = if shown.is_empty() {
                     vec![(0, 0)]
                 } else {
@@ -977,6 +982,14 @@ impl Emit<'_> {
                         .cache
                         .get(b2, self.fonts, role, &shown, None, self.scale);
                     caret_xs(&shown, &run.glyphs, run.width())
+                };
+                // the places of the dots, as places of the text
+                let xs: Vec<(usize, i32)> = match typed.as_deref() {
+                    Some(t) => {
+                        let ends = t.char_indices().map(|(i, _)| i).chain([t.len()]);
+                        ends.zip(xs).map(|(i, (_, x))| (i, x)).collect()
+                    }
+                    None => xs,
                 };
                 let x_of = |at: usize| {
                     xs.iter()

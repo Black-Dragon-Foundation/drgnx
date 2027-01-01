@@ -235,6 +235,10 @@ impl App {
                 caret: None,
             });
             let cause = told.cause.take().unwrap_or_default();
+            if new {
+                let secret = self.docs.docs().field_secret(field);
+                desk.text_secret(os, secret);
+            }
             if new || told.text != text {
                 desk.text_surrounding(os, &text, cause);
                 told.text = text;
@@ -260,8 +264,14 @@ impl App {
     /// view of a file that takes edits (the part of its line, at most 4,000 bytes).
     fn typed_in(&mut self, os: u64) -> Option<(BlockId, String)> {
         let docs = self.docs.docs();
-        if let Some(field) = docs.focused_field(&self.engine, os) {
-            return Some(field);
+        if let Some((field, text)) = docs.focused_field(&self.engine, os) {
+            // a password is told to nothing, the input method too
+            let text = if docs.field_secret(field) {
+                String::new()
+            } else {
+                text
+            };
+            return Some((field, text));
         }
         let view = docs.focused_view(os)?;
         docs.editable(view).ok()?;

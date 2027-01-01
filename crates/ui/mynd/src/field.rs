@@ -108,6 +108,11 @@ impl Documents {
         )
     }
 
+    /// Whether field B is one of a password.
+    pub fn field_secret(&self, b: BlockId) -> bool {
+        self.tree.get(b).is_some_and(|n| n.mods.secret)
+    }
+
     /// Whether field B has something selected.
     pub fn field_selected(&self, e: &Engine, b: BlockId) -> bool {
         self.field_cut(e, b).is_some_and(|c| !c.is_empty())
@@ -116,6 +121,9 @@ impl Documents {
     /// The selected text of field B; none with nothing selected.
     pub fn field_selection(&self, e: &Engine, b: BlockId) -> Option<String> {
         let cut = self.field_cut(e, b).filter(|c| !c.is_empty())?;
+        if self.field_secret(b) {
+            return None;
+        }
         Some(self.field_value(e, b)?[cut.range()].to_owned())
     }
 
@@ -274,8 +282,12 @@ impl Documents {
         let was = was.unwrap_or(cut);
         let kind = if was.is_empty() { kind } else { Change::Other };
         let after = Cut::at(cut.range().start + text.len());
+        // a password has no steps to go back to: they would keep it
+        let secret = self.field_secret(b);
         let x = self.inp.edits.entry(b).or_default();
-        x.note((before, was), (value.clone(), after), kind);
+        if !secret {
+            x.note((before, was), (value.clone(), after), kind);
+        }
         x.put_cut(&value, after);
         e.write(Origin::User, |w| state.set(w, value));
     }

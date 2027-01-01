@@ -410,6 +410,8 @@ pub(crate) struct Mods {
     pub tag: Option<String>,
     /// A field with no ring of its own: the box or the line around it is its sign.
     pub plain: bool,
+    /// A field of a password: dots for its text, which nothing else reads.
+    pub secret: bool,
     /// A field that is the head of its card: the caret and the line under it say where the keys are, so it has a ring
     /// only where the theme's sign of the keys must be a ring (high contrast).
     pub head: bool,

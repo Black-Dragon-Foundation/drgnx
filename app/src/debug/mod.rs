@@ -69,7 +69,9 @@ pub(crate) mod code;
 pub(crate) mod console;
 mod control;
 mod hover;
+mod machine;
 mod stop;
+mod suggest;
 mod value;
 mod waits;
 
@@ -120,6 +122,19 @@ pub enum DebugMsg {
     Code {
         place: code::Place,
         got: Result<Vec<String>, Why>,
+    },
+    /// The completions of the text TEXT of the field "Evaluate" of window OS.
+    Completions {
+        os: u64,
+        text: String,
+        got: Result<runstav::methods::debug::DebugCompletionList, Why>,
+    },
+    /// A session's instruction breakpoints.
+    Instructions(Result<runstav::methods::debug::DebugBreakpointsView, Why>),
+    /// The instructions of the machine code page.
+    Machine {
+        place: code::Place,
+        got: Result<Vec<runstav::methods::debug::DisassembledInstruction>, Why>,
     },
     /// An answer of a call of `value`.
     Value(value::Told),
@@ -182,6 +197,8 @@ pub(crate) struct Debugger {
     shown: Vec<(u64, Obj<DebugRow>)>,
     /// The breakpoints that the last list of their file said no program has taken.
     unbound: std::collections::HashSet<u64>,
+    /// The passwords typed for the start that waits: none of them is shown, whatever the hub says of the start.
+    secrets: Vec<String>,
     /// The sessions whose console came by itself already.
     opened: std::collections::HashSet<String>,
     /// The breakpoints of the open texts, by the file's path: where each stands now (`follow.rs`).
@@ -245,10 +262,7 @@ impl Debugger {
                 password: true,
                 title,
                 ..
-            }) => (
-                "secret",
-                format!("{title}: drgnx has no hidden field yet, so it does not ask for a password."),
-            ),
+            }) => ("secret", title.clone()),
             Some(Need::Input { options, title, .. }) if !options.is_empty() => {
                 ("pick", title.clone())
             }
@@ -358,6 +372,7 @@ impl App {
             shown: Vec::new(),
             unbound: std::collections::HashSet::new(),
             opened: std::collections::HashSet::new(),
+            secrets: Vec::new(),
             followed: std::collections::HashMap::new(),
             new_at: None,
             after: None,
@@ -550,6 +565,9 @@ impl App {
         if let DebugMsg::Code { place, got } = told {
             return self.code_told(place, got);
         }
+        if let DebugMsg::Machine { place, got } = told {
+            return self.machine_told(place, got);
+        }
         if let DebugMsg::Event { event, data } = told {
             return self.debug_event(event, data);
         }
@@ -651,6 +669,11 @@ impl App {
             DebugMsg::Started(Ok(started)) => {
                 let needs = started.needs.as_ref().map(rows::needs).unwrap_or_default();
                 asks = !needs.is_empty();
+                if !asks {
+                    // the start went: nothing keeps what was typed for it
+                    d.pending = None;
+                    d.secrets.clear();
+                }
                 d.data.asking = asks.then(|| Ask {
                     needs,
                     ..Ask::default()
@@ -699,7 +722,12 @@ impl App {
                     d.data.say(line);
                 }
             }
-            DebugMsg::Code { .. } | DebugMsg::Event { .. } | DebugMsg::Value(_) => {}
+            DebugMsg::Completions { os, text, got } => self.suggestions_told(*os, text, got),
+            DebugMsg::Instructions(got) => self.instructions_told(root, got),
+            DebugMsg::Code { .. }
+            | DebugMsg::Machine { .. }
+            | DebugMsg::Event { .. }
+            | DebugMsg::Value(_) => {}
             DebugMsg::State(Err(e))
             | DebugMsg::Started(Err(e))
             | DebugMsg::Done(Err(e))
@@ -713,6 +741,15 @@ impl App {
             | DebugMsg::Console(Err(e))
             | DebugMsg::Data(Err(e))
             | DebugMsg::Reloaded(Err(e)) => d.error.clone_from(&e.1),
+        }
+        // a refused start says why, never with what was typed for it
+        if matches!(told, DebugMsg::Started(Err(_)))
+            && let Some(d) = self.debugger.get_mut(root)
+        {
+            for secret in d.secrets.drain(..) {
+                d.error = d.error.replace(&secret, "\u{2022}\u{2022}\u{2022}");
+            }
+            d.pending = None;
         }
         if asks {
             self.debug_asks(root);
@@ -742,6 +779,13 @@ impl App {
     }
 
     /// The project whose sessions have the one of the event DATA.
+    /// The project whose session ID is.
+    pub(super) fn debug_root_of_session_id(&self, id: &str) -> Option<PathBuf> {
+        let mut all = self.debugger.iter();
+        let found = all.find(|(_, d)| d.data.sessions.iter().any(|s| s.id == id));
+        found.map(|(root, _)| root.clone())
+    }
+
     fn debug_root_of_session(&self, data: &Value) -> Option<PathBuf> {
         let session = data["session"].as_str()?;
         let mut held = self.debugger.iter();
@@ -827,7 +871,20 @@ impl App {
             }
             "debug-breakpoints" => {
                 let Some(path) = data["path"].as_str() else {
-                    return false;
+                    // a session's instruction breakpoints have no file
+                    let Some(session) = data["session"].as_str() else {
+                        return false;
+                    };
+                    let list = data["breakpoints"].as_array().cloned().unwrap_or_default();
+                    let mine = |d: &Debugger| d.data.sessions.iter().any(|s| s.id == session);
+                    let Some((root, d)) = self.debugger.iter_mut().find(|(_, d)| mine(d)) else {
+                        return false;
+                    };
+                    d.data.instructions.take(session, &list);
+                    let root = root.clone();
+                    self.sync_debugger(&root);
+                    self.draw_code();
+                    return true;
                 };
                 let file = PathBuf::from(path_text::decode(path));
                 for root in self.debug_roots() {
@@ -891,13 +948,18 @@ impl App {
         });
         d.shown = shown;
         self.sync_consoles(root);
+        self.machine_follows(root);
         self.all_dirty();
     }
 
     /// Enter in one of the two fields; none: the key is not Run and Debug's.
     pub(crate) fn debug_key(&mut self, os: u64, ev: lykill::KeyEvent) -> Option<Changed> {
         use lykill::{KeyCode, Named};
-        if ev.key != KeyCode::Named(Named::Enter) || self.debug_root(os).is_none() {
+        self.debug_root(os)?;
+        if let Some(done) = self.suggest_key(os, ev) {
+            return Some(done);
+        }
+        if ev.key != KeyCode::Named(Named::Enter) {
             return None;
         }
         let docs = self.docs.docs();
@@ -905,7 +967,7 @@ impl App {
         let id = match docs.tag(block)? {
             "debug-watch" => "debug.watch-add",
             "debug-function" => "debug.function-add",
-            "debug-answer" => "debug.ask-ok",
+            "debug-answer" | "debug-secret" => "debug.ask-ok",
             "debug-condition" | "debug-hit" | "debug-log" => "debug.bp-save",
             "debug-eval" => "debug.evaluate",
             "debug-set" => "debug.set-ok",
@@ -1129,6 +1191,9 @@ impl App {
         if id.starts_with("debug.console") {
             return self.console_command(os, id, None);
         }
+        if let Some(done) = self.machine_key(os, id) {
+            return done;
+        }
         let Some(root) = self.debug_root(os) else {
             return Err(villa::Error::invalid(
                 "No project is open: there is nothing to debug.",
@@ -1234,14 +1299,28 @@ impl App {
                     return Ok(Changed::Nothing);
                 };
                 let (field, words) = (d.answer, self.engine.peek(d.answer));
+                let secret = matches!(
+                    d.data.asking.as_ref().and_then(Ask::now),
+                    Some(Need::Input { password: true, .. })
+                );
+                if secret && words.is_empty() {
+                    return Ok(Changed::Nothing);
+                }
                 self.engine
                     .write(Origin::Model, |w| field.set(w, String::new()));
+                if secret && let Some(d) = self.debugger.get_mut(&root) {
+                    d.secrets.push(words.clone());
+                }
                 self.debug_answer(&root, words);
             }
             "debug.ask-cancel" => {
                 if let Some(d) = self.debugger.get_mut(&root) {
                     d.data.asking = None;
                     d.pending = None;
+                    d.secrets.clear();
+                    let field = d.answer;
+                    self.engine
+                        .write(Origin::Model, |w| field.set(w, String::new()));
                 }
             }
             "debug.code-earlier" => self.move_code(-1),
@@ -1302,9 +1381,25 @@ impl App {
 
     /// A press on a row or a button of the view.
     pub(crate) fn debug_press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
-        if id.starts_with("debug.console") {
+        if id.starts_with("debug.console") || id == "debug.suggest-take" {
             let done = self.console_command(os, id, arg);
             return done.unwrap_or_else(|e| self.command_failed_in(os, id, &e));
+        }
+        // the lines of the machine code page are its own
+        if id.starts_with("debug.asm-") {
+            let address = arg.and_then(|a| self.debug_code.address_of(a));
+            if id == "debug.asm-dot"
+                && let Some(address) = address
+            {
+                self.toggle_instruction(&address);
+            }
+            match id {
+                "debug.asm-step-over" => self.instruction_step("next"),
+                "debug.asm-step-in" => self.instruction_step("step-in"),
+                "debug.asm-step-out" => self.instruction_step("step-out"),
+                _ => {}
+            }
+            return self.all_dirty();
         }
         // the row under the press, made again from what the view holds
         let row = arg.and_then(|a| {
@@ -1449,6 +1544,11 @@ impl App {
                 }
             }
             "bp" => self.debug_breakpoint(&root, json!({ "op": "remove", "id": row.num })),
+            "ibp" => {
+                let session = self.debug_session(os)?;
+                let op = json!({ "op": "remove-instruction", "id": row.num });
+                self.instruction_op(&session, op);
+            }
             "fn" => {
                 self.debug_breakpoint(&root, json!({ "op": "remove-function", "name": row.name }));
             }
@@ -1706,6 +1806,12 @@ debug_command!(
     "Debug: break on a function",
     "Stop where the typed function is called."
 );
+debug_command!(key "debug.suggest-take", "Take the suggestion", "Put this suggestion into the field.");
+debug_command!(key "debug.asm-line", "Mark the instruction", "The line of the machine code page that the keys act on.");
+debug_command!(key "debug.asm-dot", "Breakpoint at the instruction", "Set or remove a breakpoint at this instruction.");
+debug_command!(key "debug.asm-step-over", "Step over one instruction", "Run one instruction of the machine code page.");
+debug_command!(key "debug.asm-step-in", "Step into one instruction", "Run one instruction, also into a call.");
+debug_command!(key "debug.asm-step-out", "Step out one instruction", "Run to the end of the function, by instructions.");
 debug_command!(
     "debug.console",
     "Debug: show the console",

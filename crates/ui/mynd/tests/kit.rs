@@ -1007,6 +1007,37 @@ fn a_hovered_button_has_a_ring_that_shows_in_dark_and_high_contrast() {
     }
 }
 
+// Catches: a password that can be copied, that has undo steps, or that a screen reader or an agent reads
+#[test]
+fn the_text_of_a_password_field_is_read_by_nothing() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let field = std::rc::Rc::new(std::cell::Cell::new(None::<mynd::BlockId>));
+        let out = field.clone();
+        let mut docs = Documents::new();
+        docs.register("field", move |ui, _| {
+            let q = ui.state("q", String::new());
+            out.set(Some(ui.input(q).secret().label("Password").id()));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "field", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let block = field.get().expect("the field");
+        assert!(docs.set_focus(1, block));
+        docs.field_insert(&mut e, block, "orchard");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(docs.field_select_all(&e, block));
+        assert_eq!(docs.field_selection(&e, block), None);
+        docs.field_undo(&mut e, block);
+        assert_eq!(docs.field_value(&e, block).as_deref(), Some("orchard"));
+        assert!(docs.field_secret(block));
+    })
+    .unwrap();
+}
+
 // Proves: all of a field that is selected has the surface of a selection with the keys, in each theme, and the text reads on
 // it; without the keys nothing lies behind it.
 #[test]

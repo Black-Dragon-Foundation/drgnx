@@ -692,7 +692,7 @@ impl Documents {
         match &self.tree.get(b)?.kind {
             Kind::Text { v, .. } => Some(v.pull(e)),
             Kind::Button { label, .. } => Some(label.clone()),
-            Kind::Input { state } => Some(e.peek(*state)),
+            Kind::Input { state } if !self.tree.get(b)?.mods.secret => Some(e.peek(*state)),
             _ => None,
         }
     }

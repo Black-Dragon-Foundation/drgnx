@@ -26,6 +26,8 @@ pub trait Desktop {
     /// The text of the field that has window WINDOW's text input, and who changed it; the cursor is at its end. It is
     /// never logged.
     fn text_surrounding(&mut self, window: u64, text: &str, cause: skel::ime::Cause);
+    /// The field of window WINDOW that takes text next is one of a password, or is not.
+    fn text_secret(&mut self, _window: u64, _secret: bool) {}
     /// Where that field's caret is, RECT (x, y, width, height) in the window's surface pixels.
     fn text_cursor(&mut self, window: u64, rect: [i32; 4]);
     /// Make a window SIZE logical px with TITLE: its id and its scale in 120ths.
@@ -152,6 +154,7 @@ impl App {
             | self.sync_find()
             | self.sync_marks()
             | self.sync_debug_filter()
+            | self.sync_suggestions()
             | self.sync_inline_values()
             | self.sync_exception_line()
         {
