@@ -100,7 +100,7 @@ fylgja = { clean = true, state = true }
 hefill = { clean = true, state = true }
 einherjar = { clean = true, state = true, lean = true }
 laekr = { clean = true, state = true }
-hlid = { clean = true, state = true }
+hlid = { platform = true, clean = true, state = true }
 vegvisir = { clean = true, state = true }
 hrafn-embed = { clean = true, state = true }
 hermod = { clean = true, state = true }
