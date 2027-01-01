@@ -11,16 +11,16 @@ use tafl::Obj;
 
 use super::value::Told;
 use super::{DEADLINE, DebugMsg, why};
-use crate::frame::App;
+use crate::frame::{App, Changed};
 use crate::link::Msg;
 
 /// How long the pointer rests on a name before its value is asked for.
 const REST: Duration = Duration::from_millis(500);
 
-/// The name that the pointer is on, and the wait for it to stay there. The wait ends with this.
+/// The name that the pointer is on, and the wait for it to stay there (none without a hub). The wait ends with this.
 pub(super) struct Rest {
     on: (u64, Obj<ViewModel>, String, u64),
-    _wait: saman::Task<()>,
+    _wait: Option<saman::Task<()>>,
 }
 
 impl App {
@@ -34,7 +34,7 @@ impl App {
             return;
         }
         let under = self.docs.documents().name_under(os, at);
-        let on = under.map(|(view, name, version)| (os, view, name, version));
+        let on = under.map(|(view, name, version, _)| (os, view, name, version));
         let link = self.link.clone();
         let Some(d) = self.debugger.get_mut(&root) else {
             return;
@@ -43,18 +43,66 @@ impl App {
             return;
         }
         d.rest = None;
-        let (Some(on), Some(link)) = (on, link) else {
+        let Some(on) = on else {
             return;
         };
         let (name, version) = (on.2.clone(), on.3);
-        let told = DebugMsg::Value(Told::Rested { os, name, version });
-        let pool = link.pool().clone();
-        let wait = pool.spawn("app:debug-hover", async move {
-            // no event says that the pointer stays: only the time that passes does
-            stund::sleep(REST).await;
-            link.tell(Msg::Debug(Box::new((root, told))));
+        let wait = link.map(|link| {
+            let told = DebugMsg::Value(Told::Rested { os, name, version });
+            let pool = link.pool().clone();
+            pool.spawn("app:debug-hover", async move {
+                // no event says that the pointer stays: only the time that passes does
+                stund::sleep(REST).await;
+                link.tell(Msg::Debug(Box::new((root, told))));
+            })
         });
         d.rest = Some(Rest { on, _wait: wait });
+    }
+
+    /// A press or a scroll in window OS: the card of a rest goes, and no wait for one is left.
+    pub(crate) fn rest_card_ends(&mut self, os: u64) -> Changed {
+        for d in self.debugger.values_mut() {
+            d.rest = None;
+        }
+        self.resting_card_close(os)
+    }
+
+    /// The name under the pointer of window OS that waits to be looked at (a test reads it).
+    #[cfg(test)]
+    pub(crate) fn debug_rests_on(&self, os: u64) -> Option<String> {
+        let rests = self.debugger.values().filter_map(|d| d.rest.as_ref());
+        rests
+            .filter(|r| r.on.0 == os)
+            .map(|r| r.on.2.clone())
+            .next()
+    }
+
+    /// The card of VALUE for the name under AT of window OS, as the answer to a rest there draws it (a scene and a test
+    /// have no hub to ask). False when no name is there or no program is stopped.
+    pub(crate) fn debug_hover_card(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        at: (Lp, Lp),
+        value: &str,
+    ) -> bool {
+        let Some(root) = self.debug_root(os) else {
+            return false;
+        };
+        let Some((view, expr, version, line)) = self.docs.documents().name_under(os, at) else {
+            return false;
+        };
+        let Some(d) = self.debugger.get_mut(&root) else {
+            return false;
+        };
+        d.values.tip = Some((os, view, version, Some(line)));
+        let got = Ok(DebugEvaluated {
+            result: value.to_owned(),
+            ty: None,
+            reference: None,
+            epoch: None,
+        });
+        self.debug_tip_told(b, &root, &DebugMsg::Value(Told::Tip { expr, got }))
     }
 
     /// The wait for NAME ended: when the pointer of window OS is still on it, its value is asked for.
@@ -63,7 +111,7 @@ impl App {
             return;
         };
         let at = self.lp_at(os, at);
-        let Some((view, under, now)) = self.docs.documents().name_under(os, at) else {
+        let Some((view, under, now, line)) = self.docs.documents().name_under(os, at) else {
             return;
         };
         if under != name || now != version {
@@ -76,7 +124,7 @@ impl App {
             return;
         };
         let session = session.id.clone();
-        d.values.tip = Some((os, view, version, Some(at)));
+        d.values.tip = Some((os, view, version, Some(line)));
         let expr = under;
         let params = json!({ "session": session, "expr": expr, "context": "hover" });
         ask!(

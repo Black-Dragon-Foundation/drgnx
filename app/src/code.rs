@@ -10,8 +10,9 @@ mod rename;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kvardi::{Lp, WindowPos};
+use kvardi::WindowPos;
 use lykill::{KeyCode, KeyEvent, Named};
+use mynd::LpRect;
 use mynd::Obj;
 use mynd::kit::MenuRow;
 use mynd::view::{Mark, ViewModel};
@@ -161,8 +162,8 @@ struct Pick {
     top: usize,
     /// The list is the box of a new name.
     naming: Option<rename::Naming>,
-    /// The list stands here, at the pointer; none: at the cursor.
-    at: Option<(Lp, Lp)>,
+    /// The card of a resting pointer stands under this row, not at the cursor.
+    at: Option<LpRect>,
 }
 
 enum Got {
@@ -605,14 +606,14 @@ impl App {
         self.code.goto = tab.map(|tab| (tab, place.line, place.column));
     }
 
-    /// A card with LINES to read, as a server's words about a place: at AT of the window, else at the cursor of VIEW.
+    /// A card with LINES to read, as a server's words about a place: under the row AT, else at the cursor of VIEW.
     pub(crate) fn words_card(
         &mut self,
         b: &saman::Blocking,
         os: u64,
         view: Obj<ViewModel>,
         version: u64,
-        at: Option<(Lp, Lp)>,
+        at: Option<LpRect>,
         lines: Vec<String>,
     ) {
         // a card of the resting pointer takes no other list's place
@@ -679,7 +680,7 @@ impl App {
         let docs = self.docs.documents();
         let row = docs.cursor_row(view).and_then(|(_, row)| row);
         let caret = docs.drawn_caret(view).or(row).map(At::Thing);
-        let at = pointer.map(At::Pointer).or(caret);
+        let at = pointer.map(At::Thing).or(caret);
         let shown = at.is_some_and(|at| self.show_list(b, os, &rows, at, mark, true));
         if !shown {
             self.code.pick = None;
@@ -694,8 +695,31 @@ impl App {
         }
     }
 
+    /// Whether the card of a resting pointer shows in window OS (a test reads it).
+    #[cfg(test)]
+    pub(crate) fn resting_card(&self, os: u64) -> bool {
+        self.code
+            .pick
+            .as_ref()
+            .is_some_and(|p| p.os == os && p.at.is_some())
+    }
+
+    /// The card of a resting pointer in window OS ends; any other list stays.
+    pub(crate) fn resting_card_close(&mut self, os: u64) -> Changed {
+        match self
+            .code
+            .pick
+            .as_ref()
+            .is_some_and(|p| p.os == os && p.at.is_some())
+        {
+            true => self.pick_close(os),
+            false => Changed::Nothing,
+        }
+    }
+
     /// A press at AT in window OS: beside the list it ends it.
     pub(crate) fn code_pressed(&mut self, os: u64, at: WindowPos) {
+        self.rest_card_ends(os);
         if self.code.pick.as_ref().is_some_and(|p| p.os == os) {
             let at = self.lp_at(os, at);
             if self.docs.docs().hit(os, at).is_none() {

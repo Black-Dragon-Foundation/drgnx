@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use kvardi::Lp;
+use mynd::LpRect;
 use mynd::Pad;
 use mynd::kit::size;
 use mynd::view::ViewModel;
@@ -18,9 +19,9 @@ use super::{DEADLINE, DebugMsg, Why, code, why};
 use crate::frame::{App, Changed};
 use crate::link::Msg;
 
-/// Where the card of an asked value goes: the window, the view, the version of its text, and the place of a resting
-/// pointer (none: at the cursor).
-pub(super) type Tip = (u64, Obj<ViewModel>, u64, Option<(Lp, Lp)>);
+/// Where the card of an asked value goes: the window, the view, the version of its text, and the row of the name that
+/// the pointer rests on (none: at the cursor).
+pub(super) type Tip = (u64, Obj<ViewModel>, u64, Option<LpRect>);
 
 /// The lines of one answer of `debug/console`.
 const CONSOLE_PAGE: usize = 256;

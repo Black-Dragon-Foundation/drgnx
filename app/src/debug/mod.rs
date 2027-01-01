@@ -1524,7 +1524,8 @@ macro_rules! debug_command {
 debug_command!(
     "debug.run-without-debugging",
     "Debug: run without debugging",
-    "Start the program and do not stop at breakpoints."
+    "Start the program and do not stop at breakpoints.",
+    bod::Group::at(bod::Menu::Run, 1, 2).short("Start without debugging")
 );
 debug_command!(
     "debug.disconnect",
@@ -1544,7 +1545,8 @@ debug_command!(
 debug_command!(
     "debug.open-launch-json",
     "Debug: open launch.json",
-    "Open the run configurations of the project; make the file when there is none."
+    "Open the run configurations of the project; make the file when there is none.",
+    bod::Group::at(bod::Menu::Run, 1, 7).short("Open launch.json")
 );
 debug_command!(key "debug.watch-change-row", "Debug: break on value change", "Stop when the variable of the row changes.");
 debug_command!(key "debug.enable-row", "Debug: turn the breakpoint", "Turn the breakpoint of the row off or on.");
@@ -1556,7 +1558,8 @@ debug_command!(
 debug_command!(
     "debug.breakpoint-condition",
     "Debug: conditional breakpoint",
-    "Stop on the caret's line only when a condition is true."
+    "Stop on the caret's line only when a condition is true.",
+    bod::Group::at(bod::Menu::Run, 3, 2).short("Add a condition\u{2026}")
 );
 debug_command!(
     "debug.breakpoint-hit-count",
@@ -1566,17 +1569,20 @@ debug_command!(
 debug_command!(
     "debug.breakpoint-log",
     "Debug: logpoint",
-    "Print a message on the caret's line and do not stop."
+    "Print a message on the caret's line and do not stop.",
+    bod::Group::at(bod::Menu::Run, 3, 3).short("Add a logpoint\u{2026}")
 );
 debug_command!(
     "debug.breakpoints-toggle-all",
     "Debug: turn all breakpoints off or on",
-    "Turn each breakpoint of the project off, or each one on when all are off."
+    "Turn each breakpoint of the project off, or each one on when all are off.",
+    bod::Group::at(bod::Menu::Run, 3, 4).short("Turn all breakpoints off or on")
 );
 debug_command!(
     "debug.breakpoints-remove-all",
     "Debug: remove all breakpoints",
-    "Remove each breakpoint of the project."
+    "Remove each breakpoint of the project.",
+    bod::Group::at(bod::Menu::Run, 3, 5).short("Remove all breakpoints")
 );
 debug_command!(
     key
@@ -1659,13 +1665,13 @@ debug_command!(
     "debug.continue",
     "Debug: continue",
     "Let the stopped program run.",
-    bod::Group::at(bod::Menu::Run, 1, 2).short("Continue")
+    bod::Group::at(bod::Menu::Run, 1, 3).short("Continue")
 );
 debug_command!(
     "debug.pause",
     "Debug: pause",
     "Stop the running program where it is.",
-    bod::Group::at(bod::Menu::Run, 1, 3).short("Pause")
+    bod::Group::at(bod::Menu::Run, 1, 4).short("Pause")
 );
 debug_command!(
     "debug.step-over",
@@ -1689,13 +1695,13 @@ debug_command!(
     "debug.stop",
     "Debug: stop",
     "End the debug session.",
-    bod::Group::at(bod::Menu::Run, 1, 4).short("Stop")
+    bod::Group::at(bod::Menu::Run, 1, 5).short("Stop")
 );
 debug_command!(
     "debug.restart",
     "Debug: restart",
     "Start the session again.",
-    bod::Group::at(bod::Menu::Run, 1, 5).short("Restart")
+    bod::Group::at(bod::Menu::Run, 1, 6).short("Restart")
 );
 debug_command!(
     "debug.toggle-breakpoint",

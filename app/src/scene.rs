@@ -76,7 +76,7 @@ use std::sync::{Arc, mpsc};
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
 /// An `extensions` scene is the Extensions view with a made list, or one of its questions.
-pub static SCENES: [(&str, &str); 697] = [
+pub static SCENES: [(&str, &str); 707] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -337,6 +337,14 @@ pub static SCENES: [(&str, &str); 697] = [
     ("rundebug-stop-light", "light"),
     ("rundebug-exception-dark", "dark"),
     ("rundebug-exception-light", "light"),
+    ("rundebug-narrow-dark", "dark"),
+    ("rundebug-narrow-light", "light"),
+    ("rundebug-edit-dark", "dark"),
+    ("rundebug-edit-light", "light"),
+    ("rundebug-menu-dark", "dark"),
+    ("rundebug-menu-light", "light"),
+    ("rundebug-hover-dark", "dark"),
+    ("rundebug-hover-light", "light"),
     ("terminal-tile-dark", "dark"),
     ("extensions-list-dark", "dark"),
     ("extensions-available-dark", "dark"),
@@ -689,6 +697,8 @@ pub static SCENES: [(&str, &str); 697] = [
     ("card-selection-dark", "dark"),
     ("card-view-dark", "dark"),
     ("card-go-dark", "dark"),
+    ("card-run-dark", "dark"),
+    ("card-run-light", "light"),
     ("card-agents-dark", "dark"),
     ("card-window-dark", "dark"),
     ("card-help-dark", "dark"),

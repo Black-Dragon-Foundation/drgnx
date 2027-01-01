@@ -243,6 +243,7 @@ fn group_at(scene: &str) -> Option<usize> {
         "selection",
         "view",
         "go",
+        "run",
         "agents",
         "window",
         "help",

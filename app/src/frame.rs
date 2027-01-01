@@ -1774,10 +1774,13 @@ impl App {
                     self.mark_places(false);
                 }
                 let over = self.pointer.filter(|(os, _)| *os == ev.window);
+                // the text moves under the pointer: the card of a value there goes
+                let ended = self.rest_card_ends(ev.window);
                 let got = match over.and_then(|(_, at)| self.term_scroll(ev.window, at, &s)) {
                     Some(got) => got,
                     None => self.scroll(ev.window, &s),
                 };
+                let got = if got == Changed::Nothing { ended } else { got };
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::PointerLeave(_) => {

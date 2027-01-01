@@ -4,6 +4,8 @@
 use std::ops::Range;
 
 use kvardi::Lp;
+
+use crate::LpRect;
 use mot::Token;
 use skjal::How;
 use skra::Made;
@@ -82,13 +84,13 @@ impl Documents {
         Some(f(st.docs.get(st.view(p.n).ok()?.doc).ok()?.buffer()))
     }
 
-    /// The view whose text is under AT of window WINDOW, the name there, and the version of the text: none beside a
-    /// name.
+    /// The view whose text is under AT of window WINDOW, the name there, the version of the text, and the row that the
+    /// name stands in (from the name's side of the pointer): none beside a name.
     pub fn name_under(
         &mut self,
         window: u64,
         (x, y): (Lp, Lp),
-    ) -> Option<(Obj<ViewModel>, String, u64)> {
+    ) -> Option<(Obj<ViewModel>, String, u64, LpRect)> {
         let (_, v) = self.view_under(window, (x, y))?;
         let seen = self.text.panes.get(&v.key())?.seen?;
         let x = Lp(x.0 - HALF_LETTER);
@@ -100,7 +102,10 @@ impl Documents {
             let char = t.map.to_buffer(t.buf, point);
             name_at(t.buf, char).map(|name| (name, t.buf.local_version()))
         })??;
-        Some((v, name, version))
+        let row = ((y.0 - seen.y + seen.up) / seen.line_h.max(1.0)).floor();
+        let top = seen.y - seen.up + row * seen.line_h;
+        let line = LpRect::new(x, Lp(top), Lp(1.0), Lp(seen.line_h));
+        Some((v, name, version, line))
     }
 
     /// Where the main cursor of view V is.

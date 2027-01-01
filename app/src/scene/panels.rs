@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kvardi::Lp;
 use mot::Theme;
 use serde_json::json;
 use smidja::{Region, Vis};
@@ -13,6 +14,7 @@ use super::WINDOW;
 use super::made::{ROOT, ready};
 use crate::debug::DebugMsg;
 use crate::frame::App;
+use crate::menus::Ask;
 use crate::scm::ScmMsg;
 use crate::terminal::TermMsg;
 
@@ -32,7 +34,7 @@ pub(super) fn draw(
     if name.starts_with("scm") {
         source_control(app, name)?;
     } else if name.starts_with("rundebug") {
-        run_and_debug(app, name)?;
+        run_and_debug(b, app, theme, name)?;
     } else {
         terminal(b, app, theme)?;
     }
@@ -144,7 +146,12 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
     Ok(())
 }
 
-fn run_and_debug(app: &mut App, name: &str) -> villa::Result<()> {
+fn run_and_debug(
+    b: &saman::Blocking,
+    app: &mut App,
+    theme: &Theme,
+    name: &str,
+) -> villa::Result<()> {
     left_only(app)?;
     app.open_debugger(Some(PathBuf::from(ROOT)));
     app.go_to_view(WINDOW, crate::debug::DOC, false)?;
@@ -166,13 +173,22 @@ fn run_and_debug(app: &mut App, name: &str) -> villa::Result<()> {
             },
         }],
         "watches": ["body.mass"],
-        "breakpoints": [{"path": file, "points": [
-            {"id": 1, "line": 5, "enabled": true, "condition": "step > 100"},
-            {"id": 2, "line": 7, "enabled": true, "log": "error {error}"},
-        ]}],
-        "functions": [{"name": "orbit::reset"}],
-        "filters": [{"adapter": "lldb", "filter": "rust_panic", "label": "Rust: on panic", "on": true}],
+        "breakpoints": [{"path": file, "points": breakpoints()}],
+        "functions": [{"name": "orbit::reset", "condition": "step > 100"}],
+        "filters": [{"adapter": "lldb", "filter": "rust_panic", "label": "Rust: on panic", "on": true,
+            "takes_condition": true, "condition": "error > 0.5"}],
     });
+    // two sessions with long names, the second one attached to a program
+    if name.starts_with("rundebug-narrow") {
+        let second = json!({"id": "s2", "name": "Serve the orbit API on the port of the staging machine",
+            "state": "running", "adapter": "debugpy", "attach": true});
+        let sessions = state["sessions"].as_array_mut();
+        sessions
+            .into_iter()
+            .for_each(|all| all.push(second.clone()));
+        state["sessions"][0]["name"] =
+            json!("Solve the three body problem with the slow integrator");
+    }
     // a raised exception, a second thread, library frames and a stack that goes on
     if name.starts_with("rundebug-exception") {
         let stop = &mut state["sessions"][0]["stop"];
@@ -199,10 +215,172 @@ fn run_and_debug(app: &mut App, name: &str) -> villa::Result<()> {
         got: Ok(got),
     };
     app.debug_told(Path::new(ROOT), &told);
+    // a breakpoint that the adapter did not take, and one that stops the program when a value changes
+    let mut points = breakpoints();
+    points[3]["verified"] = json!(false);
+    points[3]["message"] = json!("No code on this line");
+    let answer = json!({"path": file, "breakpoints": points});
+    app.debug_told(Path::new(ROOT), &DebugMsg::Done(Ok(answer)));
+    let got = serde_json::from_value(json!({"session": "s1", "breakpoints": [
+        {"data_id": "1", "description": "body.mass"},
+    ]}))
+    .map_err(bad)?;
+    app.debug_told(Path::new(ROOT), &DebugMsg::Data(Ok(got)));
+    if name.starts_with("rundebug-narrow") {
+        let why = "The debug adapter did not answer in 60 seconds.";
+        let kind = villa::Error::unavailable(why).kind();
+        app.debug_told(
+            Path::new(ROOT),
+            &DebugMsg::Done(Err((kind, why.to_owned()))),
+        );
+        app.intent(WINDOW, |d, w| {
+            // the workbench makes it the smallest width that a dock has
+            d.resize(w, Region::Left, 0, smidja::Origin::User)
+        })
+        .map_err(|why| villa::Error::refused(why.to_string()))?;
+    }
+    if name.starts_with("rundebug-edit") {
+        app.breakpoint_at(WINDOW, Path::new(&file), 5, "debug.breakpoint-condition")?;
+    }
     // a turn of the run loop does this; a picture has none
     app.sync_marks();
     app.sync_exception_line();
+    if name.starts_with("rundebug-menu") {
+        show(b, app, theme)?;
+        let at = words_at(app, "step")?;
+        app.run_menu(b, WINDOW, Ask::At(at));
+    }
+    if name.starts_with("rundebug-hover") {
+        show(b, app, theme)?;
+        let (at, _) = name_in_text(app)?;
+        if !app.debug_hover_card(b, WINDOW, at, "Body { mass: 5.97e24, radius: 6371 }") {
+            return Err(villa::Error::internal("The scene's name has no card."));
+        }
+    }
     Ok(())
+}
+
+/// The breakpoints of the file that shows: with a condition, a message, turned off, and plain.
+fn breakpoints() -> serde_json::Value {
+    json!([
+        {"id": 1, "line": 5, "enabled": true, "condition": "step > 100 && body.mass > 5.0e24 && error < 0.001"},
+        {"id": 2, "line": 7, "enabled": true, "log": "error {error}"},
+        {"id": 3, "line": 9, "enabled": false},
+        {"id": 4, "line": 11, "enabled": true},
+    ])
+}
+
+fn show(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
+    for _ in 0..2 {
+        app.sync_chrome();
+        app.scene_frame(b, WINDOW, theme)?;
+    }
+    Ok(())
+}
+
+/// The middle of the first block of the window whose text is WORDS.
+fn words_at(app: &mut App, words: &str) -> villa::Result<(Lp, Lp)> {
+    let documents = app.docs.documents();
+    let roots: Vec<_> = documents
+        .instances()
+        .into_iter()
+        .filter_map(|i| documents.root(i))
+        .collect();
+    let docs = app.docs.docs();
+    let mut boxes = roots.into_iter().flat_map(|root| docs.boxes(root));
+    let found = boxes.find(|x| x.text == words);
+    let r = found
+        .ok_or_else(|| villa::Error::internal("The scene has no such row."))?
+        .rect;
+    Ok((Lp(r.x.0 + r.w.0 / 2.0), Lp(r.y.0 + r.h.0 / 2.0)))
+}
+
+/// A place over a name of the file that shows, and the name.
+fn name_in_text(app: &mut App) -> villa::Result<((Lp, Lp), String)> {
+    for y in (120u16..700).step_by(5) {
+        for x in (320u16..1100).step_by(6) {
+            let at = (Lp(f32::from(x)), Lp(f32::from(y)));
+            let under = app.docs.documents().name_under(WINDOW, at);
+            if let Some((_, name, _, _)) = under
+                && name.len() >= 4
+            {
+                return Ok((at, name));
+            }
+        }
+    }
+    Err(villa::Error::internal(
+        "The scene's file has no name to rest on.",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: unit
+
+    use lykill::KeyEvent;
+    use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent};
+
+    use super::*;
+    use crate::scene::made;
+
+    // Proves: the card of a value comes only after the pointer rested, a key, a press and a scroll end it, and it does
+    // not lie over the name that it is of.
+    #[test]
+    fn the_card_of_a_resting_pointer_comes_late_ends_at_once_and_leaves_the_name_free() {
+        saman::entry(|b| {
+            let theme = crate::scene::theme_named("dark").unwrap();
+            let mut app = App::new(b).unwrap();
+            app.add_window(WINDOW, (1440, 900), 120);
+            made::state(b, &mut app, "file").unwrap();
+            draw(b, &mut app, &theme, "rundebug-stop-dark").unwrap();
+            let (at, name) = name_in_text(&mut app).unwrap();
+            let pointer = |state: u32, button: u32| PointerEv {
+                x: f64::from(at.0.0),
+                y: f64::from(at.1.0),
+                button,
+                state,
+            };
+            let step = |app: &mut App, event: ShellEvent| {
+                app.step(Record::new(event, WINDOW, 0)).unwrap();
+            };
+            step(&mut app, ShellEvent::PointerMotion(pointer(0, 0)));
+            assert_eq!(app.debug_rests_on(WINDOW), Some(name.clone()));
+            assert!(!app.resting_card(WINDOW), "the card came before the rest");
+
+            let card = |app: &mut App| {
+                assert!(app.debug_hover_card(b, WINDOW, at, "128"));
+                show(b, app, &theme).unwrap();
+                assert!(app.resting_card(WINDOW));
+            };
+            card(&mut app);
+            let under = app.docs.documents().name_under(WINDOW, at);
+            assert_eq!(
+                under.map(|u| u.1),
+                Some(name.clone()),
+                "the card covers the name"
+            );
+
+            app.pick_key(b, WINDOW, KeyEvent::ch('a'));
+            assert!(!app.resting_card(WINDOW), "a key left the card");
+
+            card(&mut app);
+            step(
+                &mut app,
+                ShellEvent::Button(pointer(NHSHELL_BUTTON_PRESSED, 0x110)),
+            );
+            step(&mut app, ShellEvent::Button(pointer(0, 0x110)));
+            assert!(!app.resting_card(WINDOW), "a press left the card");
+
+            card(&mut app);
+            let scroll = ScrollEv {
+                dy: 40.0,
+                ..ScrollEv::default()
+            };
+            step(&mut app, ShellEvent::Scroll(scroll));
+            assert!(!app.resting_card(WINDOW), "a scroll left the card");
+        })
+        .unwrap();
+    }
 }
 
 /// A terminal opens below the files, with what a test run printed.
