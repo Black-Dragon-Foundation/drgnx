@@ -87,7 +87,7 @@ safn = { clean = true, state = true }
 spegill = { clean = true, state = true }
 las = { clean = true, state = true }
 kanna = { clean = true, state = true, lean = true }
-dromi = { clean = true, state = true }
+dromi = { platform = true, clean = true, state = true }
 bok = { clean = true, state = true }
 muninn = { clean = true, state = true }
 skynja = { clean = true, state = true }

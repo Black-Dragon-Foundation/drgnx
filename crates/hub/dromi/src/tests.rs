@@ -1754,7 +1754,7 @@ fn a_cli_writes_its_home_root_and_the_next_session_does_not_see_it() {
             "--dev",
             "/dev",
             "--proc",
-            "/proc",
+            crate::platform::PROC,
         ]
         .map(String::from)
         .to_vec();
