@@ -286,11 +286,11 @@ impl App {
             }
             ("debug.set-row", Some(row)) if row.kind == "var" => {
                 let session = self.debug_session(os)?;
-                let Some(d) = self.debugger.get(&root) else {
+                let Some(d) = self.debugger.get_mut(&root) else {
                     return Ok(Changed::Nothing);
                 };
                 let epoch = d.at.as_ref().map(|a| a.1);
-                let reference = parent_of(&rows::plan(&d.data), row.id);
+                let reference = parent_of(&d.rows(), row.id);
                 let (Some(epoch), Some(reference)) = (epoch, reference) else {
                     return Err(villa::Error::invalid("The program runs: stop it first."));
                 };
@@ -331,9 +331,9 @@ impl App {
 
     /// The field of a new value opens for the variable NAME of window OS (a scene has no click).
     pub(crate) fn debug_edit_named(&mut self, os: u64, name: &str) -> villa::Result<()> {
-        let d = self.debug_root(os).and_then(|r| self.debugger.get(&r));
+        let d = self.debug_root(os).and_then(|r| self.debugger.get_mut(&r));
         let row = d.and_then(|d| {
-            let mut rows = rows::plan(&d.data).into_iter();
+            let mut rows = d.rows().into_iter();
             rows.find(|r| r.kind == "var" && r.name == name)
         });
         let row = row.ok_or_else(|| villa::Error::invalid("No such variable shows."))?;

@@ -410,6 +410,7 @@ impl App {
             .with_flag("selection", free && selection)
             .with_flag("clipboard", free && clipboard)
             .with_flag("terminal", free && terminal)
+            .with_flag("debugView", free && self.debug_has_keys(os))
             // F10 opens the File menu, and steps over while a program is debugged
             .with_flag("debugging", free && self.debugging(os))
             .with_flag("clipboardEdit", free && edit)
@@ -537,7 +538,11 @@ impl App {
             if self.projects.at == Some(os) {
                 return self.close_projects(os);
             }
-            if self.end_yank(os) || self.explorer_end_filter(os) || self.leave_strip(os) {
+            if self.end_yank(os)
+                || self.explorer_end_filter(os)
+                || self.debug_end_filter(os)
+                || self.leave_strip(os)
+            {
                 return self.all_dirty();
             }
         }

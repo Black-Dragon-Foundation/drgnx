@@ -88,6 +88,13 @@ what they refer to. A `+` marks a new object and a `*` a changed one since the l
 With no session, "Recorded Runs" lists the runs of the project. A press shows the stops of a run; a press on a stop
 shows its call stack and variables as they were. The pin keeps a run.
 
+## Filter the view
+
+The magnifier in the title of Run and Debug, or `Ctrl+F` while the view has the keys, opens a field. It narrows the
+rows that are loaded to those whose name, value, condition or console line holds the word; large and small letters are
+the same. A row stays with all that it is in, a closed one that holds a hit shows open, and the number counts the rows
+with the word. `Down` goes to the first row. `Esc` takes the filter away, and what you had open stays as it was.
+
 ## Wait for another breakpoint
 
 The pencil of a breakpoint has "Waits for" as its last field. A breakpoint that waits stops only after the program

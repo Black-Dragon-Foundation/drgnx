@@ -166,6 +166,8 @@ pub struct Data {
     pub run_stops: Option<(String, Vec<Value>)>,
     /// A start that waits for an answer: the rows are its choices.
     pub asking: Option<Ask>,
+    /// The filter looks: all that is loaded shows open, whatever the user closed.
+    pub wide: bool,
 }
 
 impl Data {
@@ -231,7 +233,7 @@ pub(super) fn row(kind: &str, key: impl Hash, name: &str) -> DebugRow {
 fn section(data: &Data, out: &mut Vec<DebugRow>, key: &str, title: &str) -> bool {
     let mut r = row("section", key, title);
     r.path = key.to_owned();
-    r.open = !data.folded.contains(key);
+    r.open = data.wide || !data.folded.contains(key);
     let open = r.open;
     out.push(r);
     open
@@ -260,7 +262,8 @@ fn variables(data: &Data, out: &mut Vec<DebugRow>, under: u64, list: &[DebugChil
         r.num = child.reference.unwrap_or(0);
         r.memory = child.memory.clone().unwrap_or_default();
         r.more = r.num > 0 && depth < DEPTH;
-        r.open = r.more && data.open.contains(&r.num);
+        let loaded = data.wide && data.children.contains_key(&r.num);
+        r.open = r.more && (loaded || data.open.contains(&r.num));
         let (id, open, num) = (r.id, r.open, r.num);
         out.push(r);
         if open && let Some(inner) = data.children.get(&num) {
@@ -405,9 +408,10 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             r.more = true;
             // an expensive scope opens when the user asks for it, the others are closed by the user
             r.open = if scope.expensive {
-                data.open.contains(&scope.reference)
+                let loaded = data.wide && data.children.contains_key(&scope.reference);
+                loaded || data.open.contains(&scope.reference)
             } else {
-                !data.folded.contains(&scope.name)
+                data.wide || !data.folded.contains(&scope.name)
             };
             r.path = scope.name.clone();
             let (id, open) = (r.id, r.open);
@@ -438,7 +442,8 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             };
             r.path = reference.to_string();
             r.more = true;
-            r.open = data.open.contains(&reference);
+            let loaded = data.wide && data.children.contains_key(&reference);
+            r.open = loaded || data.open.contains(&reference);
             let (id, open) = (r.id, r.open);
             out.push(r);
             if open && let Some(inner) = data.children.get(&reference) {
@@ -465,7 +470,7 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             r.memory = f.instruction.clone().unwrap_or_default();
             frames.push(r);
         }
-        out.extend(super::stop::stack(stop, frames, &data.folded));
+        out.extend(super::stop::stack(stop, frames, &data.folded, data.wide));
     }
     if section(data, &mut out, "breakpoints", "Breakpoints") {
         for (i, f) in data.filters.iter().enumerate() {

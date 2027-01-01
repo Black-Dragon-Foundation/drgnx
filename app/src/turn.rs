@@ -151,6 +151,7 @@ impl App {
             | self.sync_cards()
             | self.sync_find()
             | self.sync_marks()
+            | self.sync_debug_filter()
             | self.sync_inline_values()
             | self.sync_exception_line()
         {

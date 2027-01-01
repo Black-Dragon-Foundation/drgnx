@@ -849,6 +849,11 @@ command = "debug.focus"
 keys = "ctrl+shift+d"
 
 [[bind]]
+command = "debug.filter"
+keys = "ctrl+f"
+when = "debugView"
+
+[[bind]]
 command = "debug.continue"
 keys = "f5"
 

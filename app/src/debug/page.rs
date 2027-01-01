@@ -341,10 +341,11 @@ impl mynd::Present for DebugRow {
 }
 
 /// The title and, with a session, its toolbar on a row of its own: beside the title the buttons have no room.
-fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
+fn head(ui: &mut mynd::Ui, h: Obj<Head>, filter: State<String>) {
     ui.view_head(move |ui| {
         ui.view_title(|_| "Run and Debug".to_owned());
         ui.spacer();
+        ui.icon_button(mynd::Icon("search"), "Filter the view", "debug.filter");
         ui.icon_button(
             mynd::Icon("file-cog"),
             "Open launch.json",
@@ -409,6 +410,30 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
         },
     );
     ui.when(
+        move |r| h.get(r).filtering,
+        move |ui| {
+            ui.column(move |ui| {
+                ui.field_box(move |ui| {
+                    ui.icon(|_| mynd::Icon("search"))
+                        .width(Lp(size::CHEVRON))
+                        .colour(T::Subtle);
+                    // the list of the view is the one that the field drives
+                    ui.input(filter)
+                        .hint("Filter")
+                        .label("Filter")
+                        .tag("debug-filter")
+                        .group(DOC)
+                        .plain()
+                        .width(mynd::Size::Fill(1.0));
+                    ui.text(move |r| h.get(r).hits)
+                        .style(mynd::Style::Small)
+                        .colour(T::Subtle);
+                });
+            })
+            .pad(Pad::xy(size::S2, 0.0));
+        },
+    );
+    ui.when(
         move |r| !h.get(r).error.is_empty(),
         move |ui| {
             ui.column(move |ui| {
@@ -458,6 +483,7 @@ pub(super) struct Fields {
     pub hit: State<String>,
     pub function: State<String>,
     pub answer: State<String>,
+    pub filter: State<String>,
     /// The field of a change, and the words over it.
     pub set: State<String>,
     pub set_head: Obj<super::value::SetHead>,
@@ -563,7 +589,7 @@ pub(super) fn install(
     docs.present::<DebugRow>();
     docs.register(name, move |ui, _| {
         ui.column(move |ui| {
-            head(ui, h);
+            head(ui, h, fields.filter);
             ui.when(
                 move |r| !h.get(r).ask.is_empty(),
                 move |ui| asking(ui, h, fields),

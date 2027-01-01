@@ -57,7 +57,7 @@ fn library(path: &str) -> bool {
 }
 
 /// Two or more library frames in a row are one row, which opens them. The first frame and the shown one stand.
-fn folded_libraries(frames: Vec<DebugRow>, open: &BTreeSet<String>) -> Vec<DebugRow> {
+fn folded_libraries(frames: Vec<DebugRow>, open: &BTreeSet<String>, wide: bool) -> Vec<DebugRow> {
     let close = |run: &mut Vec<DebugRow>, out: &mut Vec<DebugRow>| {
         if run.len() < 2 {
             out.append(run);
@@ -66,7 +66,7 @@ fn folded_libraries(frames: Vec<DebugRow>, open: &BTreeSet<String>) -> Vec<Debug
         let key = format!("libraries-{}", run[0].num);
         let name = format!("{} frames of libraries", run.len());
         let mut r = row("lib", &key, &name);
-        r.open = open.contains(&key);
+        r.open = wide || open.contains(&key);
         r.path = key;
         let shown = r.open;
         out.push(r);
@@ -95,9 +95,10 @@ pub(super) fn stack(
     stop: &DebugStop,
     frames: Vec<DebugRow>,
     open: &BTreeSet<String>,
+    wide: bool,
 ) -> Vec<DebugRow> {
     let held = frames.len();
-    let mut frames = folded_libraries(frames, open);
+    let mut frames = folded_libraries(frames, open, wide);
     let total = stop.total_frames.and_then(|t| usize::try_from(t).ok());
     if total.is_some_and(|t| t > held) && held < FRAMES_MOST {
         let mut r = row("more", "frames", "Show more frames");
@@ -217,7 +218,7 @@ mod tests {
             frame(5, "/x/site-packages/d.py"),
         ];
         let kinds = |open: &BTreeSet<String>| -> Vec<String> {
-            let rows = folded_libraries(frames.clone(), open);
+            let rows = folded_libraries(frames.clone(), open, false);
             rows.into_iter().map(|r| r.kind).collect()
         };
         assert_eq!(kinds(&BTreeSet::new()), ["frame", "lib", "frame", "frame"]);

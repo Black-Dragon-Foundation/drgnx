@@ -3,6 +3,7 @@
 //! writer ([`App::debug_told`]), and makes the rows of it. It asks again when the hub's event says that a session or
 //! a file's breakpoints changed.
 
+mod filter;
 mod follow;
 mod inline;
 mod marks;
@@ -147,6 +148,10 @@ tafl::model! {
         pub after_choices: String,
         /// The value that is picked there; empty: no other breakpoint.
         pub after: String,
+        /// The filter's field shows.
+        pub filtering: bool,
+        /// How many rows hold the filter's word; empty while it has none.
+        pub hits: String,
         /// What a start asks now: `trust`, `text`, `pick`, `process` or `secret`; empty: nothing.
         pub ask: String,
         pub ask_title: String,
@@ -183,6 +188,11 @@ pub(crate) struct Debugger {
     /// What the fields hold for "Waits for", and its choices (`waits.rs`).
     after: Option<u64>,
     after_choices: Vec<(String, String)>,
+    /// The filter (`filter.rs`): whether its field shows, the field, and the word that the rows are narrowed to.
+    filtering: bool,
+    filter: State<String>,
+    word: String,
+    hits: usize,
     /// The next start runs without debugging.
     quiet: bool,
     /// The name under the pointer that waits to be looked at (`hover.rs`).
@@ -203,6 +213,19 @@ enum Configs {
 }
 
 impl Debugger {
+    /// The rows as the view shows them now: all of them, or those that the filter leaves.
+    fn rows(&mut self) -> Vec<DebugRow> {
+        if self.word.is_empty() {
+            return rows::plan(&self.data);
+        }
+        self.data.wide = true;
+        let all = rows::plan(&self.data);
+        self.data.wide = false;
+        let (rows, hits) = filter::narrowed(all, &self.word);
+        self.hits = hits;
+        rows
+    }
+
     fn params(&self, mut more: Value) -> Value {
         more["root"] = Value::String(path_text::encode(&self.root));
         more
@@ -256,6 +279,11 @@ impl Debugger {
                 _ => String::new(),
             },
             after: self.after.map(|id| id.to_string()).unwrap_or_default(),
+            filtering: self.filtering,
+            hits: match self.word.is_empty() {
+                true => String::new(),
+                false => self.hits.to_string(),
+            },
         }
     }
 }
@@ -303,6 +331,7 @@ impl App {
         let hit = e.durable(slab, String::new());
         let function = e.durable(slab, String::new());
         let answer = e.durable(slab, String::new());
+        let filter = e.durable(slab, String::new());
         let list = e.list::<DebugRow>();
         let head = e.write(Origin::Model, |w| w.insert(Head::default()));
         let set = e.durable(slab, String::new());
@@ -329,6 +358,10 @@ impl App {
             new_at: None,
             after: None,
             after_choices: Vec::new(),
+            filtering: false,
+            filter,
+            word: String::new(),
+            hits: 0,
             quiet: false,
             rest: None,
             values: value::Panel::new(set_head, set),
@@ -372,6 +405,7 @@ impl App {
                         hit: d.hit,
                         function: d.function,
                         answer: d.answer,
+                        filter: d.filter,
                         set: d.values.text,
                         set_head: d.values.head,
                     };
@@ -819,8 +853,8 @@ impl App {
         let Some(d) = self.debugger.get_mut(root) else {
             return;
         };
+        let mut want = d.rows();
         let head = d.head_now();
-        let mut want = rows::plan(&d.data);
         d.values.mark(&d.data, &mut want);
         let (set_head, words) = (d.values.head, d.values.words());
         let held: std::collections::HashMap<u64, Obj<DebugRow>> = d.shown.iter().copied().collect();
@@ -1091,6 +1125,7 @@ impl App {
             "debug.focus" => {
                 self.go_to_view(os, DOC, true)?;
             }
+            "debug.filter" => self.debug_filter(os)?,
             "debug.start" => self.debug_start(os, None)?,
             // F5 starts the program when none is debugged
             "debug.continue" if !self.debugging(os) => self.debug_start(os, None)?,
@@ -1250,9 +1285,10 @@ impl App {
     pub(crate) fn debug_press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
         // the row under the press, made again from what the view holds
         let row = arg.and_then(|a| {
-            let d = self.root_at(os).and_then(|r| self.debugger.get(r))?;
+            let root = self.debug_root(os)?;
+            let d = self.debugger.get_mut(&root)?;
             let id = d.shown.iter().find(|(_, o)| o.erase() == a)?.0;
-            rows::plan(&d.data).into_iter().find(|r| r.id == id)
+            d.rows().into_iter().find(|r| r.id == id)
         });
         let done = match (id, row) {
             (id, row) if value::mine(id) => self.value_command(os, id, row),
@@ -1405,6 +1441,11 @@ impl App {
         let Some(d) = self.debugger.get_mut(&root) else {
             return Ok(Changed::Nothing);
         };
+        // while the filter looks, what it opened stays as the user left it
+        let folds = matches!(row.kind.as_str(), "section" | "scope" | "var" | "lib");
+        if !d.word.is_empty() && folds && row.open {
+            return Ok(Changed::Nothing);
+        }
         match row.kind.as_str() {
             "section" => {
                 if !d.data.folded.remove(&row.path) {
@@ -1641,6 +1682,11 @@ debug_command!(
     "debug.function-add",
     "Debug: break on a function",
     "Stop where the typed function is called."
+);
+debug_command!(
+    "debug.filter",
+    "Debug: filter the view",
+    "Show a field that narrows Run and Debug to the rows that hold the typed word, or take it away."
 );
 debug_command!(
     key

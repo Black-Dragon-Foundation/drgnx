@@ -737,6 +737,11 @@ command = "debug.focus"
 keys = "C-x C-a C-v"
 
 [[bind]]
+command = "debug.filter"
+keys = "C-s"
+when = "debugView"
+
+[[bind]]
 command = "debug.continue"
 keys = "C-x C-a C-r"
 
