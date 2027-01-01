@@ -245,6 +245,12 @@ impl BlockRef<'_> {
         self.mods(|m| m.rest_dot = true)
     }
 
+    /// An icon button that keeps its room and does not show until the pointer is on it or on what holds it, or the
+    /// keys are on it (the close button of a tab that does not show).
+    pub fn rest_hidden(&mut self) -> &mut Self {
+        self.mods(|m| m.rest_hidden = true)
+    }
+
     /// The block does nothing now: what it holds is drawn disabled and a click runs nothing.
     pub fn disabled(&mut self) -> &mut Self {
         self.mods(|m| m.disabled = true)

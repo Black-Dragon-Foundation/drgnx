@@ -78,6 +78,7 @@ impl App {
         match id {
             "agent.focus" => self.show_agents(os)?,
             "agent.close-drawer" => return Ok(self.close_agents_drawer(os)),
+            "agent.toggle" => self.toggle_agents(os)?,
             "agent.new" => self.open_start(os)?,
             "agent.start" => self.start_agent(os)?,
             "agent.pick-agent" => self.pick_start(os, Chooses::Agent)?,
@@ -393,6 +394,32 @@ impl App {
             v.turn_to(Side::List);
         }
         self.docs.documents().want_list(os, &list::panel(os));
+        Ok(())
+    }
+
+    /// `agent.toggle`: the panel of window OS hides or shows, and its agents go on either way. A narrow window opens
+    /// and closes it as a drawer.
+    pub(super) fn toggle_agents(&mut self, os: u64) -> villa::Result<()> {
+        if self.project_at(os).is_none() {
+            return Err(invalid("No project is open: there are no agents."));
+        }
+        let mut drawer = false;
+        self.intent(os, |d, w| {
+            if d.side_overlay(w) == Some(Region::Right) {
+                return d.dismiss(w, None, Origin::User).map(|_| ());
+            }
+            drawer = d
+                .fold(w)
+                .is_some_and(|f| f.right == smidja::SideFold::Folded);
+            if !drawer {
+                d.side(w, Region::Right, Vis::Toggle, Origin::User)?;
+            }
+            Ok(())
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        if drawer {
+            return self.show_agents(os);
+        }
         Ok(())
     }
 
@@ -1052,6 +1079,13 @@ agent_command!(
     "Show the agents of this project and give their list the keys. In a narrow window they come in a drawer over the file.",
     Palette,
     bod::Group::at(bod::Menu::Agents, 1, 1)
+);
+agent_command!(
+    "agent.toggle",
+    "Show or hide the agents panel",
+    "Hide the panel of the agents, or show it. The agents go on, and what you typed there stays.",
+    Palette,
+    bod::Group::at(bod::Menu::View, 1, 11)
 );
 agent_command!(
     "agent.close-drawer",

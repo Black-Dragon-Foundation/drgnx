@@ -333,6 +333,11 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.rest_dot();
                 }
             }
+            "rest_hidden" => {
+                if truthy(&v) {
+                    b.rest_hidden();
+                }
+            }
             "ring_width" => {
                 b.ring_width(num(&v).ok_or_else(|| err("`ring_width` is a number"))? as f32);
             }

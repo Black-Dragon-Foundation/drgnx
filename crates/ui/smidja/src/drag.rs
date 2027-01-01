@@ -5,8 +5,8 @@
 //! `smidja` draws nothing and finds nothing under a pointer: the caller says what is there. [`Over`] is what the
 //! window's documents found at the pointer (the group, the tab, the part of the window) and [`Cards`] is where the
 //! cards are (device px from the OS window's top-left). A tab drag starts once the pointer moved [`crate::Defaults::drag_px`] logical
-//! px from the press (less is a click).  Its zone is the group card under the pointer (its right or bottom quarter: a
-//! new group on that side), the bottom panel's card, or, outside the window, a new OS window.  A divider is the gap
+//! px from the press (less is a click).  Its zone is the group card under the pointer (the quarter at one of its four
+//! edges: a new group on that side), the bottom panel's card, or, outside the window, a new OS window.  A divider is the gap
 //! beside a side region's card or between two parts of a split; dragging it resizes live, at most one resize handed on
 //! per frame ([`Drag::take_live`], which the caller calls once per frame).
 
@@ -109,6 +109,8 @@ impl DropCommand {
                         sym("new-group"),
                         int(g.0),
                         sym(match side {
+                            Side::Left => "left",
+                            Side::Up => "up",
                             Side::Right => "right",
                             Side::Down => "down",
                         }),
@@ -276,8 +278,17 @@ impl Drag {
     }
 
     /// A tab drag's drop zone at the pointer (OVER is what is there) and the rect it lights (none outside the window).
-    pub fn zone(&self, cards: &Cards, over: &Over) -> Option<(MoveTarget, Option<Rect>)> {
-        if !matches!(self.what, What::Tab(_)) || !self.started {
+    /// A zone is one whose drop [`Draft::may_move`] takes.
+    pub fn zone(
+        &self,
+        wb: &Draft,
+        cards: &Cards,
+        over: &Over,
+    ) -> Option<(MoveTarget, Option<Rect>)> {
+        let What::Tab(t) = self.what else {
+            return None;
+        };
+        if !self.started {
             return None;
         }
         let (x, y) = self.at;
@@ -286,28 +297,66 @@ impl Drag {
         }
         match (over.zone, over.group) {
             (Zone::Region(Region::Bottom), _) => {
+                wb.may_move(t, MoveTarget::Bottom).ok()?;
                 let r = region_card(cards, Region::Bottom)?;
                 Some((MoveTarget::Bottom, Some(r)))
             }
             (Zone::Group, Some(g)) => {
                 let r = cards.rect(CardId::Group(g))?;
-                Some(if x >= r.x + r.w - r.w / 4 {
-                    let half = Rect {
-                        x: r.x + r.w / 2,
-                        w: r.w - r.w / 2,
-                        ..r
+                let into = || {
+                    wb.may_move(t, MoveTarget::Group(g)).ok()?;
+                    Some((MoveTarget::Group(g), Some(r)))
+                };
+                // the strip of the tabs takes the tab into the tile: no edge is there
+                let strip = match wb.groups.get(&g) {
+                    Some(group) if !group.tabs.is_empty() => {
+                        px(wb.defaults.tab_strip as f32, cards.scale)
+                    }
+                    _ => 0,
+                };
+                let (top, high) = (r.y + strip, r.h - strip);
+                if y < top {
+                    return into();
+                }
+                // the edge whose quarter the pointer is in; in a corner the nearer one, as a part of that quarter
+                let edge = [
+                    (Side::Right, r.x + r.w - x, r.w / 4),
+                    (Side::Down, r.y + r.h - y, high / 4),
+                    (Side::Left, x - r.x, r.w / 4),
+                    (Side::Up, y - top, high / 4),
+                ]
+                .into_iter()
+                .filter(|(_, from, quarter)| from <= quarter)
+                .min_by_key(|(_, from, quarter)| {
+                    i64::from(*from) * 1000 / i64::from((*quarter).max(1))
+                });
+                let Some((side, ..)) = edge else {
+                    return into();
+                };
+                if wb.may_move(t, MoveTarget::NewGroup(g, side)).is_err() {
+                    // on its own tile a refused edge gets no mark; on another the tab can still go into it
+                    return if wb.group_of(t) == Some(g) {
+                        None
+                    } else {
+                        into()
                     };
-                    (MoveTarget::NewGroup(g, Side::Right), Some(half))
-                } else if y >= r.y + r.h - r.h / 4 {
-                    let half = Rect {
-                        y: r.y + r.h / 2,
-                        h: r.h - r.h / 2,
+                }
+                let (wide, low) = (r.w / 2, r.h / 2);
+                let half = match side {
+                    Side::Left => Rect { w: wide, ..r },
+                    Side::Up => Rect { h: low, ..r },
+                    Side::Right => Rect {
+                        x: r.x + wide,
+                        w: r.w - wide,
                         ..r
-                    };
-                    (MoveTarget::NewGroup(g, Side::Down), Some(half))
-                } else {
-                    (MoveTarget::Group(g), Some(r))
-                })
+                    },
+                    Side::Down => Rect {
+                        y: r.y + low,
+                        h: r.h - low,
+                        ..r
+                    },
+                };
+                Some((MoveTarget::NewGroup(g, side), Some(half)))
             }
             _ => None,
         }
@@ -329,7 +378,7 @@ impl Drag {
         }
         match self.what {
             What::Tab(t) => {
-                let (target, _) = self.zone(cards, over)?;
+                let (target, _) = self.zone(wb, cards, over)?;
                 if let MoveTarget::Group(g) = target
                     && wb.group_of(t) == Some(g)
                 {

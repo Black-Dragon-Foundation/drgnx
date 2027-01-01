@@ -12,13 +12,14 @@ the one that shows and each view's key. There is no icon bar.
 |---|---|
 | `Ctrl Shift E` (Emacs keys: `C-x d`) | the Explorer shows and gets the keys; the same key again gives them back to the text |
 | `Ctrl B` (`C-c b`), the button at the left of the status bar, or "Hide this panel" in the list | the panel shows or hides, with the view it had |
+| `Ctrl Alt B` (`C-c B`), the button at the right of the status bar | the [agents panel](agents-panel.md) shows or hides |
 
 ## Rows
 
 | What you do | What happens |
 |---|---|
 | Click a folder, or `Enter` on it | the folder opens or closes |
-| Click a file, or `Enter` on it | the file shows in the preview tab, which the next file replaces |
+| Click a file, or `Enter` on it | the file shows in the preview tab, which the next file replaces (setting `tabs.preview`) |
 | `Up`, `Down` | moves the selected row, also from a row that `Tab` stands on |
 | the wheel | scrolls the rows under the pointer |
 

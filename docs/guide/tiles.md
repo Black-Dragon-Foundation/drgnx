@@ -22,6 +22,23 @@ the Emacs profile.
 | The arrangement before | `Ctrl+K Ctrl+Z` | `C-x w u` |
 | Go to a tile by its letter | `Esc Esc`, `Ctrl+Esc` | `Esc Esc`, `C-<escape>`, `C-x w w` |
 
+A split shows the file of the tile in both parts. A tab that is not a file's text (a page, a terminal, a conversation)
+shows in one place: when it is alone in its tile, the split makes an empty tile at that side and gives it the keys. The
+next file or view opens there, and the empty tile has its **Close tile** command. An empty tile is not kept over a
+restart.
+
+## Drag a tab
+
+Drag a tab to a side of a tile: the left, the right, the top or the bottom. A mark shows the half that the new tile
+gets. Drag it to the tab strip or to the middle of a tile to put it in that tile. The only tab of a tile dragged to a side
+of its own tile makes a second tile, as a split does. A mark shows only where the drop works.
+
+## Tabs
+
+Each tab shows its close button under the pointer, and a click of the middle button closes it too. The tab that you work
+in does not change. One click in the Explorer shows a file in the preview tab, with its name in italic, which the next
+file replaces. Turn the setting `tabs.preview` off to give each file a tab of its own.
+
 ## Resize mode
 
 The arrows move the border at the right of the tile, or at its bottom. For the last tile of a row, they move the border

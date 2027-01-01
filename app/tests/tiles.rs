@@ -10,7 +10,7 @@ use lykill::{KeyCode, KeyEvent, Named};
 use skel::event::{DndEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ShellEvent};
 
 use crate::common::{self, acts, configure, draw, key, middle, turn};
-use crate::cursor::start_of;
+use crate::cursor::{keys, start_of};
 use crate::explorer::{pool, until};
 use crate::moved::views_of;
 use crate::pane::{read_done, started, until_app};
@@ -66,6 +66,108 @@ pub(crate) fn pointer(
     };
     app.step(Record::new(event, id, 0)).expect("the pointer");
     turn(app, b, id);
+}
+
+/// The middle button goes down and up on AT in window A.
+fn middle_click(app: &mut App, b: &saman::Blocking, at: (f32, f32)) {
+    for state in [NHSHELL_BUTTON_PRESSED, 0] {
+        let ev = PointerEv {
+            x: f64::from(at.0),
+            y: f64::from(at.1),
+            button: 0x112,
+            state,
+        };
+        app.step(Record::new(ShellEvent::Button(ev), A, 0))
+            .expect("the button");
+        turn(app, b, A);
+    }
+}
+
+/// Proves: a middle click on a tab closes it; a split beside a page that is alone in its tile makes an empty tile that
+/// says what it is for and takes the next file, and its button closes it.
+#[test]
+fn a_middle_click_closes_and_a_split_beside_a_page_makes_an_empty_tile() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let pool = ex.handle();
+        let hub = erindi::Hub::open_at(d.path().join("none.sock"), erindi::Opts::default(), &pool);
+        let mut app = App::open(b, &Files::in_dir(d.path()), hub, pool).expect("the app");
+        app.add_window(A, (1400, 900), 120);
+        configure(&mut app, A, (1400, 900));
+        draw(&mut app, b, A);
+        open(&mut app, b, d.path(), A, "one.txt");
+        command(&mut app, b, A, "view.keep");
+        open(&mut app, b, d.path(), A, "two.txt");
+        draw(&mut app, b, A);
+        let tab = middle(&mut app, A, "one.txt");
+        middle_click(&mut app, b, tab);
+        draw(&mut app, b, A);
+        assert!(!app.window_text(A).contains("one.txt"));
+        assert!(app.window_text(A).contains("two.txt"));
+
+        command(&mut app, b, A, "settings.open");
+        command(&mut app, b, A, "tile.split-right");
+        draw(&mut app, b, A);
+        command(&mut app, b, A, "tile.split-down");
+        draw(&mut app, b, A);
+        let says = "Open a file here, or close the tile.";
+        assert!(app.window_text(A).contains(says), "{}", app.window_text(A));
+        open(&mut app, b, d.path(), A, "three.txt");
+        draw(&mut app, b, A);
+        assert!(!app.window_text(A).contains(says));
+        assert!(app.window_text(A).contains("three.txt"));
+
+        command(&mut app, b, A, "tile.split-down");
+        draw(&mut app, b, A);
+        assert!(
+            !app.window_text(A).contains(says),
+            "a lone file shows in both"
+        );
+    })
+    .unwrap();
+}
+
+/// Proves: the agents panel hides and shows by its key, by the button of the status bar and in one window only; with
+/// the keys in it, hiding gives them to the text.
+#[test]
+fn the_agents_panel_hides_and_shows_by_key_and_by_button() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        open(&mut app, b, d.path(), A, "one.txt");
+        draw(&mut app, b, A);
+        let (all, other) = (app.cards(A).len(), app.cards(B).len());
+        command(&mut app, b, A, "agent.focus");
+        keys(&mut app, b, &["ctrl+alt+b"]);
+        draw(&mut app, b, A);
+        draw(&mut app, b, B);
+        assert_eq!(app.cards(A).len(), all - 1, "hidden");
+        assert_eq!(app.cards(B).len(), other, "the other window keeps it");
+        keys(&mut app, b, &["ctrl+home", "z"]);
+        draw(&mut app, b, A);
+        assert!(
+            app.window_text(A).contains("ztext"),
+            "the keys are in the file"
+        );
+
+        let button = app
+            .window_boxes(A)
+            .into_iter()
+            .find(|f| f.kind == "icon" && f.text == "panel-right")
+            .expect("the button of the status bar");
+        let at = (
+            button.rect.x.0 + button.rect.w.0 / 2.0,
+            button.rect.y.0 + button.rect.h.0 / 2.0,
+        );
+        for state in [NHSHELL_BUTTON_PRESSED, 0] {
+            pointer(&mut app, b, A, at, Some(state));
+        }
+        draw(&mut app, b, A);
+        assert_eq!(app.cards(A).len(), all, "shown again");
+    })
+    .unwrap();
 }
 
 /// The tab of NAME in window A is held and moved past the window's lower edge.

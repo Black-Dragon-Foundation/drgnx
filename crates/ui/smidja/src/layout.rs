@@ -13,8 +13,20 @@ use crate::model::{
 /// Where a split puts the new group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
+    Left,
+    Up,
     Right,
     Down,
+}
+
+impl Side {
+    /// How the split of a new group on this side runs.
+    fn axis(self) -> Axis {
+        match self {
+            Side::Left | Side::Right => Axis::Row,
+            Side::Up | Side::Down => Axis::Column,
+        }
+    }
 }
 
 /// A direction on screen.
@@ -111,13 +123,20 @@ impl Node {
         }
     }
 
-    /// Put `new` beside `g`: inside g's parent when it splits the same way (g's weight halved), else in a new split.
-    fn insert_beside(&mut self, g: GroupId, new: GroupId, axis: Axis) -> bool {
+    /// Put `new` on the side SIDE of `g`: inside g's parent when it splits the same way (g's weight halved), else in a
+    /// new split.
+    fn insert_beside(&mut self, g: GroupId, new: GroupId, side: Side) -> bool {
+        let axis = side.axis();
+        let before = matches!(side, Side::Left | Side::Up);
         match self {
             Node::Leaf(x) if *x == g => {
+                let mut children = vec![Node::Leaf(g), Node::Leaf(new)];
+                if before {
+                    children.reverse();
+                }
                 *self = Node::Split {
                     axis,
-                    children: vec![Node::Leaf(g), Node::Leaf(new)],
+                    children,
                     weights: vec![0.5, 0.5],
                 };
                 true
@@ -133,11 +152,12 @@ impl Node {
                 {
                     let half = weights[i] / 2.0;
                     weights[i] = half;
-                    weights.insert(i + 1, half);
-                    children.insert(i + 1, Node::Leaf(new));
+                    let at = if before { i } else { i + 1 };
+                    weights.insert(at, half);
+                    children.insert(at, Node::Leaf(new));
                     return true;
                 }
-                children.iter_mut().any(|c| c.insert_beside(g, new, axis))
+                children.iter_mut().any(|c| c.insert_beside(g, new, side))
             }
         }
     }
@@ -630,7 +650,7 @@ impl Draft {
     fn check_split(&self, wi: usize, g: GroupId, side: Side) -> Result<(), Refusal> {
         let d = &self.defaults;
         if self.windows[wi].center.tree.leaves().len() >= d.max_groups {
-            return refuse(format!("a window holds at most {} groups", d.max_groups));
+            return refuse(format!("a window holds at most {} tiles", d.max_groups));
         }
         let (mw, mh) = if self.windows[wi].tty {
             (d.tty.split_min_w, d.tty.split_min_h)
@@ -638,22 +658,23 @@ impl Draft {
             (d.split_min_w, d.split_min_h)
         };
         let Some((_, r)) = self.group_rects(wi).into_iter().find(|(x, _)| *x == g) else {
-            return refuse("full size shows one group");
+            return refuse("one tile shows at full size: leave full size first");
         };
-        let small = match side {
-            Side::Right => r.w / 2 < mw as i32,
-            Side::Down => r.h / 2 < mh as i32,
+        let small = match side.axis() {
+            Axis::Row => r.w / 2 < mw as i32,
+            Axis::Column => r.h / 2 < mh as i32,
         };
         if small {
             return refuse(format!(
-                "a split here would make a group smaller than {mw} × {mh}"
+                "this tile is too small to split: each half needs {mw} × {mh}"
             ));
         }
         Ok(())
     }
 
-    /// Split a group: its active tab moves into the new group (a lone text tab is shown in both; never an empty
-    /// group). At most 8 groups; refused when a half would be under 320 × 160.
+    /// Split a group: its active tab moves into the new group. A lone text tab is shown in both; beside a lone tab that
+    /// shows in one place only (a page, a terminal, a conversation) the new group is empty, takes the keys and gets what
+    /// opens next. At most 8 groups; refused when a half would be under 320 × 160.
     pub fn split(
         &mut self,
         g: GroupId,
@@ -666,20 +687,19 @@ impl Draft {
             return refuse(crate::intent::temp_reason(&tl.tool));
         }
         let Some(a) = grp.active else {
-            return refuse("an empty group has nothing to split off");
+            return refuse("this tile is empty already");
         };
         let lone = grp.tabs.len() == 1;
-        if lone && !self.tabs[&a].r.is_text() {
-            return refuse("a tab that is not text is shown in one place");
-        }
         self.check_split(wi, g, side)?;
         self.push_undo(wi);
-        let t = if lone {
-            let tab = self.tabs[&a].clone();
-            self.new_tab(tab.r, false, Some(tab.kind), Some(tab.title))
-        } else {
+        let t = if !lone {
             self.detach(g, a);
-            a
+            Some(a)
+        } else if self.tabs[&a].r.is_text() {
+            let tab = self.tabs[&a].clone();
+            Some(self.new_tab(tab.r, false, Some(tab.kind), Some(tab.title)))
+        } else {
+            None
         };
         let n = self.add_group_beside(wi, g, side, t);
         Ok((self.bump(), n))
@@ -706,25 +726,66 @@ impl Draft {
         self.push_undo(wi);
         let tab = self.tabs[&a].clone();
         let t = self.new_tab(tab.r, false, Some(kind.to_owned()), Some(tab.title));
-        let n = self.add_group_beside(wi, g, side, t);
+        let n = self.add_group_beside(wi, g, side, Some(t));
         Ok((self.bump(), n))
     }
 
-    fn add_group_beside(&mut self, wi: usize, g: GroupId, side: Side, t: TabId) -> GroupId {
+    fn add_group_beside(&mut self, wi: usize, g: GroupId, side: Side, t: Option<TabId>) -> GroupId {
         let n = self.new_group(Vec::new());
-        self.join_group(n, t);
-        let axis = if side == Side::Right {
-            Axis::Row
-        } else {
-            Axis::Column
-        };
-        self.windows[wi].center.tree.insert_beside(g, n, axis);
-        self.activate(wi, n, t);
+        if let Some(t) = t {
+            self.join_group(n, t);
+        }
+        self.windows[wi].center.tree.insert_beside(g, n, side);
+        if let Some(t) = t {
+            self.activate(wi, n, t);
+        }
         self.set_base_focus(wi, Focus::Center(n));
         n
     }
 
-    /// Move a tab to a group, a new group beside one, the bottom panel (terminals) or a new OS window.
+    /// Whether [`Draft::move_tab`] would take the tab T to TARGET: a drag asks before its mark promises a drop.
+    pub fn may_move(&self, t: TabId, target: MoveTarget) -> Result<(), Refusal> {
+        let Some(w) = self.window_of_tab(t) else {
+            return refuse("no such tab");
+        };
+        self.wi(w)?;
+        let src = self.group_of(t);
+        if let Some(s) = src
+            && self.groups[&s].temp.is_some()
+        {
+            return refuse("a temporary layout holds this tile");
+        }
+        match target {
+            MoveTarget::NewOsWindow => Ok(()),
+            MoveTarget::Bottom if src.is_none() => refuse("the tab is in the bottom panel already"),
+            MoveTarget::Bottom if !self.kinds.is_bottom(&self.tabs[&t].kind) => {
+                refuse("only a bottom kind (a terminal) moves to the bottom panel")
+            }
+            MoveTarget::Bottom => Ok(()),
+            MoveTarget::Group(g) | MoveTarget::NewGroup(g, _) => {
+                let Some(gw) = self.window_of_group(g) else {
+                    return refuse("no such tile");
+                };
+                let gwi = self.wi(gw)?;
+                if self.groups[&g].temp.is_some() {
+                    return refuse("a temporary layout holds that tile");
+                }
+                if let MoveTarget::NewGroup(_, side) = target {
+                    self.check_split(gwi, g, side)?;
+                } else if src == Some(g) {
+                    return Ok(());
+                }
+                if self.page_elsewhere(gwi, t) {
+                    return refuse("that window shows this page already");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Move a tab to a group, a new group beside one, the bottom panel (terminals) or a new OS window. The only tab
+    /// of a group, moved to that group's own edge: a text shows in both groups; another goes to that side and leaves
+    /// its group empty.
     pub fn move_tab(
         &mut self,
         t: TabId,
@@ -732,28 +793,18 @@ impl Draft {
         origin: Origin,
     ) -> Result<Version, Refusal> {
         self.gate(origin, Intent::Layout)?;
+        self.may_move(t, target)?;
         let Some(w) = self.window_of_tab(t) else {
             return refuse("no such tab");
         };
         let wi = self.wi(w)?;
         let src = self.group_of(t);
-        if let Some(s) = src
-            && self.groups[&s].temp.is_some()
-        {
-            return refuse("a temporary layout holds this group");
-        }
         match target {
             MoveTarget::NewOsWindow => {
                 self.tear_out(crate::multi::TearOut::Tab(t), origin)?;
                 return Ok(self.version);
             }
             MoveTarget::Bottom => {
-                if src.is_none() {
-                    return refuse("the tab is in the bottom panel already");
-                }
-                if !self.kinds.is_bottom(&self.tabs[&t].kind) {
-                    return refuse("only a bottom kind (a terminal) moves to the bottom panel");
-                }
                 self.push_undo(wi);
                 self.take_out(wi, t);
                 let tab = self.tabs.get_mut(&t).expect("tab");
@@ -768,14 +819,8 @@ impl Draft {
                     return refuse("no such group");
                 };
                 let gwi = self.wi(gw)?;
-                if self.groups[&g].temp.is_some() {
-                    return refuse("a temporary layout holds that group");
-                }
                 if src == Some(g) {
                     return Ok(self.version);
-                }
-                if self.page_elsewhere(gwi, t) {
-                    return refuse("that window shows this page already");
                 }
                 self.push_undo(wi);
                 self.take_out(wi, t);
@@ -783,18 +828,17 @@ impl Draft {
                 self.activate(gwi, g, t);
             }
             MoveTarget::NewGroup(g, side) => {
-                if self.window_of_group(g) != Some(w) {
-                    return refuse("no such group in this window");
-                }
-                self.check_split(wi, g, side)?;
-                if self.page_elsewhere(wi, t) {
-                    return refuse("this window shows this page already");
-                }
-                if src == Some(g) && self.groups[&g].tabs.len() == 1 {
-                    return refuse("the group would be left empty");
-                }
+                let Some(gw) = self.window_of_group(g) else {
+                    return refuse("no such tile");
+                };
+                let gwi = self.wi(gw)?;
                 self.push_undo(wi);
-                if let Some(s) = src {
+                let lone = src == Some(g) && self.groups[&g].tabs.len() == 1;
+                let mut moved = t;
+                if lone && self.tabs[&t].r.is_text() {
+                    let tab = self.tabs[&t].clone();
+                    moved = self.new_tab(tab.r, false, Some(tab.kind), Some(tab.title));
+                } else if let Some(s) = src {
                     self.detach(s, t);
                 } else {
                     self.windows[wi].bottom.tabs.retain(|x| *x != t);
@@ -803,9 +847,12 @@ impl Draft {
                         b.active = b.tabs.last().copied();
                     }
                 }
-                self.add_group_beside(wi, g, side, t);
+                self.add_group_beside(gwi, g, side, Some(moved));
+                // the tile that the tab left goes, unless the drop was on its own edge: there it stays, empty
                 if let Some(s) = src
+                    && s != g
                     && self.groups[&s].tabs.is_empty()
+                    && self.windows[wi].center.tree.leaves().len() > 1
                 {
                     self.remove_group(wi, s);
                 }

@@ -284,6 +284,7 @@ A value that you notice is a setting. These change at once, in each window:
 |---|---|---|
 | `editor.tab-size` | 4 | Columns of a tab, and the indent of a file that has none. A project may set its own, which its files use when the hub runs |
 | `editor.line-numbers` | `true` | The numbers beside the text of a file |
+| `tabs.preview` | `true` | One click shows a file in the preview tab, which the next file replaces |
 | `editor.cursor.blink`, `.blink-time`, `.width` | `true`, 530, 2 | The cursor. It does not blink while the desktop asks for less motion |
 | `editor.cursor.most` | 10000 | Cursors of one view |
 | `editor.copy-limit` | 8 | MiB of one copy |

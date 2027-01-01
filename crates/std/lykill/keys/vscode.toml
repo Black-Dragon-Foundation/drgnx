@@ -706,6 +706,10 @@ command = "agent.focus"
 keys = "ctrl+l"
 
 [[bind]]
+command = "agent.toggle"
+keys = "ctrl+alt+b"
+
+[[bind]]
 command = "agent.new"
 keys = "ctrl+shift+a"
 

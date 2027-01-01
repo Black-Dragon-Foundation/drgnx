@@ -338,11 +338,7 @@ pub fn step(wb: &mut Draft, rng: &mut Rng) -> Step {
         }
         20 => (Kind::Dismiss, o, wb.dismiss(w, None, origin).is_ok()),
         21 => {
-            let side = if rng.below(2) == 0 {
-                Side::Right
-            } else {
-                Side::Down
-            };
+            let side = [Side::Right, Side::Down, Side::Left, Side::Up][rng.below(4)];
             (
                 Kind::Split,
                 o,
@@ -352,7 +348,10 @@ pub fn step(wb: &mut Draft, rng: &mut Rng) -> Step {
         22 => {
             let target = match rng.below(4) {
                 0 => MoveTarget::Group(some_group(wb, w, rng)),
-                1 => MoveTarget::NewGroup(some_group(wb, w, rng), Side::Right),
+                1 => {
+                    let side = [Side::Right, Side::Down, Side::Left, Side::Up][rng.below(4)];
+                    MoveTarget::NewGroup(some_group(wb, w, rng), side)
+                }
                 2 => MoveTarget::Bottom,
                 _ => MoveTarget::NewOsWindow,
             };

@@ -31,6 +31,8 @@ use skel::event::{
 const BTN_LEFT: u32 = 0x110;
 /// The evdev code of the secondary button.
 const BTN_RIGHT: u32 = 0x111;
+/// The evdev code of the middle button.
+const BTN_MIDDLE: u32 = 0x112;
 
 /// How long the engine's own frame may take before a frame draws what it has (it always does at least one root).
 const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
@@ -1639,6 +1641,13 @@ impl App {
                 };
                 if let Some(got) = menu {
                     return Ok(if got == Changed::Nothing { scaled } else { got });
+                }
+                if p.button == BTN_MIDDLE {
+                    let down = p.state == NHSHELL_BUTTON_PRESSED;
+                    let got = self.middle_button(ev.window, at, down);
+                    if got != Changed::Nothing {
+                        return Ok(got);
+                    }
                 }
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
                     // a press ends the resize mode and the letters; one on the letters does nothing else

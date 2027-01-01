@@ -358,9 +358,6 @@ fn parts(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
             move |r| (p.away(r).is_empty(), p.drawer(r)),
             move |ui, (here, drawer)| {
                 let (here, drawer) = (*here, *drawer);
-                if !here && !drawer {
-                    return;
-                }
                 ui.row(move |ui| {
                     if here {
                         ui.icon_button(Icon("plus"), "New agent", "agent.new");
@@ -369,6 +366,8 @@ fn parts(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
                     }
                     if drawer {
                         ui.icon_button(Icon("x"), "Close the agents", "agent.close-drawer");
+                    } else {
+                        ui.icon_button(Icon("x"), "Hide the agents panel", "agent.toggle");
                     }
                 })
                 .gap(Lp(size::S2));

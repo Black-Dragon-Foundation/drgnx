@@ -181,6 +181,50 @@ fn node_of(n: &SnapNode, root: Option<&Path>) -> Node {
     }
 }
 
+/// N with no tile that holds no tab, and no split of one part (none: no tile of N holds one). AT counts the tiles in
+/// reading order; KEPT gets the count of each that stays.
+fn without_empty(n: Node, at: &mut usize, kept: &mut Vec<usize>) -> Option<Node> {
+    match n {
+        Node::Tile { tabs, active } => {
+            let here = *at;
+            *at += 1;
+            (!tabs.is_empty()).then(|| {
+                kept.push(here);
+                Node::Tile { tabs, active }
+            })
+        }
+        Node::Split {
+            row,
+            parts,
+            weights,
+        } => {
+            let (mut left, mut sizes, mut freed) = (Vec::new(), Vec::new(), 0.0);
+            for (part, weight) in parts.into_iter().zip(weights) {
+                match without_empty(part, at, kept) {
+                    Some(part) => {
+                        left.push(part);
+                        sizes.push(weight + freed);
+                        freed = 0.0;
+                    }
+                    None => freed += weight,
+                }
+            }
+            if let Some(last) = sizes.last_mut() {
+                *last += freed;
+            }
+            if left.len() > 1 {
+                Some(Node::Split {
+                    row,
+                    parts: left,
+                    weights: sizes,
+                })
+            } else {
+                left.pop()
+            }
+        }
+    }
+}
+
 fn snap_node(n: &Node, root: Option<&Path>) -> SnapNode {
     match n {
         Node::Split {
@@ -204,11 +248,19 @@ pub(crate) fn inside_of(kept: &KeptLayout, root: Option<PathBuf>) -> Inside {
     let of = root.as_deref();
     let a = &kept.arrangement;
     let (bottom, shows) = only(&kept.bottom_tabs, kept.bottom_active, |t| tab_of(t, of));
+    // an empty tile is not kept over a restart: the places of the tiles that stay, in reading order
+    let (mut at, mut kept_tiles) = (0, Vec::new());
+    let tree =
+        without_empty(node_of(&a.tree, of), &mut at, &mut kept_tiles).unwrap_or(Node::Tile {
+            tabs: Vec::new(),
+            active: None,
+        });
+    let place = |i: usize| kept_tiles.iter().position(|k| *k == i);
     Inside {
         layout: Layout {
-            tree: node_of(&a.tree, of),
-            active: number(a.active),
-            full: a.full_size.map(number),
+            tree,
+            active: number(place(a.active).unwrap_or(0)),
+            full: a.full_size.and_then(place).map(number),
             focus: match kept.focus {
                 Region::Left => Side::Left,
                 Region::Center => Side::Centre,
