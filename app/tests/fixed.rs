@@ -59,6 +59,7 @@ fn every_new_key_ships_with_the_value_of_before() {
         }
         assert!(s.get::<bool>("editor.line-numbers").unwrap());
         assert!(s.get::<bool>("debug.inline-values").unwrap());
+        assert!(s.get::<bool>("tabs.preview").unwrap());
         // the approved page has the blink on
         assert!(s.get::<bool>("editor.cursor.blink").unwrap());
         // the desktop's ask for less motion wins over the setting, and ends with it

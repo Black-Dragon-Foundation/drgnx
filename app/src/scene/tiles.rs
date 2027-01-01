@@ -49,10 +49,39 @@ pub(super) fn draw(
         "letters" => {
             app.tile_command(b, WINDOW, "tile.switcher")?;
         }
-        // a tab is held over the first tile, at its right side
+        // a tab is held over the first tile, at one of its sides
         "drop" => {
+            let words = match name.split('-').nth(2) {
+                Some("left") => "Drop: a new tile at the left",
+                Some("up") => "Drop: a new tile above",
+                Some("down") => "Drop: a new tile below",
+                _ => "Drop: a new tile at the right",
+            };
             let first = app.group_ids(WINDOW).first().copied();
-            app.set_drop_mark(first.map(|g| (g, "Drop: a new tile at the right")));
+            app.set_drop_mark(first.map(|g| (g, words)));
+        }
+        // the pointer is on the tab that does not show: its close button comes
+        "hover" => {
+            app.run_id(b, WINDOW, "settings.open", serde_json::Value::Null);
+            app.scene_frame(b, WINDOW, theme)?;
+            let card = app
+                .cards(WINDOW)
+                .get(2)
+                .copied()
+                .ok_or_else(|| villa::Error::internal("The scene has no tile."))?;
+            let at = kvardi::WindowPos {
+                x: f64::from(card.x.0 + 40.0),
+                y: f64::from(card.y.0 + 19.0),
+            };
+            app.pointer_move(WINDOW, at);
+        }
+        // a split beside a page that is alone in its tile: the new tile is empty and says so
+        "empty" => {
+            app.run_id(b, WINDOW, "settings.open", serde_json::Value::Null);
+            app.scene_frame(b, WINDOW, theme)?;
+            app.tile_command(b, WINDOW, "tile.split-down")?;
+            app.scene_frame(b, WINDOW, theme)?;
+            app.tile_command(b, WINDOW, "tile.split-down")?;
         }
         _ => {
             return Err(villa::Error::invalid(

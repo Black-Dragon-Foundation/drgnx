@@ -168,6 +168,7 @@ pub(super) fn language(row: &ShelfRow) -> Language {
     Language {
         id: row.id.clone(),
         name: row.name.clone(),
+        endings: row.endings.clone(),
         next: held
             .is_some()
             .then(|| row.update.clone())
@@ -546,6 +547,7 @@ mod tests {
             update: update.map(str::to_owned),
             listed: None,
             kinds: Vec::new(),
+            endings: Vec::new(),
             size: 2_900_000,
             needs_compiler: false,
             parser_missing: false,

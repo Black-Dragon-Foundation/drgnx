@@ -25,6 +25,8 @@ pub(crate) enum Stands {
 pub(crate) struct Language {
     pub id: String,
     pub name: String,
+    /// The file endings that it opens, without the dot; an announced one has none.
+    pub endings: Vec<String>,
     /// The version here, or the list's for one that is not installed.
     pub version: String,
     /// The newer version, for an update.
@@ -142,8 +144,13 @@ pub(super) fn get_row(getting: bool, error: &str) -> ExtensionRow {
     }
 }
 
+/// QUERY is in the name or the id, or it is one of the file endings, with its dot or without.
 fn matches(l: &Language, query: &str) -> bool {
-    query.is_empty() || l.name.to_lowercase().contains(query) || l.id.contains(query)
+    let end = query.strip_prefix('.').unwrap_or(query);
+    query.is_empty()
+        || l.name.to_lowercase().contains(query)
+        || l.id.contains(query)
+        || l.endings.iter().any(|e| e.eq_ignore_ascii_case(end))
 }
 
 /// A row's id: the same for the same section or language in each plan.
@@ -358,6 +365,23 @@ mod tests {
         let folded = BTreeSet::from(["Languages".to_owned()]);
         let got = list(&all, Tab::Installed, "", "", &folded);
         assert_eq!(keys(&got), ["Needs you", "k8s", "Languages"]);
+    }
+
+    /// Catches: an extension that the user knows only by a file's ending, and cannot find by it.
+    #[test]
+    fn a_file_ending_finds_its_extension() {
+        let all = [
+            Language {
+                endings: vec!["scm".to_owned()],
+                ..language("query", Stands::Available, 0)
+            },
+            language("zig", Stands::Available, 0),
+        ];
+        let none = BTreeSet::new();
+        for typed in [".scm", "scm", ".SCM"] {
+            let got = list(&all, Tab::Available, typed, "", &none);
+            assert_eq!(keys(&got), ["Languages", "query"], "{typed}");
+        }
     }
 
     /// Catches: an announced extension among ours, with a button that installs it, or with no address.

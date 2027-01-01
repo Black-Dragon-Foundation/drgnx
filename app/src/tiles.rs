@@ -308,6 +308,8 @@ pub(crate) struct Tiles {
     dragged: Option<drag::Dragged>,
     /// The tile that a drop of the dragged tab goes to, and what its mark says.
     mark: Option<(GroupId, &'static str)>,
+    /// The window and the tab that the middle button went down on.
+    middle: Option<(u64, smidja::TabId)>,
 }
 
 /// Whether the command ID is one of the tiles.

@@ -60,6 +60,18 @@ fn a_layout_that_comes_back_gives_each_key_its_own_tab() {
 }
 
 #[test]
+fn with_preview_tabs_off_each_file_has_a_tab_of_its_own() {
+    let (mut wb, w) = wb_1920();
+    wb.set_limits(20, 4, 800, false).unwrap();
+    let a = open(&mut wb, w, file("a"), How::Preview);
+    let b = open(&mut wb, w, file("b"), How::Preview);
+    let g = ag(&wb, w);
+    assert_eq!(wb.tabs_of(g), [a, b]);
+    assert_eq!(wb.group(g).unwrap().preview, None);
+    assert!(!wb.tab(a).unwrap().preview && !wb.tab(b).unwrap().preview);
+}
+
+#[test]
 fn a_page_preview_is_treated_as_pin() {
     let (mut wb, w) = wb_1920();
     let t = open(&mut wb, w, page("notices"), How::Preview);

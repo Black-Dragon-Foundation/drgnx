@@ -186,7 +186,9 @@ impl Draft {
                 None => behind = true,
             }
         }
-        let how = if matches!(r, Ref::Session { .. }) || r.is_page() {
+        // the one place that knows of preview tabs: with them off, what would take one has a tab of its own
+        let off = how == How::Preview && !self.defaults.preview_tabs;
+        let how = if matches!(r, Ref::Session { .. }) || r.is_page() || off {
             How::Pin
         } else {
             how

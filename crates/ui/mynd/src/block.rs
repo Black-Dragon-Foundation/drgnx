@@ -394,6 +394,8 @@ pub(crate) struct Mods {
     pub free_room: bool,
     /// An icon button that is a dot until the pointer is on it or on what holds it.
     pub rest_dot: bool,
+    /// An icon button that does not show until the pointer is on it or on what holds it.
+    pub rest_hidden: bool,
     /// A block that does nothing now: its texts and icons are in the disabled colour, and a click runs nothing.
     pub disabled: bool,
     /// The state the block is drawn in whatever the pointer and the focus say (a picture of the kit).

@@ -277,11 +277,14 @@ impl Shelf {
             .iter()
             .filter_map(|e| Some((e.id.as_str(), self.foreign_of(b, e, listed)?)))
             .collect();
-        let mut gives: BTreeMap<&str, Vec<String>> = record
-            .extensions
-            .iter()
-            .filter_map(|e| Some((e.id.as_str(), card::kinds(&self.manifest_of(b, e).ok()?))))
-            .collect();
+        let mut gives: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut opens: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for e in &record.extensions {
+            if let Ok(m) = self.manifest_of(b, e) {
+                gives.insert(e.id.as_str(), card::kinds(&m));
+                opens.insert(e.id.as_str(), m.files.extensions);
+            }
+        }
         let held = saman::lock(&self.held);
         let mut ids: BTreeSet<&str> = listed.iter().map(|r| r.id.as_str()).collect();
         ids.extend(record.extensions.iter().map(|e| e.id.as_str()));
@@ -342,6 +345,9 @@ impl Shelf {
                             card::known(r.kinds.iter().map(String::as_str))
                         })
                     }),
+                    endings: opens
+                        .remove(id)
+                        .unwrap_or_else(|| row.map_or_else(Vec::new, |r| r.endings.clone())),
                     size: row.map_or(0, |r| r.size),
                     needs_compiler: not_here.contains(id),
                     parser_missing: own.is_none() && unparsed.contains(id),

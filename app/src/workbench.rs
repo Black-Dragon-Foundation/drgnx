@@ -21,7 +21,7 @@ use crate::frame::{App, Changed, Win, WindowAct};
 use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar, TitleRow};
 use crate::models::notices::{NoticeRow, OPEN_PROJECT};
 use crate::models::view::{ChromeObjs, spec_of};
-use crate::models::workbench::Tab;
+use crate::models::workbench::{Group, Tab};
 use crate::nav::FileStatus;
 use crate::project::Wanted;
 use crate::restore::kept;
@@ -585,15 +585,17 @@ impl App {
         Ok(r)
     }
 
-    /// The workbench gets what the settings say of closed tabs, the drag distance and the fold of the left.
+    /// The workbench gets what the settings say of closed tabs, the drag distance, the fold of the left and the preview
+    /// tab.
     pub(crate) fn take_limits(&mut self) {
         let snap = self.workbench.snapshot(&mut self.engine);
-        let (keep, drag, fold) = (
+        let (keep, drag, fold, preview) = (
             self.fixed.closed_tabs,
             self.fixed.drag_px as u32,
             self.fixed.fold_below,
+            self.fixed.preview_tabs,
         );
-        match smidja::transact(&snap, |d| d.set_limits(keep, drag, fold)) {
+        match smidja::transact(&snap, |d| d.set_limits(keep, drag, fold, preview)) {
             Ok((_, changes)) if !changes.is_empty() => {
                 self.workbench.write(&mut self.engine, &snap, &changes);
                 self.sync_chrome();
@@ -1362,6 +1364,28 @@ impl App {
                 };
                 match done {
                     Ok(()) => self.all_dirty(),
+                    Err(r) => {
+                        tracing::debug!("`{id}` was refused: {r}");
+                        Changed::Nothing
+                    }
+                }
+            }
+            // the button of an empty tile: that tile, whichever has the keys
+            "tile.close" if arg.is_some() => {
+                let Some(g) = arg
+                    .and_then(|a| a.downcast::<Group>())
+                    .and_then(|o| self.workbench.snapshot(&mut self.engine).group_id(o))
+                else {
+                    return Changed::Nothing;
+                };
+                let done = self.intent(os, |d, _| {
+                    d.close_group(smidja::GroupId(g), Origin::User).map(drop)
+                });
+                match done {
+                    Ok(()) => {
+                        self.keys_follow_tile(os);
+                        self.all_dirty()
+                    }
                     Err(r) => {
                         tracing::debug!("`{id}` was refused: {r}");
                         Changed::Nothing

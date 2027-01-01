@@ -9,6 +9,7 @@ use smidja::{Drag, DropCommand, GroupId, MoveTarget, Side};
 
 use crate::drag::Held;
 use crate::frame::{App, Changed, WindowAct};
+use crate::models::workbench::Tab;
 
 /// The type of the data of a tab's drag: only this editor takes it.
 pub(crate) const MIME: &str = "application/x-drgnx-tab";
@@ -24,6 +25,8 @@ pub(super) struct Dragged {
 fn mark_of(target: MoveTarget) -> Option<(GroupId, &'static str)> {
     match target {
         MoveTarget::Group(g) => Some((g, "Drop here")),
+        MoveTarget::NewGroup(g, Side::Left) => Some((g, "Drop: a new tile at the left")),
+        MoveTarget::NewGroup(g, Side::Up) => Some((g, "Drop: a new tile above")),
         MoveTarget::NewGroup(g, Side::Right) => Some((g, "Drop: a new tile at the right")),
         MoveTarget::NewGroup(g, Side::Down) => Some((g, "Drop: a new tile below")),
         _ => None,
@@ -62,8 +65,9 @@ impl App {
         let cards = self.card_rects(os);
         let snap = self.workbench.snapshot(&mut self.engine);
         let (x, y) = self.scale_of(os).pixel(at);
-        drag.motion(&smidja::WorkbenchRead::read(&snap), &cards, x.0, y.0);
-        let target = drag.zone(&cards, &over).map(|(t, _)| t);
+        let draft = smidja::WorkbenchRead::read(&snap);
+        drag.motion(&draft, &cards, x.0, y.0);
+        let target = drag.zone(&draft, &cards, &over).map(|(t, _)| t);
         let changed = self.set_drop_mark(target.and_then(mark_of));
         (target, changed)
     }
@@ -162,6 +166,42 @@ impl App {
     pub(crate) fn tear_out(&mut self, os: u64, tab: smidja::TabId) -> Changed {
         self.tiles.carried = Some(tab);
         self.shell_act(os, WindowAct::NewWindow)
+    }
+
+    /// The tab of window OS at AT: its body or its close button.
+    fn tab_at(&mut self, os: u64, at: WindowPos) -> Option<smidja::TabId> {
+        if self.covered(os) {
+            return None;
+        }
+        let lp = self.lp_at(os, at);
+        let (cmd, arg) = self.docs.docs().press_at(os, lp)?;
+        if !matches!(cmd.0, "tab.activate" | "tab.close") {
+            return None;
+        }
+        let tab = arg?.downcast::<Tab>()?;
+        self.workbench
+            .snapshot(&mut self.engine)
+            .tab_id(tab)
+            .map(smidja::TabId)
+    }
+
+    /// The middle button went down or up (DOWN) at AT in window OS: pressed and let go on one tab, it closes it.
+    pub(crate) fn middle_button(&mut self, os: u64, at: WindowPos, down: bool) -> Changed {
+        let on = self.tab_at(os, at).map(|tab| (os, tab));
+        if down {
+            self.tiles.middle = on;
+            return Changed::Nothing;
+        }
+        match (self.tiles.middle.take(), on) {
+            (Some(was), Some((os, tab))) if was == (os, tab) => match self.close_tab(os, tab) {
+                Ok(()) => self.all_dirty(),
+                Err(r) => {
+                    tracing::debug!("a middle click closed no tab: {r}");
+                    Changed::Nothing
+                }
+            },
+            _ => Changed::Nothing,
+        }
     }
 
     /// Escape while a tab is held takes it back.

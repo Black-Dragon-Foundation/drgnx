@@ -123,7 +123,7 @@ fn drop_at(
         .expect("a drag on a tab");
     d.motion(wb, c, x, y);
     let there = over(c, x, y);
-    let zone = d.zone(c, &there);
+    let zone = d.zone(wb, c, &there);
     (zone, d.end(wb, c, &there, x, y))
 }
 
@@ -202,6 +202,77 @@ fn drop_targets_group_new_split_bottom_outside_tear_out() {
             )
         );
     }
+}
+
+/// One group's card alone, for a window with one group.
+fn one_card(g: GroupId) -> Cards {
+    Cards {
+        scale: 1.0,
+        width: 1920,
+        height: 1080,
+        cards: vec![Card {
+            key: CardId::Group(g),
+            rect: rect(1.0, 260, 60, 1400, 600),
+        }],
+    }
+}
+
+#[test]
+fn each_edge_makes_a_tile_at_its_side_and_the_strip_takes_the_tab_in() {
+    for scale in [1.0, 2.0] {
+        let (wb, w, g1, g2, a) = scene(scale);
+        let c = cards(scale, g1, g2);
+        let c2 = card(&c, CardId::Group(g2));
+        let from = (g1, a);
+        let (mx, my) = mid(c2);
+        let strip = px(34.0, scale);
+        for (at, side, half) in [
+            ((c2.x + 4, my), Side::Left, Rect { w: c2.w / 2, ..c2 }),
+            ((mx, c2.y + strip + 4), Side::Up, Rect { h: c2.h / 2, ..c2 }),
+        ] {
+            let (zone, cmd) = drop_at(&wb, w, &c, from, at);
+            let target = MoveTarget::NewGroup(g2, side);
+            assert_eq!(zone, Some((target, Some(half))), "s{scale}");
+            assert_eq!(cmd, Some(DropCommand::TabMove { tab: a, target }));
+            let mut moved = wb.clone();
+            moved.move_tab(a, target, U).unwrap();
+            let groups = moved.groups(w);
+            assert_eq!(groups.len(), 3);
+            assert_eq!(moved.tabs_of(groups[1]), [a], "before the tile: {side:?}");
+            check_rules(&moved).unwrap();
+        }
+        let (zone, _) = drop_at(&wb, w, &c, from, (c2.x + 4, c2.y + 4));
+        assert_eq!(zone, Some((MoveTarget::Group(g2), Some(c2))), "the strip");
+    }
+}
+
+#[test]
+fn the_only_tab_of_a_tile_can_go_to_its_own_edge() {
+    let (mut wb, w) = wb_1920();
+    let a = open(&mut wb, w, file("a.rs"), How::Pin);
+    let g = ag(&wb, w);
+    let c = one_card(g);
+    let r = card(&c, CardId::Group(g));
+    let right = (r.x + r.w - 4, r.y + r.h / 2);
+    let target = MoveTarget::NewGroup(g, Side::Right);
+    let (zone, cmd) = drop_at(&wb, w, &c, (g, a), right);
+    assert_eq!(zone.map(|z| z.0), Some(target));
+    assert_eq!(cmd, Some(DropCommand::TabMove { tab: a, target }));
+    // a text shows in both
+    wb.move_tab(a, target, U).unwrap();
+    let groups = wb.groups(w);
+    assert_eq!(titles(&wb, groups[0]), titles(&wb, groups[1]));
+    // a page goes to the side and leaves its tile empty
+    let (mut wb, w) = wb_1920();
+    let p = open(&mut wb, w, page("notices"), How::Pin);
+    let g = ag(&wb, w);
+    wb.move_tab(p, MoveTarget::NewGroup(g, Side::Left), U)
+        .unwrap();
+    let groups = wb.groups(w);
+    assert_eq!(wb.tabs_of(groups[0]), [p]);
+    assert_eq!(groups[1], g);
+    assert!(wb.tabs_of(g).is_empty());
+    check_rules(&wb).unwrap();
 }
 
 #[test]

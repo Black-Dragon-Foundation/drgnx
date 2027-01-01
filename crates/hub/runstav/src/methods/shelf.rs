@@ -63,6 +63,14 @@ pub struct ShelfRow {
     /// known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// The file endings that it opens, without the dot: of the installed one, else of the list. The Extensions view
+    /// finds an extension by them.
+    #[serde(
+        default,
+        deserialize_with = "null_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub endings: Vec<String>,
     /// What a download brings, in bytes.
     pub size: u64,
     /// It cannot be installed here yet: the list has ready parsers, none for this computer, and none is on its disk.

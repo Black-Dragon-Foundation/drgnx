@@ -483,6 +483,16 @@ default = []
 doc = "The languages that are formatted on save when `format.on-save` is off, by their pack names."
 
 [[setting]]
+name = "tabs.preview"
+title = "Preview tab"
+group = "Editor"
+reach = "app"
+words = "italic tab single click keep"
+kind = "bool"
+default = true
+doc = "A click in the Explorer, a search or Source Control shows the file in one preview tab, which the next file takes. Off: each file has a tab of its own. A change works at once."
+
+[[setting]]
 name = "editor.wrap"
 title = "Wrap long lines"
 group = "Editor"

@@ -5,7 +5,7 @@ When a project has files of languages that are not installed, a strip over the t
 Run **Extensions** from the command palette. It opens a page in a tab.
 
 - **Installed**, **Updates** and **Available** are the three lists. Type in the search field to keep the names that
-  have these letters. A press on a section's name folds it.
+  have these letters, or type a file ending (`.scm`) to see what opens such a file. A press on a section's name folds it.
 - A press on a language shows its page: its parts, what it can reach, its versions, and if drgnx signed it. Each
   extension has its own repository (those of drgnx are named `drgnx-ext-NAME`); the page shows the address of one
   that is not drgnx's. **Go back** uses the version that is kept on this machine.

@@ -1,6 +1,7 @@
 -- A group's tab strip: the approved look's `.tabs` (34 px high, 6 px of room at each end, 2 px between the tabs). A tab
 -- is 30 px high and sits on the strip's lower edge; the active one has the editor's surface, a preview tab's name is
--- italic until it is kept, and a tab with unsaved changes has a dot where the close button is. A tab is at most 260 px
+-- italic until it is kept. Each tab keeps the room of its close button, which shows on the active tab and on the tab under
+-- the pointer or the keys; a tab with unsaved changes has a dot there. A tab is at most 260 px
 -- wide, and in a strip that is too narrow for its tabs each has an equal part: the name is cut, the button is not. The
 -- strip is built again when its tabs, their names, marks or the active tab change (the key below), so what it reads at
 -- build time is current.
@@ -27,14 +28,11 @@ local function tab(ui, t, on, last)
     ui.text(function() return t.title end,
             { style = style, colour = on and "fg" or "muted", struck = gone, cut = true })
     local dirty = ui.field(t, "dirty")
-    if on or dirty then
-      -- a file that is not saved has a dot there until the pointer is on the tab
-      ui.icon_button("x", "Close", "tab.close", t,
-                     { width = 18, height = 18, flat = true, colour = "subtle", glyph = 14, rest_dot = dirty })
-    else
-      -- the room of the close button, so that a tab keeps its width when it is the one that shows
-      ui.row({ width = 18, height = 18 }, function() end)
-    end
+    -- the close button: on the tab that shows, and on another while the pointer is on that tab. A file that is not
+    -- saved has a dot there until then. A tab keeps its width in each state
+    ui.icon_button("x", "Close", "tab.close", t,
+                   { width = 18, height = 18, flat = true, colour = "subtle", glyph = 14, rest_dot = dirty,
+                     rest_hidden = not on and not dirty })
   end)
 end
 

@@ -18,7 +18,7 @@ the one that shows and each view's key. There is no icon bar.
 | What you do | What happens |
 |---|---|
 | Click a folder, or `Enter` on it | the folder opens or closes |
-| Click a file, or `Enter` on it | the file shows in the preview tab, which the next file replaces |
+| Click a file, or `Enter` on it | the file shows in the preview tab, which the next file replaces (setting `tabs.preview`) |
 | `Up`, `Down` | moves the selected row, also from a row that `Tab` stands on |
 | the wheel | scrolls the rows under the pointer |
 

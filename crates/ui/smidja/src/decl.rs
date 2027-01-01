@@ -224,6 +224,8 @@ pub struct Defaults {
     pub drag_px: u32,
     /// The left folds when the center of a graphical window would be under this with it open.
     pub fold_below: u32,
+    /// Whether a click that only looks shows the file in the group's preview tab; else each file has a tab of its own.
+    pub preview_tabs: bool,
     pub tty: TtyDefaults,
 }
 
@@ -254,6 +256,7 @@ impl Default for Defaults {
             closed_cap: 20,
             drag_px: 4,
             fold_below: crate::fold::FOLD_PX.left_center_min,
+            preview_tabs: true,
             tty: TtyDefaults {
                 left: 24,
                 left_min: 16,
@@ -365,12 +368,14 @@ impl Draft {
         closed_cap: usize,
         drag_px: u32,
         fold_below: u32,
+        preview_tabs: bool,
     ) -> Result<Version, crate::model::Refusal> {
         let d = &mut self.defaults;
-        if (d.closed_cap, d.drag_px, d.fold_below) == (closed_cap, drag_px, fold_below) {
+        let now = (closed_cap, drag_px, fold_below, preview_tabs);
+        if (d.closed_cap, d.drag_px, d.fold_below, d.preview_tabs) == now {
             return Ok(self.version);
         }
-        (d.closed_cap, d.drag_px, d.fold_below) = (closed_cap, drag_px, fold_below);
+        (d.closed_cap, d.drag_px, d.fold_below, d.preview_tabs) = now;
         for wi in 0..self.windows.len() {
             let closed = &mut self.windows[wi].closed_tabs;
             let more = closed.len().saturating_sub(closed_cap);

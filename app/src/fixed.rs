@@ -36,10 +36,12 @@ pub(crate) struct Fixed {
     pub(crate) output_lines: usize,
     pub(crate) earlier: u32,
     pub(crate) inline_values: bool,
+    pub(crate) preview_tabs: bool,
 }
 
 /// The keys that [`Fixed`] reads.
-const KEYS: [&str; 30] = [
+const KEYS: [&str; 31] = [
+    "tabs.preview",
     "debug.inline-values",
     "editor.tab-size",
     "editor.line-numbers",
@@ -113,5 +115,6 @@ pub(crate) fn read(settings: &skipan::Settings) -> villa::Result<Fixed> {
         output_lines: size("agents.panel.output-lines")?,
         earlier: n("agents.panel.earlier")? as u32,
         inline_values: settings.get("debug.inline-values")?,
+        preview_tabs: settings.get("tabs.preview")?,
     })
 }

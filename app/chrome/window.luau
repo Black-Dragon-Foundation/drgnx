@@ -44,6 +44,15 @@ local function centre(ui, s, axis, v, welcome)
       ui.switch(place, function(ui, name)
         if name ~= "" then ui.embed(name) end
       end)
+      -- an empty tile beside others (a split beside a page, a terminal or a conversation): it says what it is for
+      if axis ~= nil then
+        ui.when(function() return #group.tabs == 0 end, function(ui)
+          ui.column({ width = "fill", height = "fill", center = true, gap = 8, pad = { x = 16, y = 16 } }, function(ui)
+            ui.text(function() return "Open a file here, or close the tile." end, { style = "muted", colour = "muted" })
+            ui.button("tile.close", group, { small = true, quiet = true })
+          end)
+        end)
+      end
       -- a window with no project and no document: its editor area is the start page
       if ui.field(s, "focused") then
         ui.when(function() return v.welcome end, function(ui) ui.embed("welcome", ui.field(v, "start"), v) end)

@@ -436,6 +436,7 @@ fn a_removed_language_comes_back_with_no_network() {
         assert_eq!(row.state, ShelfState::Installed);
         // an installed one says what its own files give
         assert_eq!(row.kinds, ["colours"]);
+        assert_eq!(row.endings, ["mu"]);
         let row = only(shelf.remove(b, "made-up").unwrap());
         // one that is not installed says what the list names, as far as it is known here
         assert_eq!(row.kinds, ["definitions"]);

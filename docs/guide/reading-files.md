@@ -10,7 +10,7 @@ The editor shows the text of a file with line numbers and syntax colours. To cha
 - Give its path on the command line: `drgnx PATH` ([projects and files](projects.md)).
 
 A click in the Explorer shows the file in the preview tab, which the next file replaces. `view.keep` in the palette
-keeps the tab.
+keeps the tab. With the setting `tabs.preview` off, each file has a tab of its own.
 
 ## Move in a file
 

@@ -888,13 +888,17 @@ impl Emit<'_> {
                     }
                 }
                 match icon {
-                    // a dot in the button's place until the pointer is on what the button is in, or the keys are on it
+                    // nothing, or a dot, in the button's place until the pointer is on what the button is in, or the
+                    // keys are on it
                     Some(_)
-                        if n.mods.rest_dot
+                        if (n.mods.rest_dot || n.mods.rest_hidden)
                             && !hovered
                             && !focused
                             && !self.above(b, |_, id| self.hover == Some(id)) =>
                     {
+                        if !n.mods.rest_dot {
+                            return Ok(());
+                        }
                         let side = Lp(crate::kit::size::DOT).to_px(s).0;
                         self.push(Prim::Quad {
                             id: name.item(1),

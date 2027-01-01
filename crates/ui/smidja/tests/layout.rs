@@ -12,13 +12,32 @@ fn split_moves_the_active_tab_into_the_new_group() {
     assert_eq!(wb.tabs_of(g1), [a]);
     assert_eq!(wb.tabs_of(g2), [b]);
     assert_eq!(focus(&wb, w), Focus::Center(g2));
-    // a lone text tab is shown in both groups: never an empty group
+    // a lone text tab is shown in both groups
     let (_, g3) = wb.split(g1, Side::Down, U).unwrap();
     assert_eq!(wb.tabs_of(g1), [a]);
     assert_eq!(titles(&wb, g3), ["a"]);
     // an empty group has nothing to split off
     let (mut wb, w) = wb_1920();
     assert!(wb.split(ag(&wb, w), Side::Right, U).is_err());
+}
+
+#[test]
+fn a_split_beside_a_lone_page_makes_an_empty_group_that_takes_the_next_file() {
+    let (mut wb, w) = wb_1920();
+    let p = open(&mut wb, w, page("notices"), How::Pin);
+    let g1 = ag(&wb, w);
+    let (_, g2) = wb.split(g1, Side::Right, U).unwrap();
+    assert_eq!(wb.tabs_of(g1), [p]);
+    assert!(wb.tabs_of(g2).is_empty());
+    assert_eq!(focus(&wb, w), Focus::Center(g2));
+    check_rules(&wb).unwrap();
+    let a = open(&mut wb, w, file("a"), How::Pin);
+    assert_eq!(wb.tabs_of(g2), [a]);
+    // an empty tile goes when it is closed
+    let (_, g3) = wb.split(g1, Side::Down, U).unwrap();
+    wb.close_group(g3, U).unwrap();
+    assert_eq!(wb.groups(w), [g1, g2]);
+    check_rules(&wb).unwrap();
 }
 
 #[test]

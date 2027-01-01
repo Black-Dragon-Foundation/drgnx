@@ -68,6 +68,66 @@ pub(crate) fn pointer(
     turn(app, b, id);
 }
 
+/// The middle button goes down and up on AT in window A.
+fn middle_click(app: &mut App, b: &saman::Blocking, at: (f32, f32)) {
+    for state in [NHSHELL_BUTTON_PRESSED, 0] {
+        let ev = PointerEv {
+            x: f64::from(at.0),
+            y: f64::from(at.1),
+            button: 0x112,
+            state,
+        };
+        app.step(Record::new(ShellEvent::Button(ev), A, 0))
+            .expect("the button");
+        turn(app, b, A);
+    }
+}
+
+/// Proves: a middle click on a tab closes it; a split beside a page that is alone in its tile makes an empty tile that
+/// says what it is for and takes the next file, and its button closes it.
+#[test]
+fn a_middle_click_closes_and_a_split_beside_a_page_makes_an_empty_tile() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let pool = ex.handle();
+        let hub = erindi::Hub::open_at(d.path().join("none.sock"), erindi::Opts::default(), &pool);
+        let mut app = App::open(b, &Files::in_dir(d.path()), hub, pool).expect("the app");
+        app.add_window(A, (1400, 900), 120);
+        configure(&mut app, A, (1400, 900));
+        draw(&mut app, b, A);
+        open(&mut app, b, d.path(), A, "one.txt");
+        command(&mut app, b, A, "view.keep");
+        open(&mut app, b, d.path(), A, "two.txt");
+        draw(&mut app, b, A);
+        let tab = middle(&mut app, A, "one.txt");
+        middle_click(&mut app, b, tab);
+        draw(&mut app, b, A);
+        assert!(!app.window_text(A).contains("one.txt"));
+        assert!(app.window_text(A).contains("two.txt"));
+
+        command(&mut app, b, A, "settings.open");
+        command(&mut app, b, A, "tile.split-right");
+        draw(&mut app, b, A);
+        command(&mut app, b, A, "tile.split-down");
+        draw(&mut app, b, A);
+        let says = "Open a file here, or close the tile.";
+        assert!(app.window_text(A).contains(says), "{}", app.window_text(A));
+        open(&mut app, b, d.path(), A, "three.txt");
+        draw(&mut app, b, A);
+        assert!(!app.window_text(A).contains(says));
+        assert!(app.window_text(A).contains("three.txt"));
+
+        command(&mut app, b, A, "tile.split-down");
+        draw(&mut app, b, A);
+        assert!(
+            !app.window_text(A).contains(says),
+            "a lone file shows in both"
+        );
+    })
+    .unwrap();
+}
+
 /// The tab of NAME in window A is held and moved past the window's lower edge.
 fn carry_out(app: &mut App, b: &saman::Blocking, name: &str) {
     let tab = middle(app, A, name);
