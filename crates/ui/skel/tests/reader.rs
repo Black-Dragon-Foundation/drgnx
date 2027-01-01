@@ -323,6 +323,7 @@ mod reader {
         ("text_input_enable", |s, w| {
             s.text_input_enable(w, true).map(drop)
         }),
+        ("text_input_secret", |s, w| s.text_input_secret(w, false)),
         ("text_input_cursor", |s, w| {
             s.text_input_cursor(w, 0, 0, 1, 1)
         }),

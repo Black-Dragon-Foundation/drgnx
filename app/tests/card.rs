@@ -64,8 +64,10 @@ const NO_GROUP: &[&str] = &[
     // each works on the caret's line, the selection or the running session: the view's buttons and menus have them
     "debug.breakpoint-enable",
     "debug.breakpoint-hit-count",
+    "debug.console-times",
     "debug.disconnect",
     "debug.evaluate-selection",
+    "debug.filter",
     "debug.hot-reload",
     "debug.show-value",
     "debug.stop-and-kill",

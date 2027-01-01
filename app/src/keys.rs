@@ -853,6 +853,10 @@ impl App {
             }
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
+            // the page of a Markdown file: its buttons' door, so that a key and the palette run them too
+            "view.as-page" | "view.page-beside" | "view.copy-code" | "view.edit-here" => {
+                Ok(self.press(os, id, None))
+            }
             i if i.starts_with("view.") => self.view_command(os, i, &args),
             i if i.starts_with("find.") => self.find_command(b, os, i),
             i if i.starts_with("completion.") => self.completion_command(b, os, i),

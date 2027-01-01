@@ -265,7 +265,7 @@ impl App {
     }
 
     /// The events `debug-probes`, `debug-probe-hits` and `debug-investigation`.
-    pub(super) fn probe_told(&mut self, event: &str, data: &Value) {
+    pub(crate) fn probe_told(&mut self, event: &str, data: &Value) {
         let mut told = Vec::new();
         for (root, d) in &mut self.debugger {
             let mine = data["root"] == path_text::encode(root).as_str();

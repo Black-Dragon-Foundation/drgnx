@@ -232,6 +232,17 @@ fn run_and_debug(
             {"name": "Locals", "reference": 5, "expensive": false, "variables": items},
         ]);
     }
+    // variables that the text of the file names, so that their values stand at the ends of its lines
+    if name.starts_with("rundebug-values") {
+        state["sessions"][0]["stop"]["scopes"] = json!([
+            {"name": "Locals", "reference": 5, "expensive": false, "variables": [
+                {"name": "id", "value": "2"},
+                {"name": "body", "value": "\"ok\\nok\\n\""},
+                {"name": "weight", "value": "1.0"},
+                {"name": "gateway", "value": "Gateway { pending: VecDeque(size = 2), sent: 0 }"},
+            ]},
+        ]);
+    }
     // a frame whose code is no file: the adapter has its text
     if name.starts_with("rundebug-source") {
         state["sessions"][0]["stop"]["frames"] = json!([
@@ -241,6 +252,43 @@ fn run_and_debug(
     }
     let got = serde_json::from_value(state).map_err(bad)?;
     app.debug_told(Path::new(ROOT), &DebugMsg::State(Ok(got)));
+    // the probes of the project, their hits, and what an agent found
+    if name.starts_with("rundebug-found") {
+        let probe = |id: &str, line: u32, expr: &str| json!({"id": id, "path": file, "line": line, "expr": expr, "enabled": true});
+        let probes = [probe("p1", 16, "weight"), probe("p2", 22, "reply.id")];
+        app.probe_told("debug-probes", &json!({"root": ROOT, "probes": probes}));
+        let hit = |probe: &str, value: &str| json!({"probe": probe, "value": value});
+        let hits = [
+            hit("p1", "0.0"),
+            hit("p1", "0.5"),
+            hit("p1", "1.0"),
+            hit("p2", "0"),
+        ];
+        app.probe_told("debug-probe-hits", &json!({"run": "r1", "hits": hits}));
+        let says = |id: &str, title: &str, state: &str, evidence: &str| {
+            json!({"root": ROOT, "hypothesis": {"id": id, "title": title, "state": state,
+                "evidence": [evidence], "agent": "ada"}})
+        };
+        for told in [
+            says(
+                "h1",
+                "The reply is dropped by its age",
+                "rejected",
+                "stop 3",
+            ),
+            says(
+                "h2",
+                "The limit counts the header twice",
+                "confirmed",
+                "probe weight",
+            ),
+            says("h3", "The queue is read out of order", "open", "stop 5"),
+        ] {
+            app.probe_told("debug-investigation", &told);
+        }
+        let fix = json!({"root": ROOT, "fix": {"agent": "ada", "files": [{"path": file, "text": "fn main() {}\n"}]}});
+        app.probe_told("debug-investigation", &fix);
+    }
     let got = serde_json::from_value(json!({"result": "5.97e24"})).map_err(bad)?;
     let told = DebugMsg::Evaluated {
         expr: "body.mass".to_owned(),
@@ -335,6 +383,7 @@ fn run_and_debug(
     // a turn of the run loop does this; a picture has none
     app.sync_marks();
     app.sync_exception_line();
+    app.sync_inline_values();
     if name.starts_with("rundebug-menu") {
         show(b, app, theme)?;
         // the column before the line numbers, at line 7
