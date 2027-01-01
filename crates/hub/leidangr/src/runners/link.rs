@@ -853,7 +853,11 @@ async fn read_loop(
     let mut seen = stats.seen(wall_ms());
     if let Some(socket) = stats.transport.clone() {
         seen.transport = crate::clock::blocking(move |b| {
-            transport_state(b, Path::new("/proc"), &socket.to_string_lossy())
+            transport_state(
+                b,
+                Path::new(crate::platform::PROC),
+                &socket.to_string_lossy(),
+            )
         })
         .await
         .ok()

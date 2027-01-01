@@ -9,17 +9,6 @@ impl Inner {
     /// The unit of job ID frozen (FROZEN) or let go on. A failure is told and changes nothing in the store: the next look
     /// of the ladder or the next thaw asks again.
     pub(super) fn freeze_unit(self: &Arc<Self>, b: &saman::Blocking, id: &str, frozen: bool) {
-        #[cfg(target_os = "linux")]
-        {
-            let unit = unit::unit_name(id);
-            if let Err(e) = jord::linux::unit::freeze(b, &unit, frozen) {
-                let verb = if frozen { "frozen" } else { "thawed" };
-                tracing::warn!("job {id}: the unit is not {verb}: {e}");
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _only_on_linux = (b, id, frozen);
-        }
+        crate::platform::freeze_unit(b, id, frozen);
     }
 }

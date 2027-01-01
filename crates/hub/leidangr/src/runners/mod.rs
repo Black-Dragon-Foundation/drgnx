@@ -22,7 +22,6 @@ use std::time::Duration;
 pub mod allow;
 pub mod artifact;
 pub mod attempts;
-#[cfg(all(unix, not(target_os = "android")))]
 mod bundle;
 pub mod check;
 pub mod check_priority;
@@ -50,12 +49,11 @@ pub mod local;
 pub mod methods;
 pub mod netfacts;
 pub mod netid;
-#[cfg(all(unix, not(target_os = "android"), feature = "test-hooks"))]
+#[cfg(feature = "test-hooks")]
 pub mod played;
 pub mod projects;
 pub mod queue;
 pub mod redact;
-#[cfg(all(unix, not(target_os = "android")))]
 pub mod registry;
 pub mod returned;
 mod returned_write;

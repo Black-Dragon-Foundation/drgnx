@@ -96,7 +96,7 @@ pub fn dir(runtime_dir: &Path, name: &str) -> PathBuf {
 }
 
 /// The longest path a Unix socket may have: `sun_path` (104 bytes on macOS, 108 on Linux) less its NUL.
-const SOCKET_PATH_MAX: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+use crate::platform::SOCKET_PATH_MAX;
 /// What goes after the master's folder in its socket's path: the `openssh` crate's `/.ssh-connectionXXXXXX/master`,
 /// and the temporary suffix ssh binds it under first (`.XXXXXXXXXXXXXXXX`).
 const SOCKET_TAIL: usize = "/.ssh-connectionXXXXXX/master".len() + ".XXXXXXXXXXXXXXXX".len();

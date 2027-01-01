@@ -424,7 +424,6 @@ mod tests {
     /// A stopped job owes its container no grace past the stop's own (its client was signalled already): the job is
     /// removed `-t 0`, and the sidecar's stdin closes before the sidecar is stopped, so it exits by itself rather than
     /// waiting out `STOP_LIMIT`.  The stand-in `podman run` exits when its stdin closes, like drgnx-px.
-    #[cfg(unix)]
     #[test]
     fn the_end_removes_the_job_at_once_and_lets_the_sidecar_exit() {
         saman::block_on_current(async move {

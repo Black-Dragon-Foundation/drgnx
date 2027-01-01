@@ -14,7 +14,6 @@
 use super::RunnerCfg;
 use super::hostkey::{HostKeys, UserFile};
 use mimir::BoxFuture;
-#[cfg(all(unix, not(target_os = "android")))]
 use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -437,10 +436,8 @@ pub trait Transport: Send + Sync {
     }
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 pub use openssh_impl::{OpensshTransport, effective};
 
-#[cfg(all(unix, not(target_os = "android")))]
 mod openssh_impl {
     use super::*;
     use crate::clock;
@@ -1451,7 +1448,6 @@ mod tests {
         assert!(text.contains("\nStrictHostKeyChecking yes\n"));
         assert!(text.contains("\nUpdateHostKeys no\n"));
         // and the master is started with strict checking on its command line too
-        #[cfg(all(unix, not(target_os = "android")))]
         {
             let b = format!(
                 "{:?}",
@@ -1645,7 +1641,6 @@ mod tests {
 
     // [D] a temp folder, the clock's runtime (R16 of the control-loops standard: the dial waits on its logs' changes, no
     // poll): a dial whose ssh printed a login and waits ends as `needs login` with the text, not at the bound
-    #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn a_dial_that_prints_a_login_ends_as_needs_login_before_its_bound() {
         saman::entry(|b| {
@@ -1671,7 +1666,6 @@ mod tests {
 
     // [D] pure: a lost link keeps the words of the error under the crate's own, and of ssh's output only the line that
     // says the loss; what is no lost link has none
-    #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn a_lost_link_keeps_the_words_of_ssh() {
         let io = |s: &str| std::io::Error::other(s.to_string());
@@ -1697,7 +1691,6 @@ mod tests {
     }
 
     // ssh has no proxy variables of the job environment: a lost link says so, and names no value
-    #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn a_lost_link_says_that_ssh_has_no_proxy_variables() {
         bifrost::upstream::use_proxies(|name| {

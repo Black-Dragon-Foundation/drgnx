@@ -17,9 +17,8 @@ const CLOSED_MIB: u64 = 100;
 
 /// A field of this process's `/proc/self/status`, in MiB.
 fn status_mib(b: &saman::Blocking, field: &str) -> u64 {
-    let path = format!("/proc/{}/status", std::process::id());
-    let text =
-        eitri::read_string(b, Path::new(&path), eitri::SMALL_FILE).expect("this process's status");
+    let text = eitri::read_string(b, &crate::platform::own_status(), eitri::SMALL_FILE)
+        .expect("this process's status");
     let line = text.lines().find(|l| l.starts_with(field)).expect(field);
     let kib: u64 = line
         .split_whitespace()

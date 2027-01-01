@@ -525,12 +525,7 @@ mod tests {
 
     /// This process's resident memory, KiB.
     fn rss_kib(b: &saman::Blocking) -> u64 {
-        let status = eitri::read_string(
-            b,
-            std::path::Path::new(&format!("/proc/{}/status", std::process::id())),
-            1 << 16,
-        )
-        .unwrap();
+        let status = eitri::read_string(b, &crate::platform::own_status(), 1 << 16).unwrap();
         let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
         line.split_whitespace().nth(1).unwrap().parse().unwrap()
     }

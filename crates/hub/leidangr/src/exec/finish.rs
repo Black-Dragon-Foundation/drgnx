@@ -316,13 +316,8 @@ impl Inner {
             "the job's stubs",
         );
         // the job's slice goes with it (what is left in it, and the limit set on it)
-        #[cfg(target_os = "linux")]
         if self.hooks.systemd && here {
-            let slice = unit::job_slice_name(id);
-            annall::done(
-                crate::clock::blocking(move |b| jord::linux::slices::forget(b, &slice)).await,
-                "crate::clock::blocking",
-            );
+            crate::platform::forget_slice(unit::job_slice_name(id)).await;
         }
         // a job here ran on its tree as it was while it ran (a runner's ran on the inputs frozen at its submit): when
         // the tree's key moved since the submit, its facts go, so it is no one's evidence and never reused

@@ -219,7 +219,6 @@ pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Resu
 }
 
 /// The reserve for the user (MiB, threads) of the machine [`LOCAL`] in the `jobs.sizing` table SIZING reads now.
-#[cfg(any(test, target_os = "linux"))]
 pub(super) fn reserve_of(sizing: Option<&super::queue::SizingRead>) -> (Option<u64>, Option<u32>) {
     let user = sizing.map_or(serde_json::Value::Null, |read| read());
     match super::sizing_table::resolve(&user, None, LOCAL) {

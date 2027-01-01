@@ -184,7 +184,6 @@ pub struct RunnersChanged {
     pub runners: Vec<runstav::methods::runners::Runner>,
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RunnerPut {
     pub record: crate::runners::registry::Record,

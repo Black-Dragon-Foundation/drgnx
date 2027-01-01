@@ -415,7 +415,6 @@ pub struct Hooks {
     pub sizing: Option<queue::SizingRead>,
     /// This machine's registry record (`local`: its pause and switches, the one store of them), read before the queue
     /// opens so a paused machine starts no job before the registry's start; none: the defaults.
-    #[cfg(all(unix, not(target_os = "android")))]
     pub local: Option<crate::runners::registry::Record>,
     /// The OS's word that a file grew ([`LogWatcher`]): a plain local job's log is written by its process, so the feed
     /// hears of it through this; none: such a log is pushed at the job's end only.
@@ -576,7 +575,6 @@ impl Hooks {
             manifests_per_key: None,
             retention: None,
             sizing: None,
-            #[cfg(all(unix, not(target_os = "android")))]
             local: None,
             log_watch: None,
             confirm_ends: None,
@@ -1255,7 +1253,6 @@ impl Runner {
             store
         };
         let local = LocalRunner::new(b, hooks.admission, &root);
-        #[cfg(all(unix, not(target_os = "android")))]
         crate::runners::registry::seed_local(hooks.local.as_ref(), &local);
         let (owner, links) = match Queue::open_keyed(
             b,
@@ -1281,9 +1278,8 @@ impl Runner {
             // the job folders are items of the disk engine: it removes them by the policy's rules (`disk.kinds.job-folder`)
             queue.add_disk_source(Arc::new(disk::ExecSource::new(root.clone())));
             // jobs in slices (systemd) count what their slices use; admitting by count reads nothing
-            #[cfg(target_os = "linux")]
             if hooks.systemd && hooks.admission == crate::runners::local::Admission::Live {
-                queue.read_local_use(crate::runners::local::local_use(b));
+                crate::platform::read_local_use(&queue, b);
             }
             if let Some(read) = hooks.wait_limit.clone() {
                 queue.read_wait_limit(read);
@@ -2339,22 +2335,8 @@ fn log_tell(queue: Arc<Queue>, id: &str, log: PathBuf) -> LogTell {
 /// Wait until the process PID that started at START_TIME is gone: on Linux for the pidfd's event (no polling), else (or
 /// where a pidfd cannot be had) by looking every 100 ms. The agent workbench waits for an agent process the same way.
 pub async fn wait_gone(pid: i32, start_time: u64) {
-    #[cfg(target_os = "linux")]
-    if let Some(fd) = rustix::process::Pid::from_raw(pid)
-        .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok())
-    {
-        // checked once the descriptor is held, so a reused pid is never waited on
-        if !unit::runs_async(pid, start_time).await {
-            return;
-        }
-        // SAFETY: `fd` is an open pidfd that the `AsyncFd` now owns for as long as it lives.
-        let registered = unsafe {
-            tokio::io::unix::AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE)
-        };
-        if let Ok(a) = registered {
-            annall::done(a.readable().await, "mod");
-            return;
-        }
+    if crate::platform::gone_by_event(pid, start_time).await {
+        return;
     }
     looked_gone(pid, start_time).await;
 }
@@ -2582,7 +2564,7 @@ pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &Ask) -> Result<UserJo
             "a container job takes no env or memory_max: the image's caps apply",
         ));
     }
-    if cfg!(target_os = "macos") && p.memory_max.is_some() {
+    if !crate::platform::CAPS_JOB_MEMORY && p.memory_max.is_some() {
         return Err(error(
             ErrorCode::InvalidParams,
             "memory_max: macOS has no memory cap for jobs",
