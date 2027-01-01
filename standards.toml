@@ -75,7 +75,7 @@ stund = { clean = true, state = true }
 eitri = { platform = true, clean = true, state = true }
 draugr = { clean = true, state = true, state_later = ["no-poll"] }
 ratatoskr = { clean = true, state = true, lean = true }
-holl = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+holl = { platform = true, clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stofn = { platform = true, clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
 vaka = { clean = true, state = true, lean = true }

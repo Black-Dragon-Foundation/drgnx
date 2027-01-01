@@ -13,7 +13,6 @@ use leidangr::exec::hostgrants::{CardHub, CardRead, Posted};
 use leidangr::exec::{ReturnedHistory, SessionMachines, Work};
 use leidangr::host::Host;
 use leidangr::port::{self, hub, hub_events, service, service_events};
-#[cfg(all(unix, not(target_os = "android")))]
 use leidangr::runners::registry::{Store, UrdrStore};
 use runstav::methods::runners::{AuditKind, AuditRow, CheckEnded};
 use runstav::service::{LinkCaller, Service};
@@ -207,7 +206,6 @@ fn internal(e: String) -> wire::Error {
 }
 
 /// The runner records as `work.db` keeps them.
-#[cfg(all(unix, not(target_os = "android")))]
 fn records(front: &Front) -> UrdrStore {
     UrdrStore(front.writer.db.clone())
 }
@@ -306,15 +304,12 @@ impl Hub {
                 self.sessions()?.keep(&p.sid, &p.machine);
                 Ok(Value::Null)
             }
-            #[cfg(all(unix, not(target_os = "android")))]
             hub::RUNNER_ROWS => answer(records(front).list().await.map_err(internal)?),
-            #[cfg(all(unix, not(target_os = "android")))]
             hub::RUNNER_PUT => {
                 let p: port::RunnerPut = params(data)?;
                 records(front).put(&p.record).await.map_err(internal)?;
                 Ok(Value::Null)
             }
-            #[cfg(all(unix, not(target_os = "android")))]
             hub::RUNNER_REMOVE => {
                 let p: port::RunnerName = params(data)?;
                 records(front).remove(&p.name).await.map_err(internal)?;

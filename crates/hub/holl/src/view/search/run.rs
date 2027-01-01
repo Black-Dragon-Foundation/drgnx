@@ -135,10 +135,7 @@ pub(super) fn ctx_of(
 
 /// The snapshot of a file of META whose bytes are BYTES (none past [`DIGEST_MAX`]).
 fn snap_of(meta: &std::fs::Metadata, bytes: Option<&[u8]>) -> Snap {
-    #[cfg(unix)]
     let inode = std::os::unix::fs::MetadataExt::ino(meta);
-    #[cfg(not(unix))]
-    let inode = 0;
     Snap {
         size: meta.len(),
         mtime: meta.modified().ok(),

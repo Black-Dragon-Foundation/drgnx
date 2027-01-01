@@ -4,10 +4,8 @@
 pub use leidangr::runners::methods::*;
 
 use crate::front::Front;
-#[cfg(all(unix, not(target_os = "android")))]
 use runstav::wire::{Error, ErrorCode};
 
-#[cfg(all(unix, not(target_os = "android")))]
 fn error(code: ErrorCode, message: impl ToString) -> Error {
     Error::new(code, message.to_string())
 }
@@ -25,7 +23,6 @@ pub(crate) fn bundles(b: &saman::Blocking) -> std::path::PathBuf {
     )
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 mod on {
     use super::*;
     use crate::runners::registry::{Cfg, Registry, UrdrStore};
@@ -43,36 +40,7 @@ mod on {
         if let Some(id) = stig::var("DRGNX_TEST_HUB_BOOT_ID") {
             return id;
         }
-        #[cfg(target_os = "macos")]
-        {
-            // a sysctl, not a file: the token is for the Linux read
-            _ = b;
-            let mut buf = [0u8; 64];
-            let mut len = buf.len();
-            // SAFETY: a NUL-terminated name, a buffer of LEN bytes and its length; no new value
-            let rc = unsafe {
-                libc::sysctlbyname(
-                    c"kern.bootsessionuuid".as_ptr(),
-                    buf.as_mut_ptr().cast(),
-                    &mut len,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            };
-            if rc != 0 {
-                return String::new();
-            }
-            String::from_utf8_lossy(&buf[..len])
-                .trim_end_matches('\0')
-                .trim()
-                .to_string()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            eitri::fs::read_to_string(b, "/proc/sys/kernel/random/boot_id")
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default()
-        }
+        crate::platform::boot_id(b)
     }
 
     #[cfg(test)]
@@ -248,97 +216,9 @@ mod on {
     }
 }
 
-#[cfg(all(test, unix, not(target_os = "android")))]
-mod link_dir_tests {
-    use super::on::{link_dir, link_dir_in};
-    use std::path::PathBuf;
-
-    // [D] pure
-    #[test]
-    fn a_long_runtime_folder_gets_a_short_private_one_and_a_short_one_stays() {
-        saman::entry(|b| {
-            assert_eq!(
-                link_dir(b, Some("/run/user/1000".into())).unwrap(),
-                PathBuf::from("/run/user/1000")
-            );
-            let long = PathBuf::from("/tmp/a-runtime-folder-far-too-long-for-ssh-sockets");
-            let d = link_dir(b, Some(long.clone())).unwrap();
-            assert_ne!(d, long);
-            assert!(d.as_os_str().len() <= 24, "{d:?}");
-        })
-        .unwrap();
-    }
-
-    // [D] pure: a long temporary folder (macOS's /var/folders/…/T/) is passed over for /tmp
-    #[test]
-    fn a_long_temporary_folder_gives_one_under_tmp() {
-        saman::entry(|b| {
-            let long = std::path::Path::new("/var/folders/5n/5t77mfb93jd7q8v9s6f0dn0m0000gn/T");
-            let d = link_dir_in(b, None, long).unwrap();
-            assert!(d.starts_with("/tmp") && d.as_os_str().len() <= 24, "{d:?}");
-        })
-        .unwrap();
-    }
-
-    /// A short folder under `/tmp`, so that a folder of ours inside it stays under the length limit.
-    fn short_tmp() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .prefix("")
-            .rand_bytes(1)
-            .tempdir_in("/tmp")
-            .unwrap()
-    }
-
-    // [D] pure: macOS's `/tmp` is a link, and the files of a link folder are written through no link
-    #[test]
-    fn a_temporary_folder_behind_a_link_gives_one_that_can_be_written_in() {
-        saman::entry(|b| {
-            let base = short_tmp();
-            let real = base.path().join("r");
-            eitri::fs::create_dir(b, &real).unwrap();
-            let link = base.path().join("l");
-            eitri::fs::symlink(b, &real, &link).unwrap();
-            let d = link_dir_in(b, None, &link).unwrap();
-            assert!(d.starts_with(&real), "{d:?} is not the real folder");
-            eitri::fs::write(b, d.join("ssh_config"), "Host *\n").unwrap();
-        })
-        .unwrap();
-    }
-
-    // [D] pure: another account can put a link with our folder's name in a shared temporary folder
-    #[test]
-    fn a_link_with_the_folders_name_is_refused_and_not_followed() {
-        saman::entry(|b| {
-            let base = short_tmp();
-            let target = base.path().join("x");
-            eitri::fs::create_dir(b, &target).unwrap();
-            let name = format!("drgnx-hub-{}", rustix::process::getuid().as_raw());
-            eitri::fs::symlink(b, &target, base.path().join(&name)).unwrap();
-            link_dir_in(b, None, base.path()).expect_err("the link was taken as our folder");
-            let inside = eitri::fs::read_dir(b, &target).unwrap().count();
-            assert_eq!(inside, 0, "something was made behind the link");
-        })
-        .unwrap();
-    }
-}
-
-#[cfg(not(all(unix, not(target_os = "android"))))]
-mod on {
-    use super::*;
-    use std::sync::Arc;
-
-    #[derive(Default)]
-    pub struct Hub;
-
-    pub(super) struct Registry;
-
-    pub fn start(_: &Arc<Front>) {}
-}
-
-#[cfg(all(feature = "test-hooks", unix, not(target_os = "android")))]
+#[cfg(feature = "test-hooks")]
 pub(crate) use on::played_dir;
 pub use on::{Hub, start};
-#[cfg(all(unix, not(target_os = "android")))]
 pub(crate) use on::{hub_boot_id, link_dir};
 
 /// EDIT written into MACHINE's reserve keys (`jobs.sizing`), into the user's own table; the hub reads its files again
@@ -415,4 +295,78 @@ pub(crate) fn publish(f: &Front, list: &[runstav::methods::runners::Runner]) {
     f.bus.runners.transition(straumr::Delta::Runners {
         names: list.iter().map(|r| r.name.clone()).collect(),
     });
+}
+
+#[cfg(test)]
+mod link_dir_tests {
+    use super::on::{link_dir, link_dir_in};
+    use std::path::PathBuf;
+
+    // [D] pure
+    #[test]
+    fn a_long_runtime_folder_gets_a_short_private_one_and_a_short_one_stays() {
+        saman::entry(|b| {
+            assert_eq!(
+                link_dir(b, Some("/run/user/1000".into())).unwrap(),
+                PathBuf::from("/run/user/1000")
+            );
+            let long = PathBuf::from("/tmp/a-runtime-folder-far-too-long-for-ssh-sockets");
+            let d = link_dir(b, Some(long.clone())).unwrap();
+            assert_ne!(d, long);
+            assert!(d.as_os_str().len() <= 24, "{d:?}");
+        })
+        .unwrap();
+    }
+
+    // [D] pure: a long temporary folder (macOS's /var/folders/…/T/) is passed over for /tmp
+    #[test]
+    fn a_long_temporary_folder_gives_one_under_tmp() {
+        saman::entry(|b| {
+            let long = std::path::Path::new("/var/folders/5n/5t77mfb93jd7q8v9s6f0dn0m0000gn/T");
+            let d = link_dir_in(b, None, long).unwrap();
+            assert!(d.starts_with("/tmp") && d.as_os_str().len() <= 24, "{d:?}");
+        })
+        .unwrap();
+    }
+
+    /// A short folder under `/tmp`, so that a folder of ours inside it stays under the length limit.
+    fn short_tmp() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("")
+            .rand_bytes(1)
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+
+    // [D] pure: macOS's `/tmp` is a link, and the files of a link folder are written through no link
+    #[test]
+    fn a_temporary_folder_behind_a_link_gives_one_that_can_be_written_in() {
+        saman::entry(|b| {
+            let base = short_tmp();
+            let real = base.path().join("r");
+            eitri::fs::create_dir(b, &real).unwrap();
+            let link = base.path().join("l");
+            eitri::fs::symlink(b, &real, &link).unwrap();
+            let d = link_dir_in(b, None, &link).unwrap();
+            assert!(d.starts_with(&real), "{d:?} is not the real folder");
+            eitri::fs::write(b, d.join("ssh_config"), "Host *\n").unwrap();
+        })
+        .unwrap();
+    }
+
+    // [D] pure: another account can put a link with our folder's name in a shared temporary folder
+    #[test]
+    fn a_link_with_the_folders_name_is_refused_and_not_followed() {
+        saman::entry(|b| {
+            let base = short_tmp();
+            let target = base.path().join("x");
+            eitri::fs::create_dir(b, &target).unwrap();
+            let name = format!("drgnx-hub-{}", rustix::process::getuid().as_raw());
+            eitri::fs::symlink(b, &target, base.path().join(&name)).unwrap();
+            link_dir_in(b, None, base.path()).expect_err("the link was taken as our folder");
+            let inside = eitri::fs::read_dir(b, &target).unwrap().count();
+            assert_eq!(inside, 0, "something was made behind the link");
+        })
+        .unwrap();
+    }
 }

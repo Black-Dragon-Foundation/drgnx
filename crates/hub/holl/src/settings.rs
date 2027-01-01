@@ -136,10 +136,13 @@ mod tests {
 
     /// Pattern C, as above: the save of a program is held between its steps. A file that is empty for a moment is not
     /// taken, a `settings set` does not write over it, and the close is a word.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_file_that_a_program_writes_in_place_is_told_and_its_close_is_a_word() {
         use std::io::Write;
+        // a system that tells no close has no such word
+        if !eitri::watch::Kinds::CLOSE_IS_TOLD {
+            return;
+        }
         saman::entry(|b| {
             let home = tempfile::tempdir().unwrap();
             let config = home.path().join("config");

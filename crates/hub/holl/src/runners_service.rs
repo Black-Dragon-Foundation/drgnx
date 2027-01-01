@@ -2,11 +2,8 @@
 //! that the hub forwards, with the hub behind the link ([`leidangr::port`]).
 
 use crate::link::Link;
-#[cfg(all(unix, not(target_os = "android")))]
 use leidangr::port::{RunnerName, RunnerPut, hub};
-#[cfg(all(unix, not(target_os = "android")))]
 use leidangr::runners::registry::{Record, Store};
-#[cfg(all(unix, not(target_os = "android")))]
 use mimir::BoxFuture;
 use serde_json::Value;
 use std::sync::Arc;
@@ -17,7 +14,6 @@ mod check_ends;
 mod compose;
 mod conns;
 mod disk;
-#[cfg(all(unix, not(target_os = "android")))]
 mod history;
 mod host;
 mod keys;
@@ -51,10 +47,8 @@ pub(crate) const TEST_RUNNER_LINE: &str = "test/runner-line";
 pub(crate) const TEST_RUNNER_REST: &str = "test/runner-rest";
 
 /// The registry's store over the link: the records are in the hub's `work.db`.
-#[cfg(all(unix, not(target_os = "android")))]
 pub struct Records(pub Arc<Link>);
 
-#[cfg(all(unix, not(target_os = "android")))]
 impl Records {
     async fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
         let asked = self
@@ -69,7 +63,6 @@ impl Records {
     }
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
 impl Store for Records {
     fn list(&self) -> BoxFuture<'_, Result<Vec<Record>, String>> {
         Box::pin(async move {

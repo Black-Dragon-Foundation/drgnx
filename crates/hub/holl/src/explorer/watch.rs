@@ -36,12 +36,7 @@ const NAMES: Kinds = Kinds::CREATE
     .union(Kinds::REMOVE)
     .union(Kinds::REMOVE_SELF);
 
-/// A finished write of a file in a folder: no change of the listing, and one of git's marks.
-#[cfg(not(target_os = "macos"))]
-const WRITES: Kinds = Kinds::CLOSE_WRITE;
-/// macOS has no event for a close: it says that the file changed.
-#[cfg(target_os = "macos")]
-const WRITES: Kinds = Kinds::CLOSE_WRITE.union(Kinds::MODIFY);
+use crate::platform::WRITES;
 
 /// What a connection's thread hears.
 enum Heard {

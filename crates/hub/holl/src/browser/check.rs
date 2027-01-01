@@ -85,10 +85,7 @@ fn decoded_len(base64: &str) -> u64 {
     (base64.len() as u64 / 4 * 3).saturating_sub(pad as u64)
 }
 
-/// Whether a browser stderr line names a path under `/sys/`.
-fn names_sys(line: &str) -> bool {
-    line.contains("/sys/")
-}
+use crate::platform::names_sys;
 
 /// Run the check, keep its result for the doctor and answer it.  Never fails: a check that could not run is a result
 /// with `ok: false` and `why`.

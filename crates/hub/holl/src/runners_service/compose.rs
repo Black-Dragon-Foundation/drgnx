@@ -14,7 +14,6 @@ use crate::services::{Boxed, Needs};
 use bifrost::upstream::CERT_VARS;
 use forseti::disk::policy::OwnerCaps;
 use hattr::View;
-#[cfg(all(unix, not(target_os = "android")))]
 use leidangr::exec::ReturnedHistory;
 use leidangr::exec::methods::{SealedRun, start_as};
 use leidangr::exec::{Events, Hooks, Runner, SessionMachines, Work};
@@ -146,7 +145,6 @@ pub(super) fn compose_at(dir: &Path, stores: Stores) -> Arc<Inner> {
         keys: Arc::new(leidangr::runners::keys::Keys::leased()),
         bus,
         tree: saman::tree::Tree::strict("runners-service", saman::tree::Mode::InOrder),
-        #[cfg(all(unix, not(target_os = "android")))]
         registry: OnceLock::new(),
         told: Told::default(),
         cards: Mutex::default(),
@@ -156,7 +154,7 @@ pub(super) fn compose_at(dir: &Path, stores: Stores) -> Arc<Inner> {
         trying: AtomicBool::new(false),
         conns: super::conns::Conns::default(),
         nevers: Default::default(),
-        #[cfg(all(feature = "test-hooks", unix, not(target_os = "android")))]
+        #[cfg(feature = "test-hooks")]
         played: crate::runners::methods::played_dir()
             .map(std::sync::OnceLock::from)
             .unwrap_or_default(),
@@ -184,9 +182,8 @@ pub(super) struct Inner {
     /// The owners of the registry's tasks, ended at prepare-stop.
     pub(super) tree: saman::tree::Tree,
     /// The folder of the runners that a test plays, in place of ssh.
-    #[cfg(all(feature = "test-hooks", unix, not(target_os = "android")))]
+    #[cfg(feature = "test-hooks")]
     pub(super) played: OnceLock<PathBuf>,
-    #[cfg(all(unix, not(target_os = "android")))]
     pub(super) registry: OnceLock<Arc<leidangr::runners::registry::Registry>>,
     /// This machine's addresses and ports, as a job's proxy refuses them.
     pub(super) nevers: kanna::nevers::Nevers,
@@ -455,7 +452,6 @@ impl Inner {
             .ok_or_else(|| villa::Error::unavailable("no settings have come from the hub yet"))?;
         // this machine's pause and switches are its runner record's: they are in force before the queue opens, and a
         // record that is not read leaves the machine closed
-        #[cfg(all(unix, not(target_os = "android")))]
         let local = {
             let link = self
                 .link
@@ -490,12 +486,9 @@ impl Inner {
             let quiet_minutes = now.clone();
             let manifests_per_key = now.clone();
             let retention = now.clone();
-            #[cfg(all(unix, not(target_os = "android")))]
             let history = inner.link.get().cloned().map(|link| {
                 Arc::new(super::history::History::new(link)) as Arc<dyn ReturnedHistory>
             });
-            #[cfg(not(all(unix, not(target_os = "android"))))]
-            let history = None;
             // every field is named: a new hook does not build before this process has said what it is here
             let store = match inner.stores.to_open(b, Kind::Jobs) {
                 Ok(store) => store,
@@ -530,7 +523,6 @@ impl Inner {
                 },
                 projects: Some(Arc::new(super::projects::HubProjects(inner.clone()))),
                 cards: Some(Arc::new(super::cards::HubCards(inner.clone()))),
-                #[cfg(all(unix, not(target_os = "android")))]
                 local,
                 wait_limit: Some(Arc::new(move || wait_limit().wait_limit)),
                 quiet_minutes: Some(Arc::new(move || quiet_minutes().quiet_minutes)),
@@ -590,7 +582,6 @@ impl Inner {
         crate::clock::blocking(move |b| inner.nevers.start(b, &inner.tree))
             .await
             .map_err(|e| villa::Error::internal(e.to_string()))?;
-        #[cfg(all(unix, not(target_os = "android")))]
         self.open_registry().await?;
         Ok(())
     }
@@ -608,7 +599,6 @@ impl Inner {
 
     /// The registry over the hub's records, and its links to the runners, in the background: an unreachable runner
     /// delays nothing.
-    #[cfg(all(unix, not(target_os = "android")))]
     async fn open_registry(self: &Arc<Self>) -> villa::Result<()> {
         use leidangr::runners::registry::{Cfg, Registry};
         let (Some(link), Some(queue)) = (self.link.get().cloned(), self.runner.queue()) else {

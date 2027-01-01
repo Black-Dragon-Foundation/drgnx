@@ -195,13 +195,9 @@ pub async fn run<W, F>(
 
 /// A child for the log: its pid and the start of its command line (empty when `/proc` does not say).
 fn describe(b2: &saman::Blocking, pid: i32) -> String {
-    let cmd = eitri::read_file(
-        b2,
-        std::path::Path::new(&format!("/proc/{pid}/cmdline")),
-        256,
-    )
-    .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
-    .unwrap_or_default();
+    let cmd = eitri::read_file(b2, &crate::platform::cmdline_of(pid), 256)
+        .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+        .unwrap_or_default();
     format!("pid {pid} {}", cmd.trim())
 }
 
