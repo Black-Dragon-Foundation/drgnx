@@ -21,6 +21,10 @@ tafl::model! {
     pub struct Slot {
         /// What the focused tile says of a mode: resize, or full size ([`crate::tiles`]); empty: nothing.
         pub mark: String,
+        /// The part of the tile that a held tab would take: `into`, `left`, `right`, `up`, `down`; empty: none.
+        pub drop: String,
+        /// The group worked in last, of two or more: an empty tile says so with the line that a tab has.
+        pub active: bool,
         pub axis: String,
         pub weight: u64,
         pub focused: bool,
@@ -84,6 +88,8 @@ pub enum SlotSpec {
         focused: bool,
         /// What the tile says of a mode ([`SlotSpec::mark_focused`]).
         mark: String,
+        drop: &'static str,
+        active: bool,
     },
     Split {
         axis: &'static str,
@@ -132,6 +138,8 @@ fn spec_node(n: &Node, focus: &Focus) -> SlotSpec {
             id: g.0,
             focused: *focus.base() == Focus::Center(*g),
             mark: String::new(),
+            drop: "",
+            active: false,
         },
         Node::Split {
             axis,
@@ -152,13 +160,29 @@ fn spec_node(n: &Node, focus: &Focus) -> SlotSpec {
 }
 
 impl SlotSpec {
-    /// The group with id GROUP says MARK.
-    pub(crate) fn mark_group(&mut self, group: u64, mark: &str) {
+    /// A held tab would take the PART of the group with id GROUP, which says MARK there.
+    pub(crate) fn mark_group(&mut self, group: u64, mark: &str, part: &'static str) {
         match self {
-            SlotSpec::Group { id, mark: to, .. } if *id == group => mark.clone_into(to),
+            SlotSpec::Group {
+                id, mark: to, drop, ..
+            } if *id == group => {
+                mark.clone_into(to);
+                *drop = part;
+            }
             SlotSpec::Group { .. } => {}
             SlotSpec::Split { kids, .. } => {
-                kids.iter_mut().for_each(|(_, k)| k.mark_group(group, mark));
+                kids.iter_mut()
+                    .for_each(|(_, k)| k.mark_group(group, mark, part));
+            }
+        }
+    }
+
+    /// The group with id GROUP is the one worked in last.
+    pub(crate) fn mark_active(&mut self, group: u64) {
+        match self {
+            SlotSpec::Group { id, active, .. } => *active = *id == group,
+            SlotSpec::Split { kids, .. } => {
+                kids.iter_mut().for_each(|(_, k)| k.mark_active(group));
             }
         }
     }
@@ -187,6 +211,8 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
             id: g.0,
             focused: focus == Focus::Center(g),
             mark: String::new(),
+            drop: "",
+            active: false,
         },
         None => spec_node(&win.center.tree, &focus),
     };
@@ -473,10 +499,18 @@ fn write_tree(
         ) -> Obj<Slot> {
             let own = lists.next().expect("a list for every slot");
             match s {
-                SlotSpec::Group { id, focused, mark } => w.insert_in(
+                SlotSpec::Group {
+                    id,
+                    focused,
+                    mark,
+                    drop,
+                    active,
+                } => w.insert_in(
                     slab,
                     Slot {
                         mark: mark.clone(),
+                        drop: (*drop).to_owned(),
+                        active: *active,
                         axis: String::new(),
                         weight,
                         focused: *focused,
@@ -506,6 +540,8 @@ fn write_tree(
                         slab,
                         Slot {
                             mark: String::new(),
+                            drop: String::new(),
+                            active: false,
                             axis: (*axis).to_owned(),
                             weight,
                             focused: false,

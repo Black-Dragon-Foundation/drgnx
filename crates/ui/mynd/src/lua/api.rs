@@ -392,6 +392,11 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.unseen();
                 }
             }
+            "through" => {
+                if truthy(&v) {
+                    b.through();
+                }
+            }
             "colour" => {
                 b.colour(token(&v)?);
             }

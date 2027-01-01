@@ -421,6 +421,8 @@ pub(crate) struct Mods {
     pub large: bool,
     /// The block keeps its room and is not drawn and not read out: words that will be there again.
     pub unseen: bool,
+    /// The pointer goes through the block and what is in it, to what lies under them.
+    pub through: bool,
     /// The block's ring takes the focus colour while the focus is in the block.
     pub focus_within: bool,
     /// The kit draws the block whole, with its states: the marks of a row are not drawn on it.

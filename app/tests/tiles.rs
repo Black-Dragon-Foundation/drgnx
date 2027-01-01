@@ -113,6 +113,18 @@ fn a_middle_click_closes_and_a_split_beside_a_page_makes_an_empty_tile() {
         draw(&mut app, b, A);
         let says = "Open a file here, or close the tile.";
         assert!(app.window_text(A).contains(says), "{}", app.window_text(A));
+        // the keys are on the button of the empty tile: Enter closes it
+        key(
+            &mut app,
+            b,
+            A,
+            KeyEvent::plain(KeyCode::Named(Named::Enter)),
+        );
+        draw(&mut app, b, A);
+        assert!(!app.window_text(A).contains(says), "{}", app.window_text(A));
+        command(&mut app, b, A, "tile.split-down");
+        draw(&mut app, b, A);
+        assert!(app.window_text(A).contains(says), "{}", app.window_text(A));
         open(&mut app, b, d.path(), A, "three.txt");
         draw(&mut app, b, A);
         assert!(!app.window_text(A).contains(says));
@@ -172,6 +184,64 @@ fn the_agents_panel_hides_and_shows_by_key_and_by_button() {
         }
         draw(&mut app, b, A);
         assert_eq!(app.cards(A).len(), all, "shown again");
+    })
+    .unwrap();
+}
+
+/// Where each box of window A stands, by its kind and its words.
+fn stands(app: &mut App) -> Vec<String> {
+    let place = |f: mynd::BoxFact| format!("{} {} {} {}", f.kind, f.text, f.rect.x.0, f.rect.y.0);
+    app.window_boxes(A).into_iter().map(place).collect()
+}
+
+/// Proves: a tab held over the edge of a tile has its mark there, and nothing under the mark moves; Escape takes it.
+#[test]
+fn the_mark_of_a_drop_moves_nothing() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let pool = ex.handle();
+        let hub = erindi::Hub::open_at(d.path().join("none.sock"), erindi::Opts::default(), &pool);
+        let mut app = App::open(b, &Files::in_dir(d.path()), hub, pool).expect("the app");
+        app.add_window(A, (1400, 900), 120);
+        configure(&mut app, A, (1400, 900));
+        draw(&mut app, b, A);
+        open(&mut app, b, d.path(), A, "one.txt");
+        read_done(b, &ex, &mut app, &d.path().join("one.txt"));
+        command(&mut app, b, A, "view.keep");
+        open(&mut app, b, d.path(), A, "two.txt");
+        read_done(b, &ex, &mut app, &d.path().join("two.txt"));
+        draw(&mut app, b, A);
+        let tab = middle(&mut app, A, "two.txt");
+        let cards = app.cards(A);
+        let card = cards
+            .iter()
+            .find(|c| {
+                let (x, y) = (c.x.0, c.y.0);
+                (x..x + c.w.0).contains(&tab.0) && (y..y + c.h.0).contains(&tab.1)
+            })
+            .expect("the tile of the tab");
+        let edge = (card.x.0 + card.w.0 - 8.0, card.y.0 + card.h.0 / 2.0);
+        let says = "Drop: a new tile at the right";
+        let before = stands(&mut app);
+        pointer(&mut app, b, A, tab, None);
+        pointer(&mut app, b, A, tab, Some(NHSHELL_BUTTON_PRESSED));
+        pointer(&mut app, b, A, (tab.0, tab.1 + 40.0), None);
+        pointer(&mut app, b, A, edge, None);
+        draw(&mut app, b, A);
+        assert!(app.window_text(A).contains(says), "{}", app.window_text(A));
+        let held = stands(&mut app);
+        for was in &before {
+            assert!(held.contains(was), "{was} moved: {held:?}");
+        }
+        key(
+            &mut app,
+            b,
+            A,
+            KeyEvent::plain(KeyCode::Named(Named::Escape)),
+        );
+        draw(&mut app, b, A);
+        assert!(!app.window_text(A).contains(says));
     })
     .unwrap();
 }

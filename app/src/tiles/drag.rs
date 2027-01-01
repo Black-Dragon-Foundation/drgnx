@@ -21,15 +21,23 @@ pub(super) struct Dragged {
     from: u64,
 }
 
-/// The tile that a drop on TARGET goes to, and what its mark says.
-fn mark_of(target: MoveTarget) -> Option<(GroupId, &'static str)> {
+/// The tile that a drop on TARGET goes to, and the side of it that the new tile takes (none: into the tile).
+fn mark_of(target: MoveTarget) -> Option<(GroupId, Option<Side>)> {
     match target {
-        MoveTarget::Group(g) => Some((g, "Drop here")),
-        MoveTarget::NewGroup(g, Side::Left) => Some((g, "Drop: a new tile at the left")),
-        MoveTarget::NewGroup(g, Side::Up) => Some((g, "Drop: a new tile above")),
-        MoveTarget::NewGroup(g, Side::Right) => Some((g, "Drop: a new tile at the right")),
-        MoveTarget::NewGroup(g, Side::Down) => Some((g, "Drop: a new tile below")),
+        MoveTarget::Group(g) => Some((g, None)),
+        MoveTarget::NewGroup(g, side) => Some((g, Some(side))),
         _ => None,
+    }
+}
+
+/// The part of the tile that the mark of a drop at SIDE fills (`app/chrome/window.luau`), and its words.
+pub(crate) fn mark_words(side: Option<Side>) -> (&'static str, &'static str) {
+    match side {
+        None => ("into", "Drop here"),
+        Some(Side::Left) => ("left", "Drop: a new tile at the left"),
+        Some(Side::Up) => ("up", "Drop: a new tile above"),
+        Some(Side::Right) => ("right", "Drop: a new tile at the right"),
+        Some(Side::Down) => ("down", "Drop: a new tile below"),
     }
 }
 
@@ -40,7 +48,7 @@ fn is_tab(held: &Held) -> bool {
 
 impl App {
     /// Put MARK on its tile (none: no mark); whether it changed.
-    pub(crate) fn set_drop_mark(&mut self, mark: Option<(GroupId, &'static str)>) -> bool {
+    pub(crate) fn set_drop_mark(&mut self, mark: Option<(GroupId, Option<Side>)>) -> bool {
         if self.tiles.mark == mark {
             return false;
         }
@@ -49,8 +57,8 @@ impl App {
         true
     }
 
-    /// The mark of a drop: the tile and its words.
-    pub(crate) fn drop_mark(&self) -> Option<(GroupId, &'static str)> {
+    /// The mark of a drop: the tile and its side.
+    pub(crate) fn drop_mark(&self) -> Option<(GroupId, Option<Side>)> {
         self.tiles.mark
     }
 

@@ -454,12 +454,13 @@ impl Documents {
             }
             let mut blocks = vec![x.root];
             let mut cur = x.root;
+            let takes = |k: BlockId| holds(k) && self.tree.get(k).is_some_and(|n| !n.mods.through);
             while let Some(k) = self
                 .tree
                 .children(cur)
                 .into_iter()
                 .rev()
-                .find(|k| holds(*k))
+                .find(|k| takes(*k))
             {
                 blocks.push(k);
                 cur = k;
