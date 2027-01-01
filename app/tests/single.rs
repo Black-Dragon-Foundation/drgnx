@@ -9,6 +9,8 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use skel::event::{ConfigureEv, NHSHELL_STATE_ACTIVATED, Record, ShellEvent};
+
 use drgnx::args::Args;
 use drgnx::frame::{App, WindowAct};
 use drgnx::single::{First, Start, start, start_within};
@@ -256,6 +258,115 @@ fn a_path_that_is_not_there_is_the_second_starts_error() {
         };
         assert!(e.to_string().contains("There is no file or folder"), "{e}");
         drop(one);
+    })
+    .unwrap();
+}
+
+/// A folder NAME in DIR that holds the file FILE.
+fn folder_with(b: &saman::Blocking, dir: &Path, name: &str, file: &str) -> PathBuf {
+    let root = dir.join(name);
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, &root).unwrap();
+    eitri::fs::write(b, root.join(file), "one\n").unwrap();
+    root
+}
+
+/// The call of a start that was given the folder PATH.
+fn folder_call(path: &Path) -> String {
+    let call = Call {
+        call: CALL,
+        folder: true,
+        path: Some(runstav::path_text::encode(path)),
+        ..Call::default()
+    };
+    serde_json::to_string(&call).unwrap()
+}
+
+/// The compositor says that window ID is in STATES.
+fn states(app: &mut App, id: u64, states: u32) {
+    let ev = ConfigureEv {
+        w: 1440,
+        h: 900,
+        states,
+        serial: 2,
+    };
+    app.step(Record::new(ShellEvent::Configure(ev), id, 0))
+        .expect("the configure");
+}
+
+fn root_of(app: &App, os: u64) -> Option<PathBuf> {
+    app.project_at(os).map(|p| p.root().to_path_buf())
+}
+
+// Proves: a folder that a second start gives is what the window shows then: its title, its tabs and its Explorer.
+#[test]
+fn a_folder_given_to_the_editor_changes_all_of_its_window() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let env = env_in(b, d.path());
+        let one = folder_with(b, d.path(), "aaa_project", "AAA_ONLY.txt");
+        let two = folder_with(b, d.path(), "bbb_project", "BBB_ONLY.txt");
+        let mut first = first(b, &env);
+        let rt = saman::Executor::new(1).unwrap();
+        let mut app = app(b, &rt, d.path());
+        app.open_now(b, &one).unwrap();
+        app.pin_file_tab(1, &one.join("AAA_ONLY.txt")).unwrap();
+        common::turn(&mut app, b, 1);
+        assert!(app.window_text(1).contains("AAA_ONLY"));
+        app.take_calls_of(&mut first).unwrap();
+        common::titles();
+        let mut caller = call(b, &env, &folder_call(&two));
+        until_app(b, &rt, &mut app, |app| {
+            common::turn(app, b, 1);
+            root_of(app, 1).as_deref() == Some(&*two)
+        });
+        assert_eq!(line(&mut caller), TAKEN);
+        // no hub lists the files here: the Explorer's own root says what it lists
+        assert_eq!(app.explorer().map(|x| x.root().to_path_buf()), Some(two));
+        let text = app.window_text(1);
+        assert!(text.contains("bbb_project"), "{text}");
+        assert!(!text.contains("AAA_ONLY"), "{text}");
+        assert!(!text.contains("aaa_project"), "{text}");
+        let title = common::titles().pop().map(|(_, t)| t);
+        assert_eq!(title.as_deref(), Some("bbb_project"));
+        drop(app);
+    })
+    .unwrap();
+}
+
+// Proves: with two windows and the keyboard in neither, a folder opens in the window that had the keyboard last.
+#[test]
+fn a_folder_goes_to_the_window_that_had_the_keyboard_last() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let env = env_in(b, d.path());
+        let one = folder_with(b, d.path(), "aaa_project", "AAA_ONLY.txt");
+        let two = folder_with(b, d.path(), "bbb_project", "BBB_ONLY.txt");
+        let mut first = first(b, &env);
+        let rt = saman::Executor::new(1).unwrap();
+        let mut app = app(b, &rt, d.path());
+        app.open_now(b, &one).unwrap();
+        app.run_id(b, 1, "window.new-for-project", serde_json::Value::Null);
+        common::turn(&mut app, b, 1);
+        common::configure(&mut app, 100, (1440, 900));
+        common::draw(&mut app, b, 100);
+        // the keyboard goes to the first window, then to the new one, then to a terminal
+        states(&mut app, 1, NHSHELL_STATE_ACTIVATED);
+        states(&mut app, 1, 0);
+        states(&mut app, 100, NHSHELL_STATE_ACTIVATED);
+        states(&mut app, 100, 0);
+        app.take_calls_of(&mut first).unwrap();
+        let mut caller = call(b, &env, &folder_call(&two));
+        until_app(b, &rt, &mut app, |app| {
+            common::turn_only(app, b);
+            [1, 100]
+                .iter()
+                .any(|os| root_of(app, *os).as_deref() == Some(&*two))
+        });
+        assert_eq!(line(&mut caller), TAKEN);
+        assert_eq!(root_of(&app, 100), Some(two));
+        assert_eq!(root_of(&app, 1), Some(one));
+        drop(app);
     })
     .unwrap();
 }

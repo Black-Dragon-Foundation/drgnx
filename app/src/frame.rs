@@ -23,8 +23,8 @@ use glitnir::layer::{Frame, LayerCommit, LayerKind};
 use kvardi::{DevicePos, Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
-    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_FULLSCREEN,
-    NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
+    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_ACTIVATED,
+    NHSHELL_STATE_FULLSCREEN, NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
 };
 
 /// The evdev code of the primary button.
@@ -106,6 +106,8 @@ pub struct Win {
     pub configured: bool,
     /// What the compositor says it is (`NHSHELL_STATE_*`): maximised, full screen, tiled at an edge.
     pub states: u32,
+    /// When it last got the keyboard, against the other windows: the larger, the later; 0: never.
+    pub(crate) had_keyboard: u64,
     /// The title that the desktop has for it ([`App::sync_titles`] is its writer).
     pub(crate) title: String,
     /// The start page's recent folders in the frame that was given to the compositor last, and in the frame that is on
@@ -1451,6 +1453,7 @@ impl App {
                 commits: 0,
                 configured: false,
                 states: 0,
+                had_keyboard: 0,
                 title,
             },
         );
@@ -1563,6 +1566,8 @@ impl App {
         // outputs are no window's: the displays hear every record
         let changes = self.displays.on_event(&ev);
         let scaled = self.scaled(&changes);
+        let later = self.windows.values().map(|w| w.had_keyboard).max();
+        let later = later.unwrap_or(0) + 1;
         let Some(w) = self.windows.get_mut(&ev.window) else {
             return Ok(scaled);
         };
@@ -1586,6 +1591,9 @@ impl App {
                 w.configured = true;
                 w.suspended = c.states & NHSHELL_STATE_SUSPENDED != 0;
                 let was = w.maximised();
+                if c.states & !w.states & NHSHELL_STATE_ACTIVATED != 0 {
+                    w.had_keyboard = later;
+                }
                 w.states = c.states;
                 let moved = w.maximised() != was;
                 w.dirty = true;

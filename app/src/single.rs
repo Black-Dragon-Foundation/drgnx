@@ -327,13 +327,15 @@ impl App {
         Ok(())
     }
 
-    /// The window that has the keyboard, else the first one.
+    /// The window that has the keyboard, else the one that had it last, else the first one. A command that is typed in
+    /// a terminal finds the keyboard in no window of the editor.
     pub(crate) fn front(&self) -> Option<u64> {
         let active = skel::event::NHSHELL_STATE_ACTIVATED;
+        // from the back: of equal ones the first wins
         self.windows
             .iter()
-            .find(|(_, w)| w.states & active != 0)
-            .or_else(|| self.windows.iter().next())
+            .rev()
+            .max_by_key(|(_, w)| (w.states & active != 0, w.had_keyboard))
             .map(|(id, _)| *id)
     }
 
