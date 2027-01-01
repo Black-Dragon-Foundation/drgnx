@@ -439,8 +439,9 @@ impl App {
                 let up = x.offer.as_ref().is_some_and(|o| o.kind == "first")
                     && x.offered_of.as_ref() == Some(root);
                 if !coming && (first || up) {
-                    let still = x.still(root).unwrap_or_default();
-                    if let Some((offer, ids)) = live::first_question(&still, &refused) {
+                    let still = x.still(root);
+                    let question = still.and_then(|s| live::first_question(&s, &refused));
+                    if let Some((offer, ids)) = question {
                         x.offer = Some(offer);
                         x.offered = ids;
                         x.offered_of = Some(root.clone());
