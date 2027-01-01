@@ -413,8 +413,6 @@ fn parallel_steps_are_labelled() {
 mod linux;
 
 /// Pattern D. The wrapper's offer matches its step's command as given, or inside what the CLI wrapped around it.
-
-/// Pattern D. The wrapper's offer matches its step's command as given, or inside what the CLI wrapped around it.
 #[test]
 fn an_offer_matches_its_steps_command() {
     assert!(command_matches("cat a", "cat a"));

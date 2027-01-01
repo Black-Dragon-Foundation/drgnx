@@ -38,25 +38,12 @@ pub fn connect_unix_timeout(
     path: impl AsRef<Path>,
     within: Duration,
 ) -> io::Result<UnixStream> {
+    use rustix::net::SocketAddrUnix;
     use rustix::net::sockopt::{Timeout, set_socket_timeout};
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
     if within.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
     }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let s = rustix::net::socket_with(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        rustix::net::SocketFlags::CLOEXEC,
-        None,
-    )?;
-    // macOS has no such socket flag
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let s = {
-        let s = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
-        rustix::io::fcntl_setfd(&s, rustix::io::FdFlags::CLOEXEC)?;
-        s
-    };
+    let s = crate::platform::unix_stream_socket()?;
     // the limit of a send is that of a connect too
     set_socket_timeout(&s, Timeout::Send, Some(within))?;
     match rustix::net::connect(&s, &SocketAddrUnix::new(path.as_ref())?) {

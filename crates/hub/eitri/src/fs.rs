@@ -22,13 +22,13 @@ pub const MAX_TEXT: u64 = 256 << 20;
 /// both are links.
 fn absolute(p: &Path) -> io::Result<PathBuf> {
     let abs = std::path::absolute(p)?;
-    if let Ok(rest) = abs.strip_prefix("/proc") {
+    if let Ok(rest) = abs.strip_prefix(crate::platform::PROC) {
         let mut parts = rest.components();
         if let Some(first) = parts.next()
             && (first.as_os_str() == "self" || first.as_os_str() == "net")
         {
             let pid = std::process::id().to_string();
-            let mut out = PathBuf::from("/proc").join(&pid);
+            let mut out = PathBuf::from(crate::platform::PROC).join(&pid);
             if first.as_os_str() == "net" {
                 out.push("net");
             }

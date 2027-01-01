@@ -16,6 +16,7 @@ use rustix::fs::{
 use rustix::io::Errno;
 
 use crate::open::{Pinned, checked_rel, invalid, open_beneath, open_path};
+use crate::platform::EXCHANGE_CALL;
 use crate::{FsError, Kind};
 
 /// Writes `bytes` to `rel` beneath `dir` through a temporary file and a rename.
@@ -588,12 +589,6 @@ fn rename_by_link(
     }
 }
 
-/// The call [`exchange`] makes, as an `Unsupported` error names it.
-#[cfg(target_os = "linux")]
-const EXCHANGE_CALL: &str = "renameat2(RENAME_EXCHANGE)";
-#[cfg(target_os = "macos")]
-const EXCHANGE_CALL: &str = "renameatx_np(RENAME_SWAP)";
-
 /// Replaces the file at `dest` with `bytes` through the temporary file `tmp` the caller names (its name is part of a
 /// protocol: an editor's own save ignores `<file>.drgnx-tmp`, a test holds a pipe there to make the disk slow): `tmp` is
 /// opened for writing (made when absent, emptied, a link at it refused; the open waits for what is there, a pipe
@@ -787,11 +782,7 @@ pub fn sync_fs(dir: &Path) -> Result<(), FsError> {
     #[cfg(any(test, feature = "test-support"))]
     FS_SYNCS.with(|c| c.set(c.get() + 1));
     let fd = open_dir_fd(dir)?;
-    #[cfg(target_os = "linux")]
-    let done = rustix::fs::syncfs(&fd);
-    #[cfg(not(target_os = "linux"))]
-    let done = fsync(&fd);
-    match done {
+    match crate::platform::commit::sync_fs_of(&fd) {
         Ok(()) | Err(Errno::INVAL | Errno::NOTSUP) => Ok(()),
         Err(e) => Err(e.into()),
     }

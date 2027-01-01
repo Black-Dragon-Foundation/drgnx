@@ -7,6 +7,7 @@ use rustix::fs::{FileType, fstat};
 use rustix::io::Errno;
 
 use crate::open::{How, checked_rel, meta_of, raw_open};
+use crate::platform::open::open_regular;
 use crate::{FsError, Meta};
 
 /// Reads the regular file `rel` beneath `dir`: no link followed, never outside `dir`, at most `cap` bytes.
@@ -85,49 +86,7 @@ pub fn read_string(abs: &Path, cap: u64) -> Result<String, FsError> {
     })
 }
 
-/// Opens `rel` for reading and returns it with its status, a regular file only.
-///
-/// Linux and Android: the file is pinned with `O_PATH` first, which opens nothing (a device node's or a FIFO's open
-/// has side effects, GL-T1-2), its kind is read from that fd, and only a regular file is opened for reading, through
-/// `/proc/self/fd/N` (the same inode, whatever happens to the path meanwhile). Without `/proc` the file is opened
-/// directly and refused after the open, as it is elsewhere.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn open_regular(
-    dir: BorrowedFd<'_>,
-    rel: &Path,
-) -> Result<(std::os::fd::OwnedFd, rustix::fs::Stat), FsError> {
-    use rustix::fs::{Mode, OFlags};
-    use std::os::fd::AsRawFd;
-    let pin = raw_open(Some(dir), rel, How::Pin(crate::Kind::File))?;
-    let st = fstat(&pin)?;
-    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
-        return Err(FsError::NotRegular);
-    }
-    let via = format!("/proc/self/fd/{}", pin.as_raw_fd());
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
-    match rustix::fs::open(&via, flags, Mode::empty()) {
-        Ok(fd) => {
-            // the same file, checked again on the fd that reads
-            let st = fstat(&fd)?;
-            if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
-                return Err(FsError::NotRegular);
-            }
-            Ok((fd, st))
-        }
-        Err(Errno::NOENT) => open_regular_direct(dir, rel),
-        Err(e) => Err(e.into()),
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn open_regular(
-    dir: BorrowedFd<'_>,
-    rel: &Path,
-) -> Result<(std::os::fd::OwnedFd, rustix::fs::Stat), FsError> {
-    open_regular_direct(dir, rel)
-}
-
-fn open_regular_direct(
+pub(crate) fn open_regular_direct(
     dir: BorrowedFd<'_>,
     rel: &Path,
 ) -> Result<(std::os::fd::OwnedFd, rustix::fs::Stat), FsError> {
@@ -145,7 +104,6 @@ mod tests {
     use std::fs;
     use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::fs::symlink;
     use std::sync::mpsc;
@@ -185,7 +143,6 @@ mod tests {
 
     /// GL-T1-2: refusing a FIFO must not open it. A writer blocked in `open(O_WRONLY)` is released by any reader's
     /// open, so a read that opened the FIFO before refusing it would let that writer through.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     #[ignore = "timing: a writer blocked in open(2) stays blocked after a refused read"]
     fn a_refused_fifo_is_never_opened() {

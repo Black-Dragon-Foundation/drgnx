@@ -335,32 +335,9 @@ mod tests {
         assert_eq!(why(trusted_program(&[&prog])), WHY_WRITABLE);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    /// Sets `system.posix_acl_access` to: owner rwx, user `uid` rwx, group r-x, mask `mask`, other r-x. False when the
-    /// filesystem takes no ACLs (the test is skipped, never passed).
-    fn set_acl(p: &Path, uid: u32, mask: u16) -> bool {
-        use std::os::unix::ffi::OsStrExt;
-        let mut v = 2u32.to_le_bytes().to_vec(); // POSIX_ACL_XATTR_VERSION
-        for (tag, perm, id) in [
-            (0x01u16, 7u16, u32::MAX), // USER_OBJ
-            (0x02, 7, uid),            // USER
-            (0x04, 5, u32::MAX),       // GROUP_OBJ
-            (0x10, mask, u32::MAX),    // MASK
-            (0x20, 5, u32::MAX),       // OTHER
-        ] {
-            v.extend_from_slice(&tag.to_le_bytes());
-            v.extend_from_slice(&perm.to_le_bytes());
-            v.extend_from_slice(&id.to_le_bytes());
-        }
-        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
-        let name = c"system.posix_acl_access";
-        // SAFETY: valid NUL-terminated strings and a buffer of the stated length.
-        unsafe { libc::setxattr(c.as_ptr(), name.as_ptr(), v.as_ptr().cast(), v.len(), 0) == 0 }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_file_or_parent_whose_acl_grants_write_is_refused() {
+        use crate::platform::set_acl;
         if !uid0("a_file_or_parent_whose_acl_grants_write_is_refused") {
             return;
         }
@@ -439,11 +416,7 @@ mod tests {
     #[test]
     fn tmp_is_never_a_trusted_parent() {
         // macOS: /tmp is a link to /private/tmp (refused as a link); the directory itself is /private/tmp.
-        let tmp = Path::new(if cfg!(target_os = "macos") {
-            "/private/tmp"
-        } else {
-            "/tmp"
-        });
+        let tmp = Path::new(crate::platform::TMP);
         assert_eq!(
             ancestors(&tmp.join("prog"), 0).unwrap_err(),
             Why::Untrusted(WHY_PARENT_WRITABLE)

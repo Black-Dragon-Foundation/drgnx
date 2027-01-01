@@ -504,7 +504,7 @@ fn pause_survives_a_hub_restart() {
 // the open files of this process are read from the Linux kernel
 #[cfg(target_os = "linux")]
 #[path = "linux/manage.rs"]
-mod manage;
+mod held;
 
 /// Pattern C. After a pause, resume sends exactly the keys still missing: nothing done is sent again.
 #[test]

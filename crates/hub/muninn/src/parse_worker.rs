@@ -104,7 +104,7 @@ impl Sandboxed {
 /// the worker dies, and the hub reads the file as text) and 64 open files. macOS refuses the field (Seatbelt has no
 /// such limit to set), so a macOS worker has only the request deadline: documented in `docs/develop/packs.md`.
 fn rlimits() -> Option<gleipnir::Rlimits> {
-    crate::platform::CAPS_RESOURCES.then(|| gleipnir::Rlimits {
+    crate::platform::CAPS_RESOURCES.then_some(gleipnir::Rlimits {
         address_space: Some(1 << 30),
         data: None,
         cpu_seconds: None,
@@ -117,7 +117,7 @@ fn rlimits() -> Option<gleipnir::Rlimits> {
 /// The compiler's resource caps, wider than the worker's: a large `parser.c` takes gigabytes to compile. The first
 /// values; the largest shipped grammars are to be measured. macOS refuses the field.
 fn build_rlimits() -> Option<gleipnir::Rlimits> {
-    crate::platform::CAPS_RESOURCES.then(|| gleipnir::Rlimits {
+    crate::platform::CAPS_RESOURCES.then_some(gleipnir::Rlimits {
         address_space: Some(8 << 30),
         data: None,
         cpu_seconds: None,
@@ -129,7 +129,7 @@ fn build_rlimits() -> Option<gleipnir::Rlimits> {
 /// git's resource caps: its index of a large pack takes memory, and no one file may pass the tree's limit. First values.
 /// macOS refuses the field.
 fn fetch_rlimits() -> Option<gleipnir::Rlimits> {
-    crate::platform::CAPS_RESOURCES.then(|| gleipnir::Rlimits {
+    crate::platform::CAPS_RESOURCES.then_some(gleipnir::Rlimits {
         address_space: Some(8 << 30),
         data: None,
         cpu_seconds: None,

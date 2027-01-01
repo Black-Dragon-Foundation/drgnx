@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::FsError;
+use crate::platform::commit::{btrfs_commit, way_of};
 
 /// How the commit is made on a file system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +28,7 @@ pub enum Commit {
 
 /// `statfs`'s `f_type` of btrfs, ext4 (and ext2, ext3) and xfs.
 const BTRFS_MAGIC: i64 = 0x9123_683e;
-const EXT4_MAGIC: i64 = 0xEF53;
+pub(crate) const EXT4_MAGIC: i64 = 0xEF53;
 const XFS_MAGIC: i64 = 0x5846_5342;
 
 /// The way of the file system whose `statfs` type is MAGIC; FAST_COMMIT: whether an ext4 has the feature `fast_commit`
@@ -59,23 +60,6 @@ pub fn fast_commit_of(sb: &[u8]) -> Option<bool> {
     Some(compat & COMPAT_FAST_COMMIT != 0)
 }
 
-/// Whether the ext4 that FD is on has `fast_commit`, read from its device's superblock (`/dev/block/MAJ:MIN`); none when
-/// the device cannot be read (no permission, no such node): then each directory is synced.
-#[cfg(target_os = "linux")]
-fn ext4_fast_commit(fd: &rustix::fd::OwnedFd) -> Option<bool> {
-    use std::os::unix::fs::FileExt;
-    let st = rustix::fs::fstat(fd).ok()?;
-    let dev = format!(
-        "/dev/block/{}:{}",
-        rustix::fs::major(st.st_dev),
-        rustix::fs::minor(st.st_dev)
-    );
-    let file = std::fs::File::open(dev).ok()?;
-    let mut sb = [0u8; 1024];
-    file.read_exact_at(&mut sb, 1024).ok()?;
-    fast_commit_of(&sb)
-}
-
 /// The metadata changes in DIRS (the directories a caller changed, the last changed last) committed: durable, in the
 /// file system's order, before this returns. The way it took is returned. No DIRS: nothing to commit. All DIRS are on
 /// one file system (a caller's renames never cross one).
@@ -99,74 +83,13 @@ pub fn commit_metadata(dirs: &[PathBuf]) -> Result<Commit, FsError> {
     Ok(way)
 }
 
-/// The way of the file system FD is on (Linux); elsewhere each directory is synced.
-#[cfg(target_os = "linux")]
-fn way_of(fd: &rustix::fd::OwnedFd) -> Result<Commit, FsError> {
-    // `f_type` is an i64 on every v1 target (Linux x64 and arm64)
-    let magic: i64 = rustix::fs::fstatfs(fd)?.f_type;
-    // the superblock is read only for an ext4, and each time: no cache to go stale
-    let fast_commit = if magic == EXT4_MAGIC {
-        ext4_fast_commit(fd)
-    } else {
-        None
-    };
-    Ok(commit_way(magic, fast_commit))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn way_of(_fd: &rustix::fd::OwnedFd) -> Result<Commit, FsError> {
-    Ok(Commit::EachDir)
-}
-
-/// `BTRFS_IOC_START_SYNC` (`_IOR(0x94, 24, u64)`): the current transaction starts its commit; its id comes back.
-#[cfg(target_os = "linux")]
-const BTRFS_IOC_START_SYNC: u64 = 0x8008_9418;
-/// `BTRFS_IOC_WAIT_SYNC` (`_IOW(0x94, 22, u64)`): wait for the commit of the transaction given.
-#[cfg(target_os = "linux")]
-const BTRFS_IOC_WAIT_SYNC: u64 = 0x4008_9416;
-
-/// The btrfs transaction that holds the renames committed: started, then waited for.
-#[cfg(target_os = "linux")]
-fn btrfs_commit(fd: &rustix::fd::OwnedFd) -> Result<(), FsError> {
-    use std::os::fd::AsRawFd;
-    let mut transid: u64 = 0;
-    // SAFETY: the request is `BTRFS_IOC_START_SYNC` on an open directory of a btrfs, with a `u64` for its answer.
-    let rc = unsafe {
-        libc::ioctl(
-            fd.as_raw_fd(),
-            BTRFS_IOC_START_SYNC as _,
-            &mut transid as *mut u64,
-        )
-    };
-    if rc != 0 {
-        return Err(FsError::from(std::io::Error::last_os_error()));
-    }
-    // SAFETY: the request is `BTRFS_IOC_WAIT_SYNC` with a pointer to the transaction id it waits for.
-    let rc = unsafe {
-        libc::ioctl(
-            fd.as_raw_fd(),
-            BTRFS_IOC_WAIT_SYNC as _,
-            &transid as *const u64,
-        )
-    };
-    if rc != 0 {
-        return Err(FsError::from(std::io::Error::last_os_error()));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn btrfs_commit(fd: &rustix::fd::OwnedFd) -> Result<(), FsError> {
-    fsync_fd(fd)
-}
-
 /// One `fsync` of the directory DIR.
 fn fsync_dir(dir: &Path) -> Result<(), FsError> {
     fsync_fd(&crate::write::open_dir_fd(dir)?)
 }
 
 /// One `fsync` of the open directory FD; a file system with no directory sync (`EINVAL`, `ENOTSUP`) is fine.
-fn fsync_fd(fd: &rustix::fd::OwnedFd) -> Result<(), FsError> {
+pub(crate) fn fsync_fd(fd: &rustix::fd::OwnedFd) -> Result<(), FsError> {
     match rustix::fs::fsync(fd) {
         Ok(()) | Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOTSUP) => Ok(()),
         Err(e) => Err(e.into()),
