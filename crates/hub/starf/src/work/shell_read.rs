@@ -1675,11 +1675,8 @@ mod tests {
             eitri::fs::write(b, ws.join("many").join(format!("f{i:03}.txt")), "x").unwrap();
         }
         eitri::fs::write(b, outside.join("secret.txt"), "x").unwrap();
-        #[cfg(unix)]
-        {
-            eitri::fs::symlink(b, &outside, ws.join("link")).unwrap();
-            eitri::fs::symlink(b, outside.join("secret.txt"), ws.join("linkfile")).unwrap();
-        }
+        eitri::fs::symlink(b, &outside, ws.join("link")).unwrap();
+        eitri::fs::symlink(b, outside.join("secret.txt"), ws.join("linkfile")).unwrap();
         Tree {
             _dir: dir,
             ws,

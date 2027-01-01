@@ -350,7 +350,7 @@ pub struct Rules {
 }
 
 /// System paths no trace keeps (design §7.5).
-const SYSTEM: &[&str] = &["/usr", "/etc", "/proc", "/sys", "/dev"];
+const SYSTEM: &[&str] = crate::platform::SYSTEM_TREES;
 /// Toolchain and cache paths under the home no trace keeps: cargo's, rustup's, mise's and npm's.
 const HOME_NEVER: &[&str] = &[
     ".cargo",
