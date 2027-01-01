@@ -1,7 +1,7 @@
 # Contributing to drgnx
 
 drgnx is at an early stage: the editor works on Linux, and much of the design still moves before version 1.
-Contributions are welcome, but please open an issue before a large change, so we can
+Contributions are welcome, but please open an issue before a large change, so you and I can
 agree on the approach before you spend time on it.
 
 ## Building
@@ -63,7 +63,7 @@ agreement's section 4). Questions about the agreement: upmanyu900@gmail.com.
 
 The editor and the hub are GPL-3.0-or-later (`LICENSE-GPL`), hosted server parts AGPL-3.0-or-later (`LICENSE-AGPL`),
 and the libraries and the extension SDK will be Apache-2.0 (`LICENSE-APACHE`). For now every crate is
-GPL-3.0-or-later: a library moves to Apache-2.0 only after an audit shows it is all our own code. Each crate's
+GPL-3.0-or-later: a library moves to Apache-2.0 only after an audit shows it is all my own code. Each crate's
 `Cargo.toml` says its licence.
 
 ## Security issues

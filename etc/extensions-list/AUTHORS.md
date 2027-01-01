@@ -2,7 +2,7 @@
 
 This guide takes you from an empty folder to an extension that other people can add. The example gives colours to Java's
 `.properties` files. An extension is a folder of text files in a git repository. It needs no build of its own and no
-account with us.
+account with me.
 
 You need drgnx, git, and a C compiler in `/usr/bin` or `/bin`. You also need a
 [tree-sitter](https://tree-sitter.github.io/tree-sitter/) parser for your language: many languages have one on a public
@@ -133,7 +133,7 @@ If not, it prints one line for each problem, with its place first:
 |---|---|
 | `unknown field` | A key is not spelt as drgnx knows it. The line gives its number. |
 | `is a built-in pack's name` | Take another `id`. |
-| `a built-in pack owns the … grammar` | Write `from_pack = "ID"` with the id of our extension, in place of `repo`, `commit`, `tree_sha256` and `src`. |
+| `a built-in pack owns the … grammar` | Write `from_pack = "ID"` with the id of my extension, in place of `repo`, `commit`, `tree_sha256` and `src`. |
 | `the predicate … is not in the portable subset` | Use one of the five predicates above. |
 | `a full 40-hex commit` | Give the whole commit, not its short form. |
 | `is not the program the entry's find or install names` | The first word of `command` must be the program that `find` or `install` of the same entry names. |
@@ -155,7 +155,7 @@ not send drgnx on to another address. All files together have at most 16 MiB.
 
 ## What an extension of yours can do
 
-An extension that is not in the signed part of our list works, with these limits. They hold for each author but us. drgnx
+An extension that is not in the signed part of my list works, with these limits. They hold for each author but me. drgnx
 does not know you, so it does not let your code near the user's files.
 
 | Part | How it works |
@@ -167,14 +167,14 @@ does not know you, so it does not let your code near the user's files.
 | Debugger | The card shows the command that starts it, and each host that it is downloaded from. |
 | Agent | It can only chat. It cannot change a file of the user, run a command that changes something, or take a task. |
 
-File endings of our extensions stay ours. If you name one of them, the card offers it to the user, and only the user can
+File endings of my extensions stay mine. If you name one of them, the card offers it to the user, and only the user can
 give it to you.
 
 ## What is refused
 
 drgnx does not install the extension when:
 
-- its `id` is one of ours, or an installed extension from another address has the same `id`;
+- its `id` is one of mine, or an installed extension from another address has the same `id`;
 - a key is unknown, or a file that the extension names is missing, is larger than 4 MiB, or is a link to a place outside
   the folder;
 - a command is a shell or an interpreter with code in its arguments, such as `sh -c`, `python -c` or `node -e`;
@@ -183,7 +183,7 @@ drgnx does not install the extension when:
 
 ## 5. Announce it
 
-You can ask us to name your extension in our list. People then find it on the page **Extensions**, under **Not checked by
+You can ask me to name your extension in my list. People then find it on the page **Extensions**, under **Not checked by
 drgnx**. It stays an extension by address: a row in the list gives it no more rights.
 
 Open a pull request here that adds one row at the end of `list.toml`:
@@ -206,19 +206,19 @@ kinds = ["colours"]
 | `kinds` | what it gives: `colours`, `definitions`, `server`, `formatter`, `debugger`. You may leave it out. |
 
 Do not change the number, the date or another row, and do not touch `list.toml.sig`. A changed list needs a new number
-and a new signature, and only we can make them. So we do not merge your pull request as it is. We put your row into the
-next list that we sign, and then close it.
+and a new signature, and only I can make them. So I do not merge your pull request as it is. I put your row into the
+next list that I sign, and then close it.
 
-We do not take a row when:
+I do not take a row when:
 
-- its `id` or `name` is one of ours, or reads like one of ours (`Rvst`, `rust_`, `RUST`), or has `drgnx` in it;
-- its `address` is one of ours, or its `id` or `address` is in the list already;
+- its `id` or `name` is one of mine, or reads like one of mine (`Rvst`, `rust_`, `RUST`), or has `drgnx` in it;
+- its `address` is one of mine, or its `id` or `address` is in the list already;
 - the extension does not pass `drgnx packs check`;
-- we have a reason to think that it harms people.
+- I have a reason to think that it harms people.
 
 ## 6. Bring a new version, or take it back
 
-**A new version.** Change `version` in `extension.toml`, run the check, commit and push. The row in our list stays as it
+**A new version.** Change `version` in `extension.toml`, run the check, commit and push. The row in my list stays as it
 is, because it names no version. drgnx does not tell people that you have a new version. They press **Add by address**
 again with the same address, and see a card with what is new in it. Nothing changes on their computer before their yes.
 So write in your README what a new version brings.

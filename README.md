@@ -13,7 +13,7 @@ was used. By the Black Dragon Foundation.
   <img src="docs/assets/editor-agents-light.png" alt="The window of drgnx. The Explorer is at the left, a Rust file in the middle. At the right is the list of agents: one asks a question, two work, one is done. Under the list are the last steps of the selected agent and a field to write to it.">
 </picture>
 
-> **Status: early, and you can use it.** drgnx is an editor for Linux on x64 now, and we use it every day to build drgnx
+> **Status: early, and you can use it.** drgnx is an editor for Linux on x64 now, and I use it every day to build drgnx
 > itself. It has no package yet: you [build it from source](#getting-started). The editor for macOS comes before
 > version 1. [What does not work yet](#what-does-not-work-yet) is a list on this page, not a surprise after the install.
 
@@ -46,13 +46,13 @@ brave new code editors. Many of them have the same secret recipe:
 3. Change the icon.
 4. Announce the future of programming.
 
-We looked for step 5, where somebody writes an editor. We did not find it.
+I looked for step 5, where somebody writes an editor. I did not find it.
 
 A fork gets everything for free, the ceiling too. It has the same browser inside, the same process model and the same
 memory appetite. The agent sits in a side panel, like a guest who may talk but must not touch the furniture. It searches
 with `grep`, it builds wherever it stands, and it forgets everything when the session ends.
 
-drgnx takes the unfashionable way: we write the editor.
+drgnx takes the unfashionable way: I write the editor.
 
 | | The usual recipe | drgnx |
 |---|---|---|
@@ -64,8 +64,8 @@ drgnx takes the unfashionable way: we write the editor.
 | Builds and tests | Your laptop, and its fan | Your own machines, with a queue, limits and a memory |
 | "Why is it slow?" | Restart it | `drgnx jobs why J` gives the reason |
 
-To be fair: VS Code is a very successful program, and other people write native editors too. Some of our code comes
-from Zed, and we say thank you in [THIRD_PARTY.md](THIRD_PARTY.md). Our quarrel is with the idea that a text
+To be fair: VS Code is a very successful program, and other people write native editors too. Some of my code comes
+from Zed, and I say thank you in [THIRD_PARTY.md](THIRD_PARTY.md). My quarrel is with the idea that a text
 editor needs a browser, and that a fork with a chat panel is a new editor.
 
 ### It looks after your text
@@ -102,17 +102,17 @@ table, a server, a Mac. drgnx sends your builds and tests there and leaves your 
 - **It works for any project.** The pack in `.drgnx/jobs.toml` names no language and no tool. Every command in it is
   yours.
 
-We run this on ourselves: more than 17,000 tests, on one desktop under a table. No cloud bill, no minutes to buy, no
+I run this on drgnx itself: more than 17,000 tests, on one desktop under a table. No cloud bill, no minutes to buy, no
 spinner with a motivational quote.
 
 ### Search that does not lie
 
-Most code search has two moods: fast and out of date, or correct and tomorrow. Hrafn, our search, has one engine for
+Most code search has two moods: fast and out of date, or correct and tomorrow. Hrafn, my search, has one engine for
 exact text, regular expressions, symbols and meaning.
 
 - **It knows your mess.** It reads the git state before it answers. Your uncommitted changes and your worktree are in
   the answer.
-- **It is exact, or it says that it lags.** It names the reason, and the files where it knows them. We think that a tool
+- **It is exact, or it says that it lags.** It names the reason, and the files where it knows them. I think that a tool
   that says "I do not know yet" is worth ten that smile and guess.
 - **Your GPU does the work.** The vectors come from an engine on your own graphics card: CUDA, ROCm, Metal or Vulkan. It
   never sneaks onto your CPU unless you say so.
@@ -138,20 +138,20 @@ exact text, regular expressions, symbols and meaning.
   <img src="docs/assets/editor-review-light.png" alt="The review of an agent's changes. The files stand at the left, and those to look at first are at the top. At the right are the changed lines of one file, with the buttons Keep and Undo at each change.">
 </picture>
 
-### What we do not brag about yet
+### What I do not brag about yet
 
 - **Speed.** Numbers come on named hardware, beside the other editors, and measured in the same way. Until then, a claim
   would be marketing, and there is enough of that in this business.
 - **Code edits for agents:** one call that changes many places in many files, checked before it is written. It is built,
-  and we test it on ourselves first.
+  and I test it on my own work first.
 
-### How we build it
+### How I build it
 
 - **Records** for tasks, plans, notes and memory, which people and agents read and change through the same tools.
 - **Standards from the first day.** Each cross-cutting concern (errors, time, files, processes, settings, commands)
   has one owning crate, and a lint rejects every other way.
 - **drgnx builds drgnx.** Its agents write here, its runners test here, and its search answers here. When it annoys
-  somebody, that somebody is us.
+  somebody, that somebody is me.
 
 ## Goals
 
@@ -205,7 +205,7 @@ drgnx notes.md             # open a file
 The editor itself knows no language. Rust, Python, TypeScript, Markdown and 46 others are extensions. When a project has
 files of a language that you do not have, drgnx asks once for all of them. Nothing is downloaded before your yes.
 
-- **Extensions** in the command palette shows what is there, what each one can reach, and whether we signed it. The signed
+- **Extensions** in the command palette shows what is there, what each one can reach, and whether I signed it. The signed
   list and a guide for authors are in
   [drgnx-extensions](https://github.com/Black-Dragon-Foundation/drgnx-extensions). See
   [extensions](docs/guide/extensions.md).
@@ -625,7 +625,7 @@ tools](docs/guide/agents.md) and [agents outside drgnx](docs/guide/outside-agent
    (keys, settings, extensions, the look) and an agent harness setup (agents, models, tools, skills, hooks), plus
    bundles of both. A setup is a git repository pinned by commit, so you get exactly what its author tested. A signed
    index helps you find setups, a trust card shows what a setup can do before you install it, and everything a setup
-   runs stays in the sandbox. We host nothing: setups live where their authors keep them.
+   runs stays in the sandbox. I host nothing: setups live where their authors keep them.
 4. **A workbench for AI models** (after the first release). One system to train, fine-tune, debug and deploy AI
    models, the same on your own machine as on a cluster, with tools that let you look inside a model while it runs.
 
@@ -658,7 +658,7 @@ drgnx follows the model of editors such as Zed:
 - the libraries and the extension SDK: **Apache-2.0** ([LICENSE-APACHE](LICENSE-APACHE)), so extensions and other
   projects can use them under any licence.
 
-Today every crate is GPL-3.0-or-later. A library moves to Apache-2.0 once an audit confirms it is entirely our own
+Today every crate is GPL-3.0-or-later. A library moves to Apache-2.0 once an audit confirms it is entirely my own
 code. Code and data adapted from other projects are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Support drgnx
@@ -667,11 +667,11 @@ drgnx is built in the open, and your support pays for the test machines, the GPU
 is useful to you:
 
 - [Sponsor the Black Dragon Foundation](https://github.com/sponsors/Black-Dragon-Foundation) on GitHub Sponsors.
-- Or [buy the author a beer](https://buymeacoffee.com/upmanyu).
+- Or [buy me a beer](https://buymeacoffee.com/upmanyu).
 
 ## Contributing
 
-Contributions are welcome; please open an issue before a large change. Every contributor signs our
+Contributions are welcome; please open an issue before a large change. Every contributor signs my
 [contributor licence agreement](CLA.md) once, through a comment on their first pull request. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, the rules for a change, and how signing works.
 

@@ -30,9 +30,9 @@ another computer the page says "Not for this computer yet".
 | In `list.toml` | What it is | What drgnx does |
 |---|---|---|
 | `[[extension]]` | an extension of drgnx, from one of the `drgnx-ext-NAME` repositories | It takes the one commit that the row names. If the files do not have the hash of the row, it installs nothing. |
-| `[[other]]` | an extension of somebody else, who asked us to name it here | It shows the name and the address under **Not checked by drgnx**. It fetches nothing before you press **Add…**. |
+| `[[other]]` | an extension of somebody else, who asked me to name it here | It shows the name and the address under **Not checked by drgnx**. It fetches nothing before you press **Add…**. |
 
-An `[[other]]` row is an announcement and not a recommendation. We did not check the extension, and the row has no
+An `[[other]]` row is an announcement and not a recommendation. I did not check the extension, and the row has no
 commit and no hash. When you press **Add…**, drgnx reads the files at the address and shows a card: the address, the
 parts, and what the extension can reach. It installs the extension only after your yes to that card. Read it.
 
@@ -43,11 +43,11 @@ repository.
 
 `list.toml.sig` proves two things:
 
-- The list came from a holder of one of our two keys, and nobody changed a letter of it.
-- For an `[[extension]]` row, the files that drgnx installs are exactly the files that we signed for, because their hash
+- The list came from a holder of one of my two keys, and nobody changed a letter of it.
+- For an `[[extension]]` row, the files that drgnx installs are exactly the files that I signed for, because their hash
   is in the list.
 
-It does not prove that an extension has no faults. It also does not make an `[[other]]` row ours: there the signature
+It does not prove that an extension has no faults. It also does not make an `[[other]]` row mine: there the signature
 covers only the words of the announcement.
 
 drgnx has the two public keys built in and refuses a list that neither of them signed. It also refuses a list that is
@@ -77,7 +77,7 @@ ssh-keygen -Y verify -f drgnx-keys -I drgnx -n drgnx-extensions -s list.toml.sig
 ```
 
 `ssh-keygen` answers `Good "drgnx-extensions" signature for drgnx`. If it says anything else, do not trust the list, and
-tell us.
+tell me.
 
 ## Make an extension
 
@@ -90,13 +90,13 @@ Do not open a public issue for it. Report it in private at
 <https://github.com/Black-Dragon-Foundation/drgnx/security/advisories/new>. Give the name and the address of the
 extension, its version or commit, and what it does.
 
-- **One of ours:** we mark the version as withdrawn in the next list. drgnx then does not install that version, and does
+- **One of mine:** I mark the version as withdrawn in the next list. drgnx then does not install that version, and does
   not go back to it.
-- **One of somebody else:** we take its row out of the next list. That removes it from no computer. To remove it from
+- **One of somebody else:** I take its row out of the next list. That removes it from no computer. To remove it from
   yours, press **Remove** on its page. Tell the host of its repository, too.
 
 A fault that harms nobody, such as a wrong colour, is a normal issue: in the repository of the extension when it is one
-of ours, and with its author when it is not.
+of mine, and with its author when it is not.
 
 ## Licence
 

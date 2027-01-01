@@ -85,7 +85,7 @@ grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (start an age
 - Hosted server parts: AGPL-3.0-or-later (`LICENSE-AGPL`).
 - The libraries and the extension SDK: Apache-2.0 (`LICENSE-APACHE`).
 
-Every crate is GPL-3.0-or-later today; a library moves to Apache-2.0 once an audit confirms it is entirely our own
+Every crate is GPL-3.0-or-later today; a library moves to Apache-2.0 once an audit confirms it is entirely my own
 code. Adapted third-party code is listed in `THIRD_PARTY.md`.
 
 ## Contributing
