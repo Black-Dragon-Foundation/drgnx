@@ -231,7 +231,8 @@ impl App {
     fn made_lacking(&mut self, root: PathBuf, missing: Value) -> villa::Result<()> {
         let missing =
             serde_json::from_value(missing).map_err(|e| villa::Error::internal(e.to_string()))?;
-        let told = ExtMsg::Missing(root, Ok(missing));
+        let number = self.extensions.made_ask(&root);
+        let told = ExtMsg::Missing(root, number, Ok(missing));
         self.extensions_told(&told);
         Ok(())
     }

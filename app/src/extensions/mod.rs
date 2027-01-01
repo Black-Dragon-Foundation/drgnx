@@ -55,8 +55,12 @@ pub(crate) struct Extensions {
     offered: Vec<String>,
     /// The languages that a question installs.
     installing: Vec<String>,
-    /// The projects that were asked about.
-    asked_of: std::collections::BTreeSet<std::path::PathBuf>,
+    /// The projects that were asked about, each with the number of its newest question: an older answer is dropped.
+    asked_of: BTreeMap<std::path::PathBuf, u64>,
+    /// The number of the newest question.
+    asks: u64,
+    /// The installed ones, as the newest shelf said.
+    installed: Option<std::collections::BTreeSet<String>>,
     /// The project whose lack the question is of.
     offered_of: Option<std::path::PathBuf>,
     /// The card that a yes is asked with, over the page.
@@ -75,6 +79,22 @@ pub(crate) struct Extensions {
     lacking: BTreeMap<std::path::PathBuf, runstav::methods::shelf::Missing>,
     /// The projects where the user said "Not now" over a file: no strip until the next start.
     later: std::collections::BTreeSet<std::path::PathBuf>,
+}
+
+impl Extensions {
+    /// The number that an answer about ROOT must carry, for a made answer of a scene or a test.
+    pub(crate) fn made_ask(&mut self, root: &std::path::Path) -> u64 {
+        *self.asked_of.entry(root.to_path_buf()).or_default()
+    }
+
+    /// What the project at ROOT lacks: the hub's last answer, without what the shelf says is installed.
+    fn still(&self, root: &std::path::Path) -> Option<runstav::methods::shelf::Missing> {
+        let mut missing = self.lacking.get(root)?.clone();
+        if let Some(installed) = &self.installed {
+            missing.languages.retain(|l| !installed.contains(&l.id));
+        }
+        Some(missing)
+    }
 }
 
 /// The page of one tab, as it was last drawn.
@@ -330,6 +350,14 @@ impl App {
     /// What the hub told of the extensions. True when the view changed.
     pub(crate) fn extensions_told(&mut self, told: &ExtMsg) -> bool {
         let x = &mut self.extensions;
+        // what a project lacked, from before a newer question
+        if let ExtMsg::Missing(root, number, _) = told
+            && x.asked_of.get(root) != Some(number)
+        {
+            return false;
+        }
+        // the installed set is another one: what each project lacks is the hub's to say again
+        let mut ask_again = false;
         // a removal that waited for this page
         let removal = match told {
             ExtMsg::Page(id, _) if x.removing.as_ref().is_some_and(|(of, _)| of == id) => {
@@ -367,6 +395,22 @@ impl App {
                     }
                     None => "This drgnx has no list of extensions.".to_owned(),
                 };
+                let installed: std::collections::BTreeSet<String> = (x.all.iter())
+                    .filter(|l| {
+                        !matches!(
+                            l.stands,
+                            Stands::Available | Stands::Working | Stands::Failed
+                        )
+                    })
+                    .map(|l| l.id.clone())
+                    .collect();
+                ask_again = match &x.installed {
+                    Some(before) => *before != installed,
+                    None => (x.lacking.values())
+                        .flat_map(|m| &m.languages)
+                        .any(|l| installed.contains(&l.id)),
+                };
+                x.installed = Some(installed);
                 // the question of an installation follows the states
                 let asks = x
                     .offer
@@ -376,20 +420,29 @@ impl App {
                     x.offer = live::progress(&x.all, &x.installing, x.offered_of.as_deref());
                 }
             }
-            ExtMsg::Missing(root, Ok(missing)) => {
+            ExtMsg::Missing(root, _, Ok(missing)) => {
                 let refused = self.offers.refused.get(root).cloned().unwrap_or_default();
+                let first = !x.lacking.contains_key(root);
+                x.lacking.insert(root.clone(), missing.clone());
                 // a page that opens while these are installed does not ask for them again
                 let coming = !live::status_words(&x.all, &x.installing).is_empty()
                     && missing
                         .languages
                         .iter()
                         .all(|l| x.installing.contains(&l.id));
-                if !coming && let Some((offer, ids)) = live::first_question(missing, &refused) {
-                    x.offer = Some(offer);
-                    x.offered = ids;
-                    x.offered_of = Some(root.clone());
+                // a later answer raises no question: it only changes or ends the first one that is up
+                let up = x.offer.as_ref().is_some_and(|o| o.kind == "first")
+                    && x.offered_of.as_ref() == Some(root);
+                if !coming && (first || up) {
+                    let still = x.still(root).unwrap_or_default();
+                    if let Some((offer, ids)) = live::first_question(&still, &refused) {
+                        x.offer = Some(offer);
+                        x.offered = ids;
+                        x.offered_of = Some(root.clone());
+                    } else if up {
+                        x.offer = None;
+                    }
                 }
-                x.lacking.insert(root.clone(), missing.clone());
             }
             ExtMsg::Card(Ok(said)) => {
                 x.card = card::card(said);
@@ -411,7 +464,7 @@ impl App {
                 x.getting = false;
                 x.error.clone_from(&e.1);
             }
-            ExtMsg::Missing(_, Err(e)) | ExtMsg::Card(Err(e)) | ExtMsg::OffSet(Err(e)) => {
+            ExtMsg::Missing(_, _, Err(e)) | ExtMsg::Card(Err(e)) | ExtMsg::OffSet(Err(e)) => {
                 x.error.clone_from(&e.1);
             }
         }
@@ -422,6 +475,10 @@ impl App {
         }
         if let Some((id, os)) = removal {
             self.go_remove(os, id);
+        }
+        if ask_again {
+            self.extensions.asked_of.clear();
+            self.ask_missing();
         }
         self.draw_extensions();
         self.sync_chrome();
@@ -470,7 +527,7 @@ impl App {
     ) -> Option<crate::models::chrome::Strip> {
         let x = &self.extensions;
         let root = self.open_projects.holding(path)?.root();
-        let missing = x.lacking.get(root).filter(|_| !x.later.contains(root))?;
+        let missing = x.still(root).filter(|_| !x.later.contains(root))?;
         let refused = self.refused_of(Some(root));
         let n = missing
             .languages
@@ -496,6 +553,11 @@ impl App {
     /// The status bar's words of an installation; empty: none goes on.
     pub(crate) fn languages_words(&self) -> String {
         live::status_words(&self.extensions.all, &self.extensions.installing)
+    }
+
+    /// A project was asked what it lacks: a change of the packs can change the answer.
+    pub(crate) fn languages_asked(&self) -> bool {
+        !self.extensions.asked_of.is_empty()
     }
 
     /// An installation of this editor's question is not at its end.
@@ -664,8 +726,8 @@ impl App {
             }
             if x.offer.is_none()
                 && let Some(root) = root
-                && let Some(missing) = x.lacking.get(&root)
-                && let Some((offer, ids)) = live::first_question(missing, &refused)
+                && let Some(missing) = x.still(&root)
+                && let Some((offer, ids)) = live::first_question(&missing, &refused)
             {
                 x.offer = Some(offer);
                 x.offered = ids;

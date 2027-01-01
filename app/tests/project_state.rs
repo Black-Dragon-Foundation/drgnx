@@ -132,6 +132,103 @@ fn the_question_about_languages_is_over_the_files_of_the_project_that_lacks_them
     });
 }
 
+// The user was asked again for languages that they had installed.
+#[test]
+fn an_installed_language_is_not_asked_for_again_and_a_removed_one_is_lacking_again() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let stub = Wire::start(&rt);
+        let shelf = |mu: &str, nu: &str| {
+            let row = |id: &str, name: &str, state: &str| {
+                json!({ "id": id, "name": name, "ours": true, "state": state, "size": 1,
+                    "needs_compiler": false })
+            };
+            json!({ "rows": [row("mu", "Madeup", mu), row("nu", "Othery", nu)] })
+        };
+        let lacks = |ids: &[&str]| {
+            let of = |id: &&str| {
+                json!({ "id": id, "name": id, "files": 1, "size": 1, "needs_compiler": false })
+            };
+            json!({ "languages": ids.iter().map(of).collect::<Vec<_>>() })
+        };
+        stub.answer("extensions/shelf", shelf("absent", "absent"));
+        stub.answer("extensions/missing", lacks(&["mu", "nu"]));
+        stub.answer("extensions/install", shelf("installed", "failed"));
+        let root = folder(b, dir.path(), "proj");
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, &root).unwrap();
+        let run = |app: &mut App, id: &str| {
+            app.run_id(b, 1, id, serde_json::Value::Null);
+            common::turn(app, b, 1);
+        };
+        let until_text = |app: &mut App, words: &str, there: bool| {
+            until_app(b, &rt, app, |app: &mut App| {
+                common::turn(app, b, 1);
+                common::draw(app, b, 1);
+                app.window_text(1).contains(words) == there
+            });
+        };
+        let question = "Install the languages of this project?";
+        let one = "1 language in this project has no colours yet.";
+        run(&mut app, "extensions.open");
+        until_text(&mut app, question, true);
+
+        // one of the two comes: only the other is lacking
+        stub.answer("extensions/shelf", shelf("installed", "failed"));
+        stub.answer("extensions/missing", lacks(&["nu"]));
+        run(&mut app, "extensions.sheet-go");
+        until_text(&mut app, "1 language is not installed", true);
+        open_file(b, &rt, &mut app, 1, &root, "a.txt");
+        until_text(&mut app, one, true);
+
+        // both are there: no strip, and the command makes no question
+        stub.answer("extensions/refresh", shelf("installed", "installed"));
+        stub.answer("extensions/missing", lacks(&[]));
+        run(&mut app, "extensions.refresh");
+        until_text(&mut app, "no colours yet", false);
+        run(&mut app, "extensions.choose");
+        common::draw(&mut app, b, 1);
+        let all = app.window_text(1);
+        assert!(!all.contains(question), "{all}");
+        assert!(!all.contains("not installed"), "{all}");
+
+        // an answer to an older question brings nothing back
+        let old = ["mu", "nu"].map(|id| MissingLanguage {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            files: 1,
+            size: 1,
+            needs_compiler: false,
+            servers: Vec::new(),
+            uses: Vec::new(),
+        });
+        app.late_missing_came_for_test(
+            &root,
+            Missing {
+                languages: old.to_vec(),
+            },
+        );
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        let all = app.window_text(1);
+        assert!(!all.contains("no colours yet"), "{all}");
+
+        // one is removed: the strip comes back for it, and no question by itself
+        stub.answer("extensions/refresh", shelf("absent", "installed"));
+        stub.answer("extensions/missing", lacks(&["mu"]));
+        run(&mut app, "extensions.open");
+        run(&mut app, "extensions.refresh");
+        open_file(b, &rt, &mut app, 1, &root, "a.txt");
+        until_text(&mut app, one, true);
+        let all = app.window_text(1);
+        assert!(!all.contains(question), "{all}");
+        drop((app, stub, rt));
+    })
+    .unwrap();
+}
+
 /// The user types into the file that shows in window 1.
 fn type_into(b: &saman::Blocking, app: &mut App, text: &str) {
     let view = views(app)[0];

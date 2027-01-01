@@ -1181,7 +1181,11 @@ impl App {
                         tracing::warn!("the grammars were not read again: {e}");
                     }
                     self.read_packs();
-                    if !self.extensions_tabs().is_empty() || self.languages_coming() {
+                    // an install or a removal, by any window or the command line, changes what a project lacks
+                    if !self.extensions_tabs().is_empty()
+                        || self.languages_coming()
+                        || self.languages_asked()
+                    {
                         self.read_shelf();
                     }
                 }

@@ -31,7 +31,8 @@ pub(crate) type Said = BTreeMap<String, (Option<bool>, Option<u64>)>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExtMsg {
     Shelf(Result<(Shelf, Said), Why>),
-    Missing(std::path::PathBuf, Result<Missing, Why>),
+    /// What the project at this root lacks, with the number of the question.
+    Missing(std::path::PathBuf, u64, Result<Missing, Why>),
     /// `extensions/inspect`: the card that a yes is asked with.
     Card(Result<Value, Why>),
     /// `extensions/page` of this id.
@@ -504,19 +505,22 @@ impl App {
         }
     }
 
-    /// Read what each project that a window shows lacks: once for each project.
+    /// Read what each project that a window shows lacks: once for each project, and again after `asked_of` is
+    /// emptied.
     pub(crate) fn ask_missing(&mut self) {
         let roots: Vec<_> = self
             .open_projects
             .roots()
-            .filter(|root| !self.extensions.asked_of.contains(*root))
+            .filter(|root| !self.extensions.asked_of.contains_key(*root))
             .map(std::path::Path::to_path_buf)
             .collect();
         for root in roots {
             let params = json!({ "project": path_text::encode(&root) });
-            self.extensions.asked_of.insert(root.clone());
+            self.extensions.asks += 1;
+            let number = self.extensions.asks;
+            self.extensions.asked_of.insert(root.clone(), number);
             ask!(self, Missing, "extensions/missing", params, move |got| {
-                ExtMsg::Missing(root, got)
+                ExtMsg::Missing(root, number, got)
             });
         }
     }

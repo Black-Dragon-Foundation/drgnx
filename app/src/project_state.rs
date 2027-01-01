@@ -136,7 +136,21 @@ impl App {
         root: &Path,
         missing: runstav::methods::shelf::Missing,
     ) {
-        let told = crate::extensions::ExtMsg::Missing(root.to_path_buf(), Ok(missing));
+        let number = self.extensions.made_ask(root);
+        let told = crate::extensions::ExtMsg::Missing(root.to_path_buf(), number, Ok(missing));
+        self.extensions_told(&told);
+        self.all_dirty();
+    }
+
+    /// An answer to an older question about the project at ROOT comes now, for a test.
+    #[doc(hidden)]
+    pub fn late_missing_came_for_test(
+        &mut self,
+        root: &Path,
+        missing: runstav::methods::shelf::Missing,
+    ) {
+        // the numbers of the questions start at 1
+        let told = crate::extensions::ExtMsg::Missing(root.to_path_buf(), 0, Ok(missing));
         self.extensions_told(&told);
         self.all_dirty();
     }
