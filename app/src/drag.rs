@@ -158,12 +158,17 @@ impl App {
         let snap = self.workbench.snapshot(&mut self.engine);
         for card in docs.find(root, "card") {
             let Some(p) = docs.placed(card) else { continue };
-            let group = docs
-                .children(card)
-                .into_iter()
-                .find_map(|c| docs.object(c))
-                .and_then(|o| o.downcast::<Group>())
-                .and_then(|g| snap.group_id(g));
+            // a group's card shows its group a few blocks down (`app/chrome/window.luau`): the nearest one names it
+            let mut look = std::collections::VecDeque::from(docs.children(card));
+            let mut group = None;
+            while let Some(c) = look.pop_front() {
+                let shown = docs.object(c).and_then(|o| o.downcast::<Group>());
+                group = shown.and_then(|g| snap.group_id(g));
+                if group.is_some() {
+                    break;
+                }
+                look.extend(docs.children(c));
+            }
             let id = match (docs.tag(card), group) {
                 (Some("left"), _) => CardId::Region(Region::Left),
                 (Some("right"), _) => CardId::Region(Region::Right),
